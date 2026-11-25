@@ -1,0 +1,166 @@
+# Arc Alive
+
+Arc Alive lets the final Arc release (1.170.0, build 89123) start and run as a normal signed-in browser after The Browser Company's account services are gone. It is applied by each user to their own copy of Arc. No Arc application code or assets are distributed here.
+
+The patch is one small dylib (`src/`, original Objective-C, no third-party code). The installer copies the user's Arc, adds an `LC_LOAD_DYLIB` load command for the dylib, and re-signs the copy with a local self-signed certificate. The untouched official app is kept as the uninstaller's rollback copy.
+
+This project is not affiliated with or endorsed by The Browser Company.
+
+## Installing
+
+Use a release zip, not a source checkout. The zip contains one folder named `Arc Alive Installer` with:
+
+- `Install Arc Alive.command`
+- `Uninstall Arc Alive.command`
+- `READ ME FIRST.txt`
+- the prebuilt patch payload
+- optionally a replacement `ArcCore.framework` engine
+
+Read `READ ME FIRST.txt` first. In short: make sure Arc is signed in, quit Arc, then open the installer. macOS may require a right-click and Open because the installer is not notarized yet.
+
+The installer:
+
+1. Checks the exact official Arc build and executable hash.
+2. Waits for Arc to quit.
+3. Checks that `StorableAuthState.json` exists in the Arc profile.
+4. Backs up `~/Library/Application Support/Arc` to a timestamped folder under `~/Library/Application Support/Arc Alive/Profile Backups`.
+5. Builds and verifies the patched copy in a temporary folder before changing Applications.
+6. Atomically exchanges it with `/Applications/Arc.app` where the filesystem permits, so Dock, default browser and Spotlight keep working.
+7. Keeps the untouched official app at `~/Library/Application Support/Arc Alive/Arc-original.app`.
+8. Grants the patched copy access to the existing "Arc Safe Storage" keychain item where possible.
+
+Rerunning the installer with a newer bundled engine upgrades the installation in place.
+
+## Uninstalling and profile data
+
+Open `Uninstall Arc Alive.command`. It restores the untouched official Arc as `/Applications/Arc.app`. It does not delete the Arc profile or profile backups.
+
+A newer replacement engine can upgrade profile databases to a format the official engine does not read. After a Chromium 158 engine has run, the official Chromium 156 engine silently discards and recreates `Web Data`: form autocomplete entries, saved addresses and cards, and every search engine and site-search shortcut beyond the built-in list are lost. The default search engine setting, extensions, cookies, saved passwords and history survive. Restore a profile backup before opening the official engine if that data matters.
+
+## Building a release zip
+
+On a Mac with Xcode Command Line Tools:
+
+```sh
+make
+scripts/make-release.sh
+```
+
+To include a replacement engine:
+
+```sh
+ENGINE=/path/to/ArcCore.framework scripts/make-release.sh
+```
+
+The zip is written to `dist/`. `ARC_APP=/path/to/Arc.app` can select the official Arc used for engine compatibility checks. The install path in the release package uses only base macOS tools plus the prebuilt helpers in the package. It does not use Python, clang, make, xxd, otool, lipo or nm.
+
+`apply.sh` remains available for advanced use after `make`:
+
+```sh
+./apply.sh /Applications/Arc.app /path/to/output.app
+ARCCORE=/path/to/ArcCore.framework ./apply.sh /Applications/Arc.app /path/to/output.app
+```
+
+The source app is never modified. Run it while logged in to the Mac's desktop, not over SSH, because Keychain access can ask for the login keychain password.
+
+Requirements and consequences:
+
+- The profile must contain `StorableAuthState.json` with a signed-in session. Without it Arc shows its sign-in screen, and sign-ups are closed. Users must sign in and quit Arc before December 22, 2026.
+- The copy uses the official app's "Arc Safe Storage" Keychain key, so saved cookies and passwords keep working and Chromium's protected settings stay valid.
+- Sync, Boosts sharing, Easels, Arc Max and iCloud sidebar sync do not work. Local tabs, spaces, folders and profiles do.
+- Run the copy on the Mac and user account the profile was last used on, with the same login keychain. Chromium protects security-relevant preferences with hashes encrypted by the Keychain key, plus legacy machine-bound MACs. If they do not validate it resets those preferences, which uninstalls extensions and deletes their folders.
+- The copy is signed with a local self-signed certificate, without the hardened runtime.
+
+## License
+
+TODO: the project owner has not chosen a public license yet. Until then, the source is visible for review but all rights are reserved.
+
+## Configuration
+
+`~/Library/Application Support/Arc Keep-Alive/config.json` (written by `apply.sh` from `config.default.json`, which is also compiled into the dylib as the fallback). `ARC_KEEPALIVE_CONFIG` overrides the path. Values in the file are merged over the defaults.
+
+Every network hook is "redirect target, default disabled": a service whose `redirect` is `null` is cut off inside the Arc process; setting `redirect` to a base URL sends that service's requests to a self-hosted backend instead.
+
+| Key | Meaning |
+|---|---|
+| `extraArguments` | Switches added to Arc's command line. `--use-mock-keychain` here is ignored (older configs had it); use `keychain.mode`. |
+| `keychain.mode` | `real` (default): use the login keychain's "Arc Safe Storage" key, refuse to start if it cannot be read. `mock`: run Chromium on its fixed test key (`--use-mock-keychain`). Only for a profile that has never run on the real key: on an existing profile it resets protected settings and loses cookies and passwords. |
+| `hostResolverRules` | `true` (default) adds a `--host-resolver-rules` switch for the engine, see below. A rules switch already on the command line is kept, after ours. |
+| `auth.mode` | `local` (default) rebuilds the signed-in user locally. Anything else leaves Firebase Auth alone. |
+| `auth.stateFile` | Alternative path to `StorableAuthState.json`. |
+| `cloudKit.enabled` | `false` (default) replaces CloudKit with an offline stand-in. |
+| `featureFlags.overrides` | LaunchDarkly flag values pinned in the local flag cache. |
+| `services.<name>.hosts` | Host names (`*.` prefix matches subdomains) belonging to the service. Blocked or redirected in the Arc process only. The most specific pattern decides which service a host belongs to. |
+| `services.<name>.engineHosts` | Hosts the engine backstop makes unresolvable while the service is blocked. Defaults to `hosts`. Chromium glob syntax (`*` anywhere). |
+| `services.<name>.redirect` | `null`: blocked. URL: requests are rewritten to this scheme, host, port and path prefix. For `firestore` the host and port become the gRPC endpoint (`http://` turns TLS off); for `sparkle` the value is the appcast URL; for `sentry` it is the DSN. For services fetched by the engine loader (`arcContent`, `blockLists`, `arcMax`) the original path is appended, e.g. `<redirect>/web_content_behavior.json`. |
+
+## Keychain
+
+Chromium (`components/os_crypt/async/browser/keychain_key_provider.mm`, `components/os_crypt/common/keychain_password_mac.mm`) derives its OSCrypt key from the generic password item service "Arc Safe Storage", account "Arc" in the login keychain (the file-based keychain, through `SecItemCopyMatching` without the data-protection keychain). The key encrypts cookies and saved passwords and, since `kEncryptedPrefHashing` (`services/preferences/tracked/`), also the hashes of tracked preferences in `Secure Preferences`. When an encryptor is available and a stored encrypted hash does not decrypt to the expected value, the preference counts as changed and is reset; the legacy machine MAC is only consulted when no encrypted hash is stored (`PrefHashStoreTransactionImpl::CheckValueInternal`). So a different key, including the mock keychain's fixed `mock_password`, resets every protected preference on the first launch, and a missing item would make Chromium create a new random key with the same result.
+
+The item's access list, as created by the official app, allows decryption only by `/Applications/Arc.app` with TBC's Developer ID requirement (team `S6N382Y83G`), and its partition list holds only `teamid:S6N382Y83G`. An ad hoc signed copy fails both: a silent read returns `errSecAuthFailed`, an interactive read makes macOS ask for the login keychain password.
+
+`apply.sh` therefore runs `build/keychain-grant` (`helper/keychain-grant.m`), which adds the copy's designated requirement to the item's decrypt ACL and the copy's partition ID for both slices to the partition list, keeping the official app's entries, then saves the access list with the login keychain password. It prompts for that password in Terminal, and only when something has to be added. The secret itself is never read.
+
+The partition ID is what makes rebuilds ask again. securityd assigns `teamid:<team>` only to code signed with an Apple-issued Developer ID or Development certificate; for anything else, including the local certificate, it is `cdhash:<hash>`, which changes with every rebuild that changes any signed file (a new dylib or engine). The decrypt ACL entry stays valid across such rebuilds when the copy is signed with the local certificate, but the partition list needs the new cdhash, so `apply.sh` asks for the password once per changed build. Without the grant the copy's first launch shows the macOS dialog described below.
+
+What the user sees: one Terminal prompt `Login keychain password (to let the keep-alive copy read "Arc Safe Storage"):` during `apply.sh`, then no Keychain dialogs. If the grant was skipped or failed, the first launch shows macOS's dialog "Arc wants to use your confidential information stored in "Arc Safe Storage" in your keychain" with a password field; entering the login password and choosing **Always Allow** has the same effect. If the key cannot be read (dialog denied, item missing while a profile exists), the copy shows "Arc Keep-Alive cannot start" and quits without touching the profile.
+
+Profiles that already ran under an earlier version of this patch (which used the mock keychain) have their protected preferences re-signed with the mock key. The first launch on the real key resets them once more, so anything reconfigured since (reinstalled extensions, search engine) is lost again; restoring `Secure Preferences` and `Extensions/` from a backup made while the official app was in use avoids that. Cookies and passwords saved under the mock key do not decrypt; those saved by the official app do again.
+
+`apply.sh` output is deterministic, so re-applying the same build to the same Arc gives the same cdhash; `keychain-grant` then finds nothing to add and does not ask.
+
+## Signing
+
+`apply.sh` signs every nested binary and the app with the identity "Arc Keep-Alive Local Signing" from the login keychain (`signing-identity.sh`), and pins the app's designated requirement to that certificate:
+
+```
+identifier "company.thebrowser.Browser" and certificate leaf = H"<certificate SHA-1>"
+```
+
+Every build signed by the same certificate has this requirement, while its cdhash changes with any changed file. Signatures carry no signing time (`--signing-time=none`), so an unchanged rebuild keeps its cdhash. Apps that recognise a browser by its code signature, 1Password among them, see the same app after a rebuild; with ad hoc signing each rebuild looked like a different, unsigned app (1Password then asked for its password and reported "Chrome has an update available").
+
+First run: if the identity does not exist, `signing-identity.sh` creates an RSA 3072 certificate (20 years, extended key usage code signing) with `/usr/bin/openssl` in a private temporary folder, imports it with its private key into the login keychain (key marked non-extractable, `codesign` on its access list) and deletes the temporary files. The private key exists only in the login keychain. Then Terminal asks `Login keychain password (to let codesign use the new signing key):`, which puts Apple's tools on the key's partition list so `codesign` can use it without a dialog. If the identity cannot be created or used, `apply.sh` signs ad hoc as before.
+
+Prompts the owner sees:
+
+| Run | Prompts |
+|---|---|
+| First run with this version | `...to let codesign use the new signing key`, then `...to let the keep-alive copy read "Arc Safe Storage"` |
+| Rebuild with any changed file (new patch or engine) | `...to let the keep-alive copy read "Arc Safe Storage"` (new cdhash for the partition list, see [Keychain](#keychain)) |
+| Same build again | none |
+
+1Password: after the first build signed with the certificate, open the copy, unlock 1Password once in its browser extension, and if 1Password still does not connect, add the copy in 1Password > Settings > Browser. Later rebuilds keep the same requirement and should not ask again. This was not verified with 1Password itself.
+
+The certificate is in Keychain Access under the login keychain, My Certificates, as "Arc Keep-Alive Local Signing", marked "not trusted". That is expected: code signing does not need it trusted, and its trust settings should be left alone. To remove it, delete it there together with its private key, or run `security delete-identity -c "Arc Keep-Alive Local Signing"`. The next `apply.sh` run then creates a new certificate, so the copy gets a new requirement and 1Password and the Keychain ask once more.
+
+`KEEPALIVE_SIGNING_IDENTITY` selects another identity, or `-` for ad hoc. With an Apple Development certificate (free with an Apple ID in Xcode) the partition ID is `teamid:<team>`, so rebuilds would need no Keychain password at all; this is untested.
+
+Because `codesign` may use the key without asking, any program running as the user can sign code with this identity and so satisfy the copy's Keychain requirement. That adds no exposure: the copy runs without the hardened runtime and library validation, so such a program can already load code into it.
+
+## Hooks
+
+| Problem | Hook | Layer |
+|---|---|---|
+| The re-signed app is not on the "Arc Safe Storage" item's access list. | `apply.sh` adds it (see [Keychain](#keychain)). At load time the dylib checks that the key is readable without a prompt; if not, it lets macOS ask, and if that fails it shows an alert and quits before Chromium starts. | `apply.sh`, dylib constructor |
+| Launch switches (`--disable-software-updater`, resolver rules below) | Re-executes the process at load time with the switches appended; Arc checks these switches and forwards them to the engine. Re-exec is used because Swift's `main` captures argv before any injected code could extend it. | dylib constructor |
+| CloudKit throws `containerIdentifier can not be nil` and aborts, because the iCloud entitlement is gone. | `+[CKContainer defaultContainer]` and `containerWithIdentifier:` return an offline container subclass: account status "no account", databases drop operations. Arc logs that CloudKit setup failed and carries on. CloudKit warns that subclassing is unsupported; it is still accepted on macOS 15. | Obj-C swizzle |
+| Firebase cannot read its Keychain group, so there is no current user and Arc discards the session; sign-ups are closed. | `-[FIRAuth getUser:error:]` and `getStoredUserForAccessGroup:error:` return a `FIRUser` decoded by Firebase's own `initWithCoder:` from an archive built from `session.user` in `StorableAuthState.json`, with a local unsigned ID token valid until 2100. User saves are no-ops; token refresh (`fetchAccessTokenForcingRefresh:callback:`), auto refresh scheduling, `reloadWithCompletion:` and SDK-initiated forced sign-out never reach the network. | Obj-C swizzle |
+| Firestore sync (and remote wipes) | Firestore settings get the redirect host, or a host under the reserved `.invalid` TLD when disabled, and every instance has its network disabled; `enableNetwork` is a no-op. `disableNetwork` alone still let the gRPC channel connect once. | Obj-C swizzle |
+| LaunchDarkly could deliver `arc-force-sign-out-enabled` or the farewell dialog. | LD requests are blocked like other services, so the SDK serves its cached flags. Reads of the cache (`-[NSUserDefaults dataForKey:]` for `flags-*` keys in `com.launchdarkly.client*` suites) are rewritten so the configured overrides win, even if a bad value had been cached before. | Obj-C swizzle |
+| Sparkle update checks | `startUpdater:` returns success without starting; check methods are no-ops. With a redirect, only `feedURL` is replaced (updates still need Arc's EdDSA key). | Obj-C swizzle |
+| Sentry | `+[SentrySDK startWithOptions:]` / `startWithConfigureOptions:` do nothing unless a DSN redirect is set. | Obj-C swizzle |
+| Firebase, LaunchDarkly, Sparkle, Sentry, Datadog, Segment HTTP traffic | An `NSURLProtocol` added to every `NSURLSession` configuration fails requests to the listed hosts with "not connected to the internet", or forwards them to the redirect. SDKs treat this as offline. | Obj-C swizzle |
+| Datadog NTP (UDP) and gRPC name lookups bypass the URL system | `getaddrinfo` and `CFHostCreateWithName` are interposed; lookups of blocked hosts fail. | dyld `__interpose` |
+
+| ArcCore's own URL loader fetches remote config (`content.arc.net`), ad-block lists (`dia-blocklists-release.diabrowser.engineering`) and favicons through Chromium's network service, a helper process the hooks above never see. | `-[ArcBrowserApplication loadUrl:withDelegate:]` and `-[ArcBrowserContext loadUrl:withDelegate:]` rewrite the configuration's URL before the engine starts the load: to the redirect, or to `blocked.keepalive.invalid`, which the resolver rules below make unresolvable. The app's delegate then gets the engine's own failure, `didFail:withError:` with -105 (`ERR_NAME_NOT_RESOLVED`), and Arc falls back to its cached and bundled copies. Other URLs pass unchanged. | Obj-C swizzle |
+| Anything else the engine might send to a vendor host (redirect chains, ArcCore's Sentry tunnel for WebUI, vendor pages in tabs) | `--host-resolver-rules` maps every `engineHosts` entry of each blocked service, and `*.keepalive.invalid`, to `~NOTFOUND`. Chromium forwards the switch to its network service, so lookups fail before any DNS query leaves the machine. Redirected services are left out. | launch switch |
+
+Only the main Arc process loads the dylib. Chromium child processes (renderers, GPU, network service) are otherwise untouched and browse normally.
+
+### Resolver rules and ordinary browsing
+
+The rules apply to tabs too, so they are narrower than the in-process lists. Blocked in tabs: `content.arc.net`, `resources.arc.net` (help centre), `start.arc.net`, the release hosts, `*.diabrowser.engineering` (Arc Max and block-list APIs, not Dia's website), `*.browserinternal.com`, TBC's Cloud Functions (`*-bcny-arc-server.cloudfunctions.net`), TBC's Sentry ingest host and LaunchDarkly's mobile-SDK host. Those pages and APIs are TBC's own and stop working on 2026-12-22 anyway.
+
+Left resolvable on purpose: `arc.net` and `www.arc.net` (public web pages), and hosts shared with ordinary websites: `securetoken.googleapis.com`, `identitytoolkit.googleapis.com`, `firestore.googleapis.com`, `firebasestorage.googleapis.com` (sign-in and data for any Firebase web app), the other LaunchDarkly, Sentry, Datadog and Segment hosts (used by many sites' own scripts). Arc's SDKs for those run in the main process, where the hooks above block them; the engine was never seen contacting them. Add hosts to `engineHosts` to block them in tabs as well, at the cost of breaking sites that use those services.
+

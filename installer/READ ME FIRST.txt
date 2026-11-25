@@ -1,0 +1,33 @@
+READ ME FIRST
+
+Arc Alive patches your own copy of Arc so it can keep working after Arc's account services shut down. It does not include Arc itself.
+
+Before you start:
+
+1. Open Arc normally and make sure you are signed in.
+2. Quit Arc with Arc > Quit Arc.
+3. Do this before December 22, 2026. After Arc's servers shut down, an unsigned copy cannot gain a signed-in profile.
+4. Keep every file in this folder together.
+
+Opening the installer the first time:
+
+This download is not notarized yet. Depending on your macOS version, do one of these:
+
+- Right-click or Control-click "Install Arc Alive.command", then choose Open.
+- Or open System Settings > Privacy & Security, scroll down, choose Open Anyway for the installer, then open it again.
+
+Then double-click "Install Arc Alive.command". A Terminal window will open and explain each step.
+
+What you will see:
+
+- The installer checks Arc, your saved sign-in, free disk space and the replacement engine if one is included.
+- It asks you to press Return before it changes anything.
+- It backs up your Arc data first and tells you exactly where.
+- macOS may ask for your login keychain password once or twice. These prompts let the installer sign the patched copy locally and let it keep reading your existing Arc cookies, passwords and protected settings. The password is never shown or saved by the installer.
+- At the end, open Arc exactly as before from the Dock or Spotlight. It is still called Arc.
+
+To undo the installation, double-click "Uninstall Arc Alive.command" in this same folder. The uninstaller restores the untouched official Arc. It does not delete your Arc profile or the backups made during installation.
+
+Important rollback note:
+
+If this package includes a newer Chromium engine and you later uninstall back to the official engine, Arc can lose form autocomplete entries, saved addresses and cards, and custom search engines because the newer engine upgrades a profile database. The installer backs up your profile first so that data can be restored if needed.

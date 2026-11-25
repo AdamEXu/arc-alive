@@ -44,7 +44,7 @@ ID="$("$SCAN" install-name "$BIN" 2>/dev/null || true)"
 check "install name $INSTALL_NAME ($ID)" test "$ID" = "$INSTALL_NAME"
 COMPAT="$("$SCAN" compat-version "$BIN" 2>/dev/null || true)"
 version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$2" ]; }
-check "compatibility version >= $MIN_COMPAT (${COMPAT:-none})" version_ge "${COMPAT:-0}" "$MIN_COMPAT"
+if version_ge "${COMPAT:-0}" "$MIN_COMPAT"; then ok "compatibility version >= $MIN_COMPAT (${COMPAT:-none})"; else fail "compatibility version >= $MIN_COMPAT (${COMPAT:-none})"; fi
 
 ARCH="$(uname -m)"
 ARCHS="$("$SCAN" archs "$BIN" 2>/dev/null | tr '\n' ' ' || true)"
@@ -52,7 +52,7 @@ check "$ARCH slice for this Mac ($ARCHS)" grep -qw "$ARCH" <<<"$ARCHS"
 
 IMPORTS="$("$SCAN" imports "$APP_BIN" "$ARCH" "$INSTALL_NAME" 2>/dev/null | sort -u || true)"
 EXPORTS="$("$SCAN" exports "$BIN" "$ARCH" 2>/dev/null | sort -u || true)"
-CLASSES="$(printf '%s\n' "$IMPORTS" | grep -c '^_OBJC_CLASS_\$_Arc' || true)"
+CLASSES="$(printf '%s\n' "$IMPORTS" | grep -c '^_OBJC_CLASS_[$]_Arc' || true)"
 MISSING="$(comm -23 <(printf '%s\n' "$IMPORTS") <(printf '%s\n' "$EXPORTS") | sed '/^$/d')"
 IMPORT_COUNT="$(printf '%s\n' "$IMPORTS" | sed '/^$/d' | wc -l | tr -d ' ')"
 check "official app's $CLASSES Arc* classes found" test "$CLASSES" = 63

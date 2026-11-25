@@ -1,0 +1,300 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+DRY_RUN=0
+APP_OVERRIDE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1 ;;
+    --app)
+      shift
+      [ $# -gt 0 ] || { echo "--app needs a path" >&2; exit 2; }
+      APP_OVERRIDE="$1"
+      ;;
+    *) APP_OVERRIDE="$1" ;;
+  esac
+  shift
+done
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+PAYLOAD="$ROOT/Payload"
+ENGINE=""
+[ -d "$ROOT/Engine/ArcCore.framework" ] && ENGINE="$ROOT/Engine/ArcCore.framework"
+SUPPORT="$HOME/Library/Application Support/Arc Alive"
+PROFILE="$HOME/Library/Application Support/Arc"
+DESTAPP="${ARC_ALIVE_DEST:-/Applications/Arc.app}"
+DESTDIR="$(dirname "$DESTAPP")"
+ROLLBACK="$SUPPORT/Arc-original.app"
+EXPECTED_VERSION="1.170.0"
+EXPECTED_BUILD="89123"
+EXPECTED_SHA256="25af5f4eaaae5aca25021f2737e90cc4d41fdf195c4a5c4012ea31a1bba4b86a"
+EXPLAINED=0
+WORK=""
+
+say() { printf '%s\n' "$*"; }
+run() {
+  if [ "$DRY_RUN" = 1 ]; then
+    printf 'DRY RUN:'
+    printf ' %q' "$@"
+    printf '\n'
+  else
+    "$@"
+  fi
+}
+fail() {
+  printf '\nStop: %s\n' "$*" >&2
+  EXPLAINED=1
+  exit 1
+}
+cleanup_and_pause() {
+  st=$?
+  if [ -n "$WORK" ] && [ -d "$WORK" ] && [ "$DRY_RUN" != 1 ]; then rm -rf "$WORK"; fi
+  if [ "$st" != 0 ] && [ "$EXPLAINED" != 1 ]; then
+    printf '\nSomething unexpected went wrong. Nothing after the last printed step was finished.\n' >&2
+  fi
+  printf '\nPress Return to close this window.'
+  IFS= read -r _ 2>/dev/null </dev/tty || true
+  exit "$st"
+}
+trap cleanup_and_pause EXIT
+
+validate_stock_app() {
+  local app="$1"
+  CHECK_REASON=""
+  [ -d "$app/Contents" ] || { CHECK_REASON="that is not an Arc app bundle"; return 1; }
+  local info="$app/Contents/Info.plist"
+  [ -f "$info" ] || { CHECK_REASON="its Info.plist is missing"; return 1; }
+  local id version build sum
+  id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info" 2>/dev/null || true)"
+  version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info" 2>/dev/null || true)"
+  build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info" 2>/dev/null || true)"
+  [ "$id" = "company.thebrowser.Browser" ] || { CHECK_REASON="that app is not Arc"; return 1; }
+  [ "$version" = "$EXPECTED_VERSION" ] || { CHECK_REASON="it is Arc $version, but Arc $EXPECTED_VERSION is required"; return 1; }
+  [ "$build" = "$EXPECTED_BUILD" ] || { CHECK_REASON="it is build $build, but build $EXPECTED_BUILD is required"; return 1; }
+  [ -f "$app/Contents/MacOS/Arc" ] || { CHECK_REASON="its Arc executable is missing"; return 1; }
+  sum="$(shasum -a 256 "$app/Contents/MacOS/Arc" 2>/dev/null | awk '{print $1}')"
+  [ "$sum" = "$EXPECTED_SHA256" ] || { CHECK_REASON="its Arc executable has been changed or is not the final official build"; return 1; }
+  return 0
+}
+
+canonical() {
+  local p="$1"
+  (cd "$(dirname "$p")" 2>/dev/null && printf '%s/%s\n' "$(pwd -P)" "$(basename "$p")")
+}
+
+prompt_for_app() {
+  printf '\nI could not find Arc in Applications.\n' >&2
+  printf 'Drag Arc.app into this window, then press Return. Or just press Return to stop: ' >&2
+  IFS= read -r input || input=""
+  input="${input# }"
+  input="${input% }"
+  input="${input//\\ / }"
+  if [ "${input#\'}" != "$input" ] && [ "${input%\'}" != "$input" ]; then
+    input="${input#\'}"
+    input="${input%\'}"
+  fi
+  [ -n "$input" ] || return 1
+  printf '%s\n' "$input"
+}
+
+say 'Arc Alive installer'
+say '==================='
+say 'This will keep your own copy of Arc working after Arc account services shut down.'
+if [ "$DRY_RUN" = 1 ]; then say 'Dry run mode: checks run, but every change is only printed.'; fi
+say ''
+
+for required in \
+  "$PAYLOAD/apply.sh" "$PAYLOAD/check-engine.sh" "$PAYLOAD/signing-identity.sh" \
+  "$PAYLOAD/config.default.json" "$PAYLOAD/ArcKeepAlive.dylib" \
+  "$PAYLOAD/bin/inject" "$PAYLOAD/bin/macho-scan" "$PAYLOAD/bin/keychain-grant" "$PAYLOAD/bin/app-swap"; do
+  [ -e "$required" ] || fail "the installer folder is incomplete. Keep every file from the zip together."
+done
+
+if [ "$DRY_RUN" = 1 ]; then
+  printf 'DRY RUN: %q %q %q %q\n' xattr -dr com.apple.quarantine "$ROOT"
+else
+  xattr -dr com.apple.quarantine "$ROOT" 2>/dev/null || true
+fi
+
+if [ -n "$ENGINE" ] && [ "$(uname -m)" != "arm64" ]; then
+  fail "this package includes a replacement engine for Apple Silicon Macs only."
+fi
+
+MODE=""
+SOURCE=""
+if [ -f "$DESTAPP/Contents/Resources/keepalive-install.txt" ]; then
+  MODE="upgrade"
+  [ -d "$ROLLBACK" ] || fail "Arc Alive is installed, but the saved original Arc is missing at $ROLLBACK."
+  validate_stock_app "$ROLLBACK" || fail "the saved original Arc is damaged: $CHECK_REASON"
+  SOURCE="$ROLLBACK"
+  say 'Found an existing Arc Alive installation. This run will update it in place.'
+elif [ -e "$DESTAPP" ]; then
+  validate_stock_app "$DESTAPP" || fail "Arc at $DESTAPP cannot be used because $CHECK_REASON. Install the final official Arc $EXPECTED_VERSION first, or move that app away and rerun this installer."
+  MODE="install"
+  SOURCE="$DESTAPP"
+  [ ! -e "$ROLLBACK" ] || fail "a saved original Arc already exists at $ROLLBACK. Move it away or run the uninstaller first."
+else
+  if [ -z "$APP_OVERRIDE" ]; then
+    APP_OVERRIDE="$(prompt_for_app)" || fail "no Arc app was provided. Nothing was changed."
+  fi
+  validate_stock_app "$APP_OVERRIDE" || fail "the dragged app cannot be used because $CHECK_REASON."
+  MODE="install-copy"
+  SOURCE="$APP_OVERRIDE"
+  [ ! -e "$ROLLBACK" ] || fail "a saved original Arc already exists at $ROLLBACK. Move it away or run the uninstaller first."
+fi
+say "Using Arc: $SOURCE"
+
+if [ -n "$ENGINE" ]; then
+  say 'Checking the replacement Chromium engine. No files are being changed yet.'
+  "$PAYLOAD/check-engine.sh" "$ENGINE" "$SOURCE/Contents/MacOS/Arc" >/dev/null || fail "the bundled replacement engine failed its safety checks."
+  say 'Engine check passed.'
+fi
+
+arc_running=0
+while pgrep -x Arc >/dev/null 2>&1; do
+  if [ "$arc_running" = 0 ]; then
+    say ''
+    say 'Arc is open. Please choose Arc > Quit Arc. I will wait here.'
+    arc_running=1
+  fi
+  sleep 2
+done
+[ "$arc_running" = 0 ] || say 'Arc is quit. Continuing.'
+
+STATE="$PROFILE/StorableAuthState.json"
+if [ ! -f "$STATE" ]; then
+  fail "Arc has no saved sign-in on this Mac. Open Arc, make sure you are signed in, quit Arc, then rerun this installer. This must be done before December 22, 2026, while Arc can still sign in."
+fi
+say 'Found your saved Arc sign-in.'
+
+[ -w "$DESTDIR" ] || fail "this user cannot write to $DESTDIR. Run this installer from an administrator account."
+
+PROFILE_KB="$(du -sk "$PROFILE" 2>/dev/null | awk '{print $1}')"
+APP_KB="$(du -sk "$SOURCE" 2>/dev/null | awk '{print $1}')"
+FREE_KB="$(df -kP "$HOME" | awk 'NR==2 {print $4}')"
+EXTRA_APP=1
+[ "$MODE" = "install-copy" ] && EXTRA_APP=2
+NEED_KB=$((PROFILE_KB + APP_KB * EXTRA_APP + 1048576))
+[ "${FREE_KB:-0}" -ge "$NEED_KB" ] || fail "not enough free disk space. About $((NEED_KB / 1024)) MB is needed for the safety backup and patched copy, but only $((FREE_KB / 1024)) MB is free."
+
+STAMP="$(date +%Y-%m-%d-%H%M%S)"
+BACKUP_ROOT="$SUPPORT/Profile Backups"
+BACKUP="$BACKUP_ROOT/Arc profile backup $STAMP"
+HIDDEN="$DESTDIR/.Arc Alive new.$$.app"
+
+say ''
+say 'Ready to install. Here is what will happen:'
+say "  1. Your Arc data will be backed up to: $BACKUP"
+say '  2. A patched copy will be built and checked away from Applications.'
+say "  3. $DESTAPP will become the patched copy."
+if [ "$MODE" = "upgrade" ]; then
+  say '  4. Your saved original Arc will stay in place for uninstalling.'
+elif [ "$MODE" = "install-copy" ]; then
+  say "  4. A copy of the untouched official Arc will be saved at: $ROLLBACK"
+else
+  say "  4. The untouched official Arc will be moved to: $ROLLBACK"
+fi
+say 'Nothing outside your home folder is written except Arc.app in Applications.'
+printf '\nPress Return to continue, or close this window to stop: '
+IFS= read -r _ || exit 1
+
+say ''
+say 'Step 1 of 4: backing up your Arc data.'
+run mkdir -p "$BACKUP_ROOT"
+run ditto "$PROFILE" "$BACKUP"
+if [ "$DRY_RUN" = 1 ]; then say "Backup step printed for: $BACKUP"; else say "Backup complete: $BACKUP"; fi
+
+say ''
+say 'Step 2 of 4: building and checking the patched copy.'
+if [ "$DRY_RUN" = 1 ]; then
+  run mkdir -p "$SUPPORT"
+  printf 'DRY RUN: copy the official Arc to a temporary folder\n'
+  [ -z "$ENGINE" ] || printf 'DRY RUN: replace its engine with %q\n' "$ENGINE"
+  printf 'DRY RUN: copy ArcKeepAlive.dylib into the copy and add its load command\n'
+  printf 'DRY RUN: remove quarantine attributes and the obsolete provisioning profile\n'
+  printf 'DRY RUN: create or reuse the local signing certificate; a password prompt can appear here\n'
+  printf 'DRY RUN: sign all nested binaries, sign the app and verify the signature\n'
+  printf 'DRY RUN: write the default Arc Alive configuration if none exists\n'
+else
+  mkdir -p "$SUPPORT"
+  WORK="$(mktemp -d "$SUPPORT/build.XXXXXX")"
+  ARCCORE="$ENGINE" KEEPALIVE_SKIP_KEYCHAIN_GRANT=1 "$PAYLOAD/apply.sh" "$SOURCE" "$WORK/Arc.app"
+fi
+
+say ''
+say 'Step 3 of 4: putting the patched copy in Applications.'
+if [ "$DRY_RUN" = 1 ]; then
+  if [ "$MODE" = "install-copy" ]; then
+    run ditto "$SOURCE" "$ROLLBACK"
+  fi
+  run mv "<temporary patched Arc.app>" "$HIDDEN"
+  if [ -e "$DESTAPP" ]; then
+    run "$PAYLOAD/bin/app-swap" "$DESTAPP" "$HIDDEN"
+  else
+    run mv "$HIDDEN" "$DESTAPP"
+  fi
+else
+  if [ "$MODE" = "install-copy" ]; then
+    ditto "$SOURCE" "$ROLLBACK"
+  fi
+  mv "$WORK/Arc.app" "$HIDDEN"
+  if [ -e "$DESTAPP" ]; then
+    "$PAYLOAD/bin/app-swap" "$DESTAPP" "$HIDDEN" || fail "macOS could not swap the patched Arc into place. Arc was left unchanged."
+  else
+    mv "$HIDDEN" "$DESTAPP"
+  fi
+fi
+
+say ''
+say 'Step 4 of 4: keeping the original Arc safe.'
+if [ "$MODE" = "upgrade" ]; then
+  if [ "$DRY_RUN" = 1 ]; then
+    run mv "$HIDDEN" '<temporary old patched copy>'
+  else
+    mv "$HIDDEN" "$WORK/old-patched.app" 2>/dev/null || say "Note: the old patched copy is still at $HIDDEN and can be removed."
+  fi
+elif [ "$MODE" = "install-copy" ]; then
+  say "Original Arc saved at: $ROLLBACK"
+else
+  if [ "$DRY_RUN" = 1 ]; then
+    run mv "$HIDDEN" "$ROLLBACK"
+  else
+    if ! mv "$HIDDEN" "$ROLLBACK"; then
+      say "Warning: the original Arc is still at $HIDDEN. The patched Arc is installed and working, but uninstalling needs that original copy."
+    fi
+  fi
+fi
+
+say ''
+if [ -z "${KEEPALIVE_SKIP_KEYCHAIN_GRANT:-}" ]; then
+  say 'One password prompt may appear next. It lets the patched Arc use your existing saved Arc cookies and passwords.'
+  if [ "$DRY_RUN" = 1 ]; then
+    run "$PAYLOAD/bin/keychain-grant" "Arc Safe Storage" "Arc" "$DESTAPP"
+  else
+    set +e
+    "$PAYLOAD/bin/keychain-grant" "Arc Safe Storage" "Arc" "$DESTAPP"
+    grant_status=$?
+    set -e
+    case "$grant_status" in
+      0) say 'Keychain access is ready.' ;;
+      3) say 'No Arc Safe Storage keychain item exists yet. Arc will create one when it first opens.' ;;
+      *) say 'Keychain access was not granted. If macOS asks when Arc opens, enter your login password and choose Always Allow.' ;;
+    esac
+  fi
+else
+  say 'Keychain grant skipped by environment setting.'
+fi
+
+say ''
+if [ "$DRY_RUN" = 1 ]; then
+  say 'Dry run finished. No files, keychain items or Arc data were changed.'
+else
+  say 'Arc Alive is installed.'
+  say 'Open Arc exactly as before, from the Dock or Spotlight. It is still called Arc.'
+  say "Original Arc saved at: $ROLLBACK"
+  say "Arc data backup saved at: $BACKUP"
+  if [ -n "$ENGINE" ]; then
+    engine_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ENGINE/Versions/A/Resources/Info.plist" 2>/dev/null || echo unknown)"
+    say "Replacement engine installed: Chromium $engine_version"
+  fi
+fi
