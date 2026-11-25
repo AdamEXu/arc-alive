@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "extraArguments": ["--disable-software-updater"],
+  "keychain": { "mode": "real" },
+  "hostResolverRules": true,
+  "auth": { "mode": "local", "stateFile": null },
+  "cloudKit": { "enabled": false },
+  "featureFlags": {
+    "overrides": {
+      "arc-force-sign-out-enabled": false,
+      "arc-updates-dialog-enabled": false
+    }
+  },
+  "services": {
+    "firebaseAuth": { "hosts": ["securetoken.googleapis.com", "identitytoolkit.googleapis.com"], "engineHosts": [], "redirect": null },
+    "firestore": { "hosts": ["firestore.googleapis.com"], "engineHosts": [], "redirect": null },
+    "firebaseStorage": { "hosts": ["firebasestorage.googleapis.com"], "engineHosts": [], "redirect": null },
+    "firebaseFunctions": { "hosts": ["*.cloudfunctions.net"], "engineHosts": ["*-bcny-arc-server.cloudfunctions.net"], "redirect": null },
+    "launchDarkly": { "hosts": ["*.launchdarkly.com"], "engineHosts": ["mobile.launchdarkly.com"], "redirect": null },
+    "sparkle": {
+      "hosts": ["releases.arc.net", "releases.arc.net.s3.us-east-2.amazonaws.com", "releases.browserinternal.com", "releases.diabrowser.com"],
+      "redirect": null
+    },
+    "sentry": { "hosts": ["*.sentry.io"], "engineHosts": ["o298668.ingest.sentry.io", "o298668.ingest.us.sentry.io"], "redirect": null },
+    "datadog": { "hosts": ["*.datadoghq.com", "*.datadoghq.eu", "*.ddog-gov.com", "*.datadog.pool.ntp.org"], "engineHosts": [], "redirect": null },
+    "segment": { "hosts": ["api.segment.io", "cdn-settings.segment.com"], "engineHosts": [], "redirect": null },
+    "arcContent": { "hosts": ["content.arc.net"], "redirect": null },
+    "blockLists": { "hosts": ["dia-blocklists-release.diabrowser.engineering"], "redirect": null },
+    "arcMax": { "hosts": ["*.diabrowser.engineering"], "redirect": null },
+    "arcWeb": {
+      "hosts": ["arc.net", "*.arc.net", "*.browserinternal.com", "www.filestackapi.com"],
+      "engineHosts": ["resources.arc.net", "start.arc.net", "*.browserinternal.com"],
+      "redirect": null
+    }
+  }
+}

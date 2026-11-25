@@ -1,0 +1,30 @@
+#import <Foundation/Foundation.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
+
+NSDictionary *KAConfig(void);
+id KAConfigValue(NSString *keyPath);
+NSString *KAArcSupportDir(void);
+
+void KALog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
+
+BOOL KASwizzle(Class cls, SEL sel, id block, IMP *orig);
+BOOL KASwizzleClass(Class cls, SEL sel, id block, IMP *orig);
+
+NSURL *KAServiceRedirect(NSString *service);
+NSURL *KAEffectiveRedirect(NSString *service);
+NSString *KAServiceForURL(NSURL *url);
+NSURL *KARewrite(NSURL *url, NSURL *target);
+NSString *KAHostResolverRules(void);
+
+extern NSString *const KAMockKeychainSwitch;
+BOOL KAMockKeychainEnabled(void);
+void KACheckKeychain(void);
+void KAInstallArgs(void);
+void KAInstallNet(void);
+void KAInstallEngineLoader(void);
+void KAInstallCloudKit(void);
+void KAInstallAuth(void);
+void KAInstallFirestore(void);
+void KAInstallFlags(void);
+void KAInstallUpdates(void);

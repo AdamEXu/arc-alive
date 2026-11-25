@@ -1,0 +1,53 @@
+#!/bin/bash
+# Checks that a replacement ArcCore.framework can stand in for the one in
+# Arc 1.170.0. Read only; prints one line per check.
+#   check-engine.sh /path/to/ArcCore.framework /path/to/official/Contents/MacOS/Arc
+set -euo pipefail
+
+FW="${1:?usage: check-engine.sh ArcCore.framework Arc-binary}"
+FW="${FW%/}"
+APP_BIN="${2:?usage: check-engine.sh ArcCore.framework Arc-binary}"
+INSTALL_NAME="@executable_path/../Frameworks/ArcCore.framework/Versions/A/ArcCore"
+BUNDLE_ID="company.thebrowser.browser.framework"
+VERSION_RE="${ARCCORE_VERSION_RE:-^(15[6-9]|1[6-9][0-9])\.[0-9]+\.[0-9]+\.[0-9]+$}"
+MIN_COMPAT="8078.0.48"
+
+FAILED=0
+ok() { echo "    ok    $*"; }
+fail() { echo "    FAIL  $*" >&2; FAILED=1; }
+check() { local msg="$1"; shift; if "$@"; then ok "$msg"; else fail "$msg"; fi; }
+
+BIN="$FW/Versions/A/ArcCore"
+INFO="$FW/Versions/A/Resources/Info.plist"
+[ -d "$FW" ] || { fail "$FW is not a directory"; exit 1; }
+[ -f "$BIN" ] || { fail "$BIN missing"; exit 1; }
+[ -f "$INFO" ] || { fail "$INFO missing"; exit 1; }
+
+check "Versions/Current -> A" test "$(readlink "$FW/Versions/Current" || true)" = A
+for n in ArcCore Helpers Libraries Resources; do
+  check "$n -> Versions/Current/$n" test "$(readlink "$FW/$n" || true)" = "Versions/Current/$n"
+done
+
+key() { /usr/libexec/PlistBuddy -c "Print :$1" "$INFO" 2>/dev/null || true; }
+check "CFBundleIdentifier $BUNDLE_ID ($(key CFBundleIdentifier))" test "$(key CFBundleIdentifier)" = "$BUNDLE_ID"
+check "CFBundleExecutable ArcCore ($(key CFBundleExecutable))" test "$(key CFBundleExecutable)" = ArcCore
+check "CFBundleShortVersionString is Chromium 156 or newer ($(key CFBundleShortVersionString))" grep -qE -- "$VERSION_RE" <<<"$(key CFBundleShortVersionString)"
+
+ID="$(otool -D "$BIN" | tail -n 1)"
+check "install name $INSTALL_NAME ($ID)" test "$ID" = "$INSTALL_NAME"
+COMPAT="$(otool -L "$BIN" | sed -n 's/.*compatibility version \([0-9.]*\).*/\1/p' | head -n 1)"
+version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$2" ]; }
+check "compatibility version >= $MIN_COMPAT (${COMPAT:-none})" version_ge "${COMPAT:-0}" "$MIN_COMPAT"
+
+ARCH="$(uname -m)"
+ARCHS="$(lipo -archs "$BIN" 2>/dev/null || true)"
+check "$ARCH slice for this Mac ($ARCHS)" grep -qw "$ARCH" <<<"$ARCHS"
+
+IMPORTS="$(nm -arch "$ARCH" -um "$APP_BIN" | awk '/\(from ArcCore\)/{print $3}' | sort -u)"
+EXPORTS="$(nm -arch "$ARCH" -gUj "$BIN" | sort -u)"
+CLASSES="$(grep -c '^_OBJC_CLASS_\$_Arc' <<<"$IMPORTS" || true)"
+MISSING="$(comm -23 <(echo "$IMPORTS") <(echo "$EXPORTS"))"
+check "official app's $CLASSES Arc* classes found" test "$CLASSES" = 63
+check "all $(wc -l <<<"$IMPORTS" | tr -d ' ') symbols the app imports from ArcCore exported${MISSING:+, missing: $(tr "\n" " " <<<"$MISSING")}" test -z "$MISSING"
+
+exit "$FAILED"
