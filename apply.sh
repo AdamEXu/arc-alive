@@ -1,10 +1,10 @@
 #!/bin/bash
 # Build a keep-alive copy of Arc 1.170.0 from the user's own copy.
 #   apply.sh /path/to/Arc.app [destination.app]
-# The source is never modified. The copy gets the keep-alive dylib, is
-# re-signed with a local self-signed identity (ad hoc if that is unavailable),
-# and a default config is written if none exists.
+# The source is never modified. Binaries are expected in bin/ beside this
+# script in a release package, or in build/ in a source checkout.
 # KEEPALIVE_SIGNING_IDENTITY: a codesign identity to use instead, or "-" for ad hoc.
+# KEEPALIVE_SKIP_KEYCHAIN_GRANT=1: sign and inject only; the caller grants later.
 # ARCCORE: a replacement ArcCore.framework to install in the copy.
 set -euo pipefail
 
@@ -16,6 +16,18 @@ INSTALL_NAME="@executable_path/../Frameworks/$DYLIB_NAME"
 CONFIG_DIR="$HOME/Library/Application Support/Arc Keep-Alive"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+if [ -x "$HERE/bin/inject" ]; then
+  BINDIR="$HERE/bin"
+  DYLIB="$HERE/$DYLIB_NAME"
+else
+  BINDIR="$HERE/build"
+  DYLIB="$HERE/build/$DYLIB_NAME"
+fi
+INJECT="$BINDIR/inject"
+GRANT="$BINDIR/keychain-grant"
+[ -x "$INJECT" ] || { echo "error: inject helper missing; run make or use a release package" >&2; exit 1; }
+[ -f "$DYLIB" ] || { echo "error: $DYLIB_NAME missing; run make or use a release package" >&2; exit 1; }
+
 SRC="${1:?usage: apply.sh /path/to/Arc.app [destination.app]}"
 SRC="${SRC%/}"
 DEST="${2:-$HOME/Applications/Arc Keep-Alive.app}"
@@ -44,36 +56,37 @@ if [ -n "$ENGINE" ]; then
     find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256; } | shasum -a 256 | awk '{print $1}')"
 fi
 
-echo "[*] Building"
-make -C "$HERE" >/dev/null
-
 echo "[*] Copying $SRC -> $DEST"
 mkdir -p "$(dirname "$DEST")"
 ditto "$SRC" "$DEST"
 if [ -n "$ENGINE" ]; then
-  echo "[*] Replacing ArcCore.framework with $ENGINE"
+  echo "[*] Replacing ArcCore.framework"
   rm -rf "$DEST/Contents/Frameworks/ArcCore.framework"
   ditto "$ENGINE" "$DEST/Contents/Frameworks/ArcCore.framework"
-  cat > "$DEST/Contents/Resources/keepalive-engine.txt" <<EOF
+  cat > "$DEST/Contents/Resources/keepalive-engine.txt" <<EOF2
 source: $ENGINE
 version: $ENGINE_VERSION
 arccore-sha256: $ENGINE_SHA256
 tree-sha256: $ENGINE_TREE_SHA256
-EOF
+EOF2
 fi
-xattr -cr "$DEST"
-# Team-bound provisioning; meaningless once the bundle is signed ad hoc.
-mv "$DEST/Contents/embedded.provisionprofile" "$(mktemp -d)/" 2>/dev/null || true
+cat > "$DEST/Contents/Resources/keepalive-install.txt" <<EOF2
+format: 1
+engine: $([ -n "$ENGINE" ] && echo replacement || echo official)
+EOF2
+xattr -cr "$DEST" 2>/dev/null || true
+rm -f "$DEST/Contents/embedded.provisionprofile"
 
 echo "[*] Injecting $DYLIB_NAME"
-cp "$HERE/build/$DYLIB_NAME" "$DEST/Contents/Frameworks/$DYLIB_NAME"
-codesign --remove-signature "$DEST/Contents/MacOS/Arc"
-python3 "$HERE/inject.py" "$DEST/Contents/MacOS/Arc" "$INSTALL_NAME"
+cp "$DYLIB" "$DEST/Contents/Frameworks/$DYLIB_NAME"
+codesign --remove-signature "$DEST/Contents/MacOS/Arc" >/dev/null 2>&1 || true
+"$INJECT" "$DEST/Contents/MacOS/Arc" "$INSTALL_NAME" >/dev/null
 
 # KEEPALIVE_DEBUG=1 lets a debugger attach; the test scripts rely on it.
 DEBUGGABLE=false
 [ -n "${KEEPALIVE_DEBUG:-}" ] && DEBUGGABLE=true
 ENT="$(mktemp -d)"
+trap 'rm -rf "$ENT"' EXIT
 cat > "$ENT/app.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -103,6 +116,7 @@ IDENTITY="${KEEPALIVE_SIGNING_IDENTITY:-}"
 SIGNOPTS=()
 REQ=()
 if [ -z "$IDENTITY" ]; then
+  echo "    If a password prompt appears next, it lets macOS use the local signing certificate."
   if IDENTITY="$("$HERE/signing-identity.sh" --create)"; then
     IDENTITY="$(echo "$IDENTITY" | tr A-F a-f)"
     # A signing time would make every signature, and so every cdhash, unique;
@@ -117,7 +131,7 @@ if [ -z "$IDENTITY" ]; then
   fi
 fi
 
-sign() { codesign --force --sign "$IDENTITY" --timestamp=none ${SIGNOPTS[@]+"${SIGNOPTS[@]}"} --generate-entitlement-der "$@" 2>&1 | { grep -v "replacing existing signature" || true; } >&2; }
+sign() { codesign --force --sign "$IDENTITY" --timestamp=none ${SIGNOPTS[@]+"${SIGNOPTS[@]}"} --generate-entitlement-der "$@" 2>&1 | sed '/replacing existing signature/d' >&2; }
 
 echo "[*] Re-signing ($([ "$IDENTITY" = "-" ] && echo "ad hoc" || echo "identity $IDENTITY"), no hardened runtime)"
 while IFS= read -r f; do sign "$f"; done < <(find "$DEST/Contents" -type f -name "*.dylib")
@@ -135,20 +149,19 @@ sign --entitlements "$ENT/app.plist" ${REQ[@]+"${REQ[@]}"} "$DEST"
 codesign --verify --deep --strict "$DEST"
 codesign -d -r- "$DEST" 2>/dev/null | sed -n 's/^[# ]*designated => /    Designated requirement: /p'
 
-# Chromium's cookie, password and tracked-preference protection is keyed by
-# this item. Its ACL trusts only the vendor-signed Arc, so the copy is added to
-# it; otherwise macOS asks at every launch, and a refusal would make Chromium
-# reset protected settings.
-echo "[*] Allowing the copy to read \"Arc Safe Storage\" from the login keychain"
-set +e
-"$HERE/build/keychain-grant" "Arc Safe Storage" "Arc" "$DEST"
-GRANT=$?
-set -e
-case "$GRANT" in
-  0) ;;
-  3) echo "    No such item: Arc has never run as this user. The copy will create a new key." ;;
-  *) echo "    Not granted. On first launch macOS will ask for the login keychain password; choose \"Always Allow\"." ;;
-esac
+if [ -z "${KEEPALIVE_SKIP_KEYCHAIN_GRANT:-}" ]; then
+  echo "[*] Allowing the copy to read \"Arc Safe Storage\" from the login keychain"
+  echo "    If a password prompt appears next, it lets the patched Arc keep using your existing Arc data."
+  set +e
+  "$GRANT" "Arc Safe Storage" "Arc" "$DEST"
+  GRANT_STATUS=$?
+  set -e
+  case "$GRANT_STATUS" in
+    0) ;;
+    3) echo "    No such item: Arc has never run as this user. The copy will create a new key." ;;
+    *) echo "    Not granted. On first launch macOS will ask for the login keychain password; choose \"Always Allow\"." ;;
+  esac
+fi
 
 if [ ! -f "$CONFIG_DIR/config.json" ]; then
   mkdir -p "$CONFIG_DIR"

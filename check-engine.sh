@@ -11,6 +11,13 @@ INSTALL_NAME="@executable_path/../Frameworks/ArcCore.framework/Versions/A/ArcCor
 BUNDLE_ID="company.thebrowser.browser.framework"
 VERSION_RE="${ARCCORE_VERSION_RE:-^(15[6-9]|1[6-9][0-9])\.[0-9]+\.[0-9]+\.[0-9]+$}"
 MIN_COMPAT="8078.0.48"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+if [ -x "$HERE/bin/macho-scan" ]; then
+  SCAN="$HERE/bin/macho-scan"
+else
+  SCAN="$HERE/build/macho-scan"
+fi
+[ -x "$SCAN" ] || { echo "error: macho-scan helper missing; run make or use a release package" >&2; exit 1; }
 
 FAILED=0
 ok() { echo "    ok    $*"; }
@@ -33,21 +40,22 @@ check "CFBundleIdentifier $BUNDLE_ID ($(key CFBundleIdentifier))" test "$(key CF
 check "CFBundleExecutable ArcCore ($(key CFBundleExecutable))" test "$(key CFBundleExecutable)" = ArcCore
 check "CFBundleShortVersionString is Chromium 156 or newer ($(key CFBundleShortVersionString))" grep -qE -- "$VERSION_RE" <<<"$(key CFBundleShortVersionString)"
 
-ID="$(otool -D "$BIN" | tail -n 1)"
+ID="$("$SCAN" install-name "$BIN" 2>/dev/null || true)"
 check "install name $INSTALL_NAME ($ID)" test "$ID" = "$INSTALL_NAME"
-COMPAT="$(otool -L "$BIN" | sed -n 's/.*compatibility version \([0-9.]*\).*/\1/p' | head -n 1)"
+COMPAT="$("$SCAN" compat-version "$BIN" 2>/dev/null || true)"
 version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$2" ]; }
 check "compatibility version >= $MIN_COMPAT (${COMPAT:-none})" version_ge "${COMPAT:-0}" "$MIN_COMPAT"
 
 ARCH="$(uname -m)"
-ARCHS="$(lipo -archs "$BIN" 2>/dev/null || true)"
+ARCHS="$("$SCAN" archs "$BIN" 2>/dev/null | tr '\n' ' ' || true)"
 check "$ARCH slice for this Mac ($ARCHS)" grep -qw "$ARCH" <<<"$ARCHS"
 
-IMPORTS="$(nm -arch "$ARCH" -um "$APP_BIN" | awk '/\(from ArcCore\)/{print $3}' | sort -u)"
-EXPORTS="$(nm -arch "$ARCH" -gUj "$BIN" | sort -u)"
-CLASSES="$(grep -c '^_OBJC_CLASS_\$_Arc' <<<"$IMPORTS" || true)"
-MISSING="$(comm -23 <(echo "$IMPORTS") <(echo "$EXPORTS"))"
+IMPORTS="$("$SCAN" imports "$APP_BIN" "$ARCH" "$INSTALL_NAME" 2>/dev/null | sort -u || true)"
+EXPORTS="$("$SCAN" exports "$BIN" "$ARCH" 2>/dev/null | sort -u || true)"
+CLASSES="$(printf '%s\n' "$IMPORTS" | grep -c '^_OBJC_CLASS_\$_Arc' || true)"
+MISSING="$(comm -23 <(printf '%s\n' "$IMPORTS") <(printf '%s\n' "$EXPORTS") | sed '/^$/d')"
+IMPORT_COUNT="$(printf '%s\n' "$IMPORTS" | sed '/^$/d' | wc -l | tr -d ' ')"
 check "official app's $CLASSES Arc* classes found" test "$CLASSES" = 63
-check "all $(wc -l <<<"$IMPORTS" | tr -d ' ') symbols the app imports from ArcCore exported${MISSING:+, missing: $(tr "\n" " " <<<"$MISSING")}" test -z "$MISSING"
+check "all $IMPORT_COUNT symbols the app imports from ArcCore exported${MISSING:+, missing: $(tr "\n" " " <<<"$MISSING")}" test -z "$MISSING"
 
 exit "$FAILED"

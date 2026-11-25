@@ -8,6 +8,11 @@ set -euo pipefail
 NAME="${KEEPALIVE_SIGNING_NAME:-Arc Keep-Alive Local Signing}"
 KC="$HOME/Library/Keychains/login.keychain-db"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+if [ -x "$HERE/bin/keychain-grant" ]; then
+  GRANT="$HERE/bin/keychain-grant"
+else
+  GRANT="$HERE/build/keychain-grant"
+fi
 
 find_identity() {
   security find-identity -p codesigning "$KC" 2>/dev/null |
@@ -59,6 +64,6 @@ fi
 # A new key's partition list lacks codesign; without this, macOS asks for the
 # keychain password in a dialog when codesign first uses the key. No prompt
 # once it is set.
-"$HERE/build/keychain-grant" --signing-key "$SHA1" >/dev/null || true
+[ -x "$GRANT" ] && "$GRANT" --signing-key "$SHA1" >/dev/null || true
 usable "$SHA1" || { echo "error: codesign cannot use \"$NAME\" ($SHA1)" >&2; exit 1; }
 echo "$SHA1"
