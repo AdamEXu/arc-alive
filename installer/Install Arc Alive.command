@@ -260,7 +260,12 @@ else
     run mv "$HIDDEN" "$ROLLBACK"
   else
     if ! mv "$HIDDEN" "$ROLLBACK"; then
-      say "Warning: the original Arc is still at $HIDDEN. The patched Arc is installed and working, but uninstalling needs that original copy."
+      say 'The original Arc could not be moved to its safe rollback folder. Restoring the unchanged Arc.'
+      if "$PAYLOAD/bin/app-swap" "$DESTAPP" "$HIDDEN"; then
+        mv "$HIDDEN" "$WORK/patched-not-installed.app" 2>/dev/null || true
+        fail "installation was not completed because the original Arc could not be saved. The unchanged Arc was restored."
+      fi
+      fail "installation was not completed because the original Arc could not be saved. The patched Arc is in Applications and the original is at $HIDDEN."
     fi
   fi
 fi

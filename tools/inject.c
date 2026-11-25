@@ -50,8 +50,8 @@ static int inject_slice(unsigned char *buf, size_t len, uint32_t off, const char
             uint32_t name_off = rd32(buf + cur + 8);
             if (name_off < size && cur + name_off < len) {
                 const char *name = (const char *)(buf + cur + name_off);
-                size_t max = cur + size - (cur + name_off);
-                if (strlen(name) < max && strcmp(name, path) == 0) {
+                size_t max = size - name_off;
+                if (memchr(name, 0, max) && strlen(name) < max && strcmp(name, path) == 0) {
                     *changed = 0;
                     return 0;
                 }

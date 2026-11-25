@@ -31,6 +31,8 @@ The installer:
 
 Rerunning the installer with a newer bundled engine upgrades the installation in place.
 
+For a no-change rehearsal, run `"Arc Alive Installer/Install Arc Alive.command" --dry-run` in Terminal. It performs the read-only checks and prints every planned action. The uninstaller accepts the same flag.
+
 ## Uninstalling and profile data
 
 Open `Uninstall Arc Alive.command`. It restores the untouched official Arc as `/Applications/Arc.app`. It does not delete the Arc profile or profile backups.

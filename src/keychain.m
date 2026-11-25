@@ -77,5 +77,5 @@ void KACheckKeychain(void) {
     KARefuse([NSString stringWithFormat:
         @"Arc Keep-Alive could not read \"Arc Safe Storage\" from the login keychain (error %d). Without that key "
         @"Arc would reset its protected settings, remove your extensions and lose saved cookies and passwords.\n\n"
-        @"Re-run apply.sh, or open the copy again and choose \"Always Allow\" when macOS asks.", (int)st]);
+        @"Re-run the Arc Alive installer, or open Arc again and choose \"Always Allow\" when macOS asks.", (int)st]);
 }
