@@ -46,7 +46,11 @@ COMPAT="$("$SCAN" compat-version "$BIN" 2>/dev/null || true)"
 version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$2" ]; }
 if version_ge "${COMPAT:-0}" "$MIN_COMPAT"; then ok "compatibility version >= $MIN_COMPAT (${COMPAT:-none})"; else fail "compatibility version >= $MIN_COMPAT (${COMPAT:-none})"; fi
 
-ARCH="$(uname -m)"
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then
+  ARCH=arm64
+else
+  ARCH=x86_64
+fi
 ARCHS="$("$SCAN" archs "$BIN" 2>/dev/null | tr '\n' ' ' || true)"
 check "$ARCH slice for this Mac ($ARCHS)" grep -qw "$ARCH" <<<"$ARCHS"
 
