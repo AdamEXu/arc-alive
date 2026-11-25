@@ -44,16 +44,51 @@ cleanup_and_pause() {
 }
 trap cleanup_and_pause EXIT
 
+is_stock_binary() {
+  [ "$(shasum -a 256 "$1/Contents/MacOS/Arc" 2>/dev/null | awk '{print $1}')" = "$EXPECTED_SHA256" ]
+}
+
+# An interrupted run can leave a bundle under a hidden name in the
+# Applications folder; the original must be found again before anything else.
+recover_leftovers() {
+  local left
+  for left in "$DESTDIR"/.Arc\ Alive\ new.*.app "$DESTDIR"/.Arc\ Alive\ original\ restoring.*.app; do
+    [ -d "$left" ] || continue
+    if [ -f "$left/Contents/Resources/keepalive-install.txt" ]; then
+      say "Removing a patched Arc left over from an interrupted run: $left"
+      run rm -rf "$left"
+    elif [ ! -e "$ROLLBACK" ] && is_stock_binary "$left"; then
+      say "Recovering the original Arc left over from an interrupted run: $left"
+      run mkdir -p "$SUPPORT"
+      run mv "$left" "$ROLLBACK"
+    else
+      say "Note: $left was left over from an interrupted run. It was not changed."
+    fi
+  done
+}
+
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+lsregister() { [ -x "$LSREGISTER" ] && "$LSREGISTER" "$@" >/dev/null 2>&1 || true; }
+
 say 'Arc Alive uninstaller'
 say '====================='
 if [ "$DRY_RUN" = 1 ]; then say 'Dry run mode: checks run, but every change is only printed.'; fi
 say ''
 
+[ "$DRY_RUN" = 1 ] || xattr -d com.apple.quarantine "$PAYLOAD/bin/app-swap" 2>/dev/null || true
 [ -x "$PAYLOAD/bin/app-swap" ] || fail "the installer folder is incomplete. Keep every file from the zip together."
+[ -d "$DESTDIR" ] || fail "$DESTDIR does not exist."
+if [ -d "$SUPPORT" ] && [ "$(stat -f %d "$DESTDIR")" != "$(stat -f %d "$SUPPORT")" ]; then
+  fail "$DESTDIR and your home folder are on different disks. This uninstaller only supports the usual setup where both are on the same disk. Nothing was changed."
+fi
+recover_leftovers
+if [ ! -d "$ROLLBACK" ] && [ -e "$DESTAPP" ] && [ ! -f "$DESTAPP/Contents/Resources/keepalive-install.txt" ] && is_stock_binary "$DESTAPP"; then
+  say 'Arc already appears to be the untouched official copy. Nothing needs to be uninstalled.'
+  exit 0
+fi
 [ -d "$ROLLBACK" ] || fail "no saved original Arc was found at $ROLLBACK."
 [ -f "$ROLLBACK/Contents/MacOS/Arc" ] || fail "the saved original Arc is incomplete."
-ROLLBACK_SUM="$(shasum -a 256 "$ROLLBACK/Contents/MacOS/Arc" 2>/dev/null | awk '{print $1}')"
-[ "$ROLLBACK_SUM" = "$EXPECTED_SHA256" ] || fail "the saved original Arc is damaged or is not the final official build."
+is_stock_binary "$ROLLBACK" || fail "the saved original Arc is damaged or is not the final official build."
 
 arc_running=0
 while pgrep -x Arc >/dev/null 2>&1; do
@@ -65,8 +100,7 @@ while pgrep -x Arc >/dev/null 2>&1; do
 done
 
 if [ -e "$DESTAPP" ] && [ ! -f "$DESTAPP/Contents/Resources/keepalive-install.txt" ]; then
-  CURRENT_SUM="$(shasum -a 256 "$DESTAPP/Contents/MacOS/Arc" 2>/dev/null | awk '{print $1}')"
-  if [ "$CURRENT_SUM" = "$EXPECTED_SHA256" ]; then
+  if is_stock_binary "$DESTAPP"; then
     say 'Arc already appears to be the untouched official copy. Nothing needs to be uninstalled.'
     say "The saved original remains at: $ROLLBACK"
     exit 0
@@ -79,7 +113,12 @@ fi
 say 'This will restore the untouched official Arc as Arc.app.'
 say 'Your Arc profile and its backups will not be deleted.'
 printf '\nPress Return to uninstall, or close this window to stop: '
-IFS= read -r _ || exit 1
+IFS= read -r _ || fail "stopped before any change was made."
+
+while pgrep -x Arc >/dev/null 2>&1; do
+  say 'Arc was opened again. Please quit it. I will wait here.'
+  sleep 5
+done
 
 HIDDEN="$DESTDIR/.Arc Alive original restoring.$$.app"
 if [ ! -e "$DESTAPP" ]; then
@@ -95,14 +134,15 @@ else
     mv "$ROLLBACK" "$HIDDEN"
     if ! "$PAYLOAD/bin/app-swap" "$DESTAPP" "$HIDDEN"; then
       if mv "$HIDDEN" "$ROLLBACK"; then
-        fail "macOS could not swap the original Arc into place. The patched Arc was left unchanged."
+        fail "macOS could not swap the original Arc into place. The patched Arc was left unchanged. If the message above says \"Operation not permitted\", allow Terminal under System Settings > Privacy & Security > App Management, then rerun this uninstaller."
       else
-        fail "macOS could not swap the original Arc into place. The patched Arc is still installed, and the original is at $HIDDEN."
+        fail "macOS could not swap the original Arc into place. The patched Arc is still installed, and the original is at $HIDDEN. Rerunning this uninstaller finds it there."
       fi
     fi
     mv "$HIDDEN" "$WORK/patched-removed.app" 2>/dev/null || say "Note: the removed patched copy is still at $HIDDEN and can be removed."
   fi
 fi
+[ "$DRY_RUN" = 1 ] || lsregister -f "$DESTAPP"
 
 say ''
 if [ "$DRY_RUN" = 1 ]; then

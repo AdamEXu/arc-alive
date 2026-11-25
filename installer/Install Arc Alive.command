@@ -28,6 +28,8 @@ ROLLBACK="$SUPPORT/Arc-original.app"
 EXPECTED_VERSION="1.170.0"
 EXPECTED_BUILD="89123"
 EXPECTED_SHA256="25af5f4eaaae5aca25021f2737e90cc4d41fdf195c4a5c4012ea31a1bba4b86a"
+OFFICIAL_ENGINE_VERSION="156"
+STAMP="$(date +%Y-%m-%d-%H%M%S)"
 EXPLAINED=0
 WORK=""
 
@@ -77,25 +79,69 @@ validate_stock_app() {
   return 0
 }
 
-canonical() {
-  local p="$1"
-  (cd "$(dirname "$p")" 2>/dev/null && printf '%s/%s\n' "$(pwd -P)" "$(basename "$p")")
-}
-
 prompt_for_app() {
   printf '\nI could not find Arc in Applications.\n' >&2
   printf 'Drag Arc.app into this window, then press Return. Or just press Return to stop: ' >&2
   IFS= read -r input || input=""
-  input="${input# }"
-  input="${input% }"
-  input="${input//\\ / }"
+  input="$(printf '%s' "$input" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
   if [ "${input#\'}" != "$input" ] && [ "${input%\'}" != "$input" ]; then
     input="${input#\'}"
     input="${input%\'}"
+  else
+    input="$(printf '%s' "$input" | sed 's/\\\(.\)/\1/g')"
   fi
+  input="${input%/}"
   [ -n "$input" ] || return 1
   printf '%s\n' "$input"
 }
+
+wait_for_arc_quit() {
+  local waited=0
+  while pgrep -x Arc >/dev/null 2>&1; do
+    if [ "$waited" = 0 ]; then
+      say ''
+      say 'Arc is open. Please choose Arc > Quit Arc. I will wait here.'
+      waited=1
+    fi
+    sleep 2
+  done
+  [ "$waited" = 0 ] || say 'Arc is quit. Continuing.'
+}
+
+engine_version_of_app() {
+  local marker="$1/Contents/Resources/keepalive-engine.txt"
+  if [ -f "$marker" ]; then
+    sed -n 's/^version: //p' "$marker" | head -n 1
+  else
+    printf '%s\n' "$OFFICIAL_ENGINE_VERSION"
+  fi
+}
+
+version_lt() {
+  [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | head -n 1)" = "$1" ]
+}
+
+# An interrupted swap or move can leave a bundle under a hidden name in the
+# Applications folder; the original must be found again before anything else.
+recover_leftovers() {
+  local left
+  for left in "$DESTDIR"/.Arc\ Alive\ new.*.app "$DESTDIR"/.Arc\ Alive\ original\ restoring.*.app; do
+    [ -d "$left" ] || continue
+    if [ -f "$left/Contents/Resources/keepalive-install.txt" ]; then
+      say "Removing a patched Arc left over from an interrupted run: $left"
+      run rm -rf "$left"
+    elif [ ! -e "$ROLLBACK" ] && validate_stock_app "$left"; then
+      say "Recovering the original Arc left over from an interrupted run: $left"
+      run mkdir -p "$SUPPORT"
+      run mv "$left" "$ROLLBACK"
+    else
+      say "Note: $left was left over from an interrupted run. It was not changed."
+    fi
+  done
+}
+
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+lsregister() { [ -x "$LSREGISTER" ] && "$LSREGISTER" "$@" >/dev/null 2>&1 || true; }
 
 say 'Arc Alive installer'
 say '==================='
@@ -116,23 +162,41 @@ else
   xattr -dr com.apple.quarantine "$ROOT" 2>/dev/null || true
 fi
 
-if [ -n "$ENGINE" ] && [ "$(uname -m)" != "arm64" ]; then
+if [ -n "$ENGINE" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" != 1 ]; then
   fail "this package includes a replacement engine for Apple Silicon Macs only."
 fi
 
+[ -d "$DESTDIR" ] || fail "$DESTDIR does not exist."
+mkdir -p "$HOME/Library/Application Support"
+if [ "$(stat -f %d "$DESTDIR")" != "$(stat -f %d "$HOME/Library/Application Support")" ]; then
+  fail "$DESTDIR and your home folder are on different disks. This installer only supports the usual setup where both are on the same disk. Nothing was changed."
+fi
+
+recover_leftovers
+
 MODE=""
 SOURCE=""
+PARKED=""
 if [ -f "$DESTAPP/Contents/Resources/keepalive-install.txt" ]; then
   MODE="upgrade"
   [ -d "$ROLLBACK" ] || fail "Arc Alive is installed, but the saved original Arc is missing at $ROLLBACK."
   validate_stock_app "$ROLLBACK" || fail "the saved original Arc is damaged: $CHECK_REASON"
   SOURCE="$ROLLBACK"
+  installed_engine="$(engine_version_of_app "$DESTAPP")"
+  if [ -n "$ENGINE" ]; then
+    new_engine="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ENGINE/Versions/A/Resources/Info.plist" 2>/dev/null || true)"
+  else
+    new_engine="$OFFICIAL_ENGINE_VERSION"
+  fi
+  if [ -n "$installed_engine" ] && version_lt "$new_engine" "$installed_engine"; then
+    fail "Arc Alive is installed with Chromium engine $installed_engine, and this package would replace it with the older engine $new_engine. An older engine can discard saved form data, addresses, cards and custom search engines from your profile. Use the newer Arc Alive package instead. Nothing was changed."
+  fi
   say 'Found an existing Arc Alive installation. This run will update it in place.'
 elif [ -e "$DESTAPP" ]; then
   validate_stock_app "$DESTAPP" || fail "Arc at $DESTAPP cannot be used because $CHECK_REASON. Install the final official Arc $EXPECTED_VERSION first, or move that app away and rerun this installer."
   MODE="install"
   SOURCE="$DESTAPP"
-  [ ! -e "$ROLLBACK" ] || fail "a saved original Arc already exists at $ROLLBACK. Move it away or run the uninstaller first."
+  [ ! -e "$ROLLBACK" ] || PARKED="$SUPPORT/Arc-original saved $STAMP.app"
 else
   if [ -z "$APP_OVERRIDE" ]; then
     APP_OVERRIDE="$(prompt_for_app)" || fail "no Arc app was provided. Nothing was changed."
@@ -140,7 +204,7 @@ else
   validate_stock_app "$APP_OVERRIDE" || fail "the dragged app cannot be used because $CHECK_REASON."
   MODE="install-copy"
   SOURCE="$APP_OVERRIDE"
-  [ ! -e "$ROLLBACK" ] || fail "a saved original Arc already exists at $ROLLBACK. Move it away or run the uninstaller first."
+  [ ! -e "$ROLLBACK" ] || PARKED="$SUPPORT/Arc-original saved $STAMP.app"
 fi
 say "Using Arc: $SOURCE"
 
@@ -150,16 +214,7 @@ if [ -n "$ENGINE" ]; then
   say 'Engine check passed.'
 fi
 
-arc_running=0
-while pgrep -x Arc >/dev/null 2>&1; do
-  if [ "$arc_running" = 0 ]; then
-    say ''
-    say 'Arc is open. Please choose Arc > Quit Arc. I will wait here.'
-    arc_running=1
-  fi
-  sleep 2
-done
-[ "$arc_running" = 0 ] || say 'Arc is quit. Continuing.'
+wait_for_arc_quit
 
 STATE="$PROFILE/StorableAuthState.json"
 if [ ! -f "$STATE" ]; then
@@ -169,15 +224,17 @@ say 'Found your saved Arc sign-in.'
 
 [ -w "$DESTDIR" ] || fail "this user cannot write to $DESTDIR. Run this installer from an administrator account."
 
-PROFILE_KB="$(du -sk "$PROFILE" 2>/dev/null | awk '{print $1}')"
-APP_KB="$(du -sk "$SOURCE" 2>/dev/null | awk '{print $1}')"
-FREE_KB="$(df -kP "$HOME" | awk 'NR==2 {print $4}')"
+PROFILE_KB="$(du -sk "$PROFILE" 2>/dev/null | awk '{print $1}' || true)"
+APP_KB="$(du -sk "$SOURCE" 2>/dev/null | awk '{print $1}' || true)"
+FREE_KB="$(df -kP "$HOME" 2>/dev/null | awk 'NR==2 {print $4}' || true)"
+PROFILE_KB="${PROFILE_KB:-0}"
+APP_KB="${APP_KB:-0}"
+FREE_KB="${FREE_KB:-0}"
 EXTRA_APP=1
 [ "$MODE" = "install-copy" ] && EXTRA_APP=2
 NEED_KB=$((PROFILE_KB + APP_KB * EXTRA_APP + 1048576))
-[ "${FREE_KB:-0}" -ge "$NEED_KB" ] || fail "not enough free disk space. About $((NEED_KB / 1024)) MB is needed for the safety backup and patched copy, but only $((FREE_KB / 1024)) MB is free."
+[ "$FREE_KB" -ge "$NEED_KB" ] || fail "not enough free disk space. About $((NEED_KB / 1024)) MB is needed for the safety backup and patched copy, but only $((FREE_KB / 1024)) MB is free."
 
-STAMP="$(date +%Y-%m-%d-%H%M%S)"
 BACKUP_ROOT="$SUPPORT/Profile Backups"
 BACKUP="$BACKUP_ROOT/Arc profile backup $STAMP"
 HIDDEN="$DESTDIR/.Arc Alive new.$$.app"
@@ -194,14 +251,15 @@ elif [ "$MODE" = "install-copy" ]; then
 else
   say "  4. The untouched official Arc will be moved to: $ROLLBACK"
 fi
+[ -z "$PARKED" ] || say "  An older saved copy of the original Arc will be renamed to: $PARKED"
 say 'Nothing outside your home folder is written except Arc.app in Applications.'
 printf '\nPress Return to continue, or close this window to stop: '
-IFS= read -r _ || exit 1
+IFS= read -r _ || fail "stopped before any change was made."
 
 say ''
 say 'Step 1 of 4: backing up your Arc data.'
 run mkdir -p "$BACKUP_ROOT"
-run ditto "$PROFILE" "$BACKUP"
+run ditto "$PROFILE" "$BACKUP" || fail "the backup of your Arc data could not be completed, for example because the disk is full. Arc was not changed. The incomplete backup is at $BACKUP and can be deleted."
 if [ "$DRY_RUN" = 1 ]; then say "Backup step printed for: $BACKUP"; else say "Backup complete: $BACKUP"; fi
 
 say ''
@@ -218,14 +276,19 @@ if [ "$DRY_RUN" = 1 ]; then
 else
   mkdir -p "$SUPPORT"
   WORK="$(mktemp -d "$SUPPORT/build.XXXXXX")"
-  ARCCORE="$ENGINE" KEEPALIVE_SKIP_KEYCHAIN_GRANT=1 "$PAYLOAD/apply.sh" "$SOURCE" "$WORK/Arc.app"
+  ARCCORE="$ENGINE" KEEPALIVE_SKIP_KEYCHAIN_GRANT=1 "$PAYLOAD/apply.sh" "$SOURCE" "$WORK/Arc.app" ||
+    fail "building the patched copy failed. Arc in Applications was not changed."
 fi
+
+wait_for_arc_quit
 
 say ''
 say 'Step 3 of 4: putting the patched copy in Applications.'
 if [ "$DRY_RUN" = 1 ]; then
+  [ -z "$PARKED" ] || run mv "$ROLLBACK" "$PARKED"
   if [ "$MODE" = "install-copy" ]; then
-    run ditto "$SOURCE" "$ROLLBACK"
+    run ditto "$SOURCE" '<temporary copy of the original Arc>'
+    run mv '<temporary copy of the original Arc>' "$ROLLBACK"
   fi
   run mv "<temporary patched Arc.app>" "$HIDDEN"
   if [ -e "$DESTAPP" ]; then
@@ -234,12 +297,20 @@ if [ "$DRY_RUN" = 1 ]; then
     run mv "$HIDDEN" "$DESTAPP"
   fi
 else
+  if [ -n "$PARKED" ]; then
+    mv "$ROLLBACK" "$PARKED" || fail "the older saved copy of the original Arc at $ROLLBACK could not be renamed. Arc was not changed."
+    say "Older saved original renamed to: $PARKED"
+  fi
   if [ "$MODE" = "install-copy" ]; then
-    ditto "$SOURCE" "$ROLLBACK"
+    ditto "$SOURCE" "$WORK/original.app" || fail "the original Arc could not be copied, for example because the disk is full. Arc was not changed."
+    mv "$WORK/original.app" "$ROLLBACK"
   fi
   mv "$WORK/Arc.app" "$HIDDEN"
   if [ -e "$DESTAPP" ]; then
-    "$PAYLOAD/bin/app-swap" "$DESTAPP" "$HIDDEN" || fail "macOS could not swap the patched Arc into place. Arc was left unchanged."
+    if ! "$PAYLOAD/bin/app-swap" "$DESTAPP" "$HIDDEN"; then
+      mv "$HIDDEN" "$WORK/patched-not-installed.app" 2>/dev/null || true
+      fail "macOS could not swap the patched Arc into place. Arc was left unchanged. If the message above says \"Operation not permitted\", allow Terminal under System Settings > Privacy & Security > App Management, then rerun this installer."
+    fi
   else
     mv "$HIDDEN" "$DESTAPP"
   fi
@@ -265,9 +336,14 @@ else
         mv "$HIDDEN" "$WORK/patched-not-installed.app" 2>/dev/null || true
         fail "installation was not completed because the original Arc could not be saved. The unchanged Arc was restored."
       fi
-      fail "installation was not completed because the original Arc could not be saved. The patched Arc is in Applications and the original is at $HIDDEN."
+      fail "installation was not completed because the original Arc could not be saved. The patched Arc is in Applications and the original is at $HIDDEN. Rerunning this installer moves it to its safe folder."
     fi
   fi
+fi
+if [ "$DRY_RUN" != 1 ]; then
+  lsregister -u "$ROLLBACK"
+  [ -z "$PARKED" ] || lsregister -u "$PARKED"
+  lsregister -f "$DESTAPP"
 fi
 
 say ''
