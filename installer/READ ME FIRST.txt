@@ -18,6 +18,8 @@ This download is not notarized yet. Depending on your macOS version, do one of t
 
 Then double-click "Install Arc Alive.command". A Terminal window will open and explain each step.
 
+If macOS asks whether Terminal may access files in your Downloads folder, choose Allow. If the installer later says macOS could not swap Arc into place with "Operation not permitted", open System Settings > Privacy & Security > App Management, turn on Terminal, and run the installer again.
+
 What you will see:
 
 - The installer checks Arc, your saved sign-in, free disk space and the replacement engine if one is included.
@@ -25,6 +27,7 @@ What you will see:
 - It backs up your Arc data first and tells you exactly where.
 - macOS may ask for your login keychain password once or twice. These prompts let the installer sign the patched copy locally and let it keep reading your existing Arc cookies, passwords and protected settings. The password is never shown or saved by the installer.
 - At the end, open Arc exactly as before from the Dock or Spotlight. It is still called Arc.
+- If the window was closed or the Mac turned off in the middle, just run the installer again. It finds and puts back anything left over from the interrupted run.
 
 To undo the installation, double-click "Uninstall Arc Alive.command" in this same folder. The uninstaller restores the untouched official Arc. It does not delete your Arc profile or the backups made during installation.
 

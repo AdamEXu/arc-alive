@@ -25,11 +25,13 @@ The installer:
 3. Checks that `StorableAuthState.json` exists in the Arc profile.
 4. Backs up `~/Library/Application Support/Arc` to a timestamped folder under `~/Library/Application Support/Arc Alive/Profile Backups`.
 5. Builds and verifies the patched copy in a temporary folder before changing Applications.
-6. Atomically exchanges it with `/Applications/Arc.app` where the filesystem permits, so Dock, default browser and Spotlight keep working.
+6. Atomically exchanges it with `/Applications/Arc.app` (`renameatx_np` with `RENAME_SWAP`), so the path the Dock, default browser and Spotlight use never disappears. If the swap is refused, nothing in Applications changes.
 7. Keeps the untouched official app at `~/Library/Application Support/Arc Alive/Arc-original.app`.
 8. Grants the patched copy access to the existing "Arc Safe Storage" keychain item where possible.
 
-Rerunning the installer with a newer bundled engine upgrades the installation in place.
+Rerunning the installer with a newer bundled engine upgrades the installation in place, rebuilding from the saved original. A package whose engine is older than the installed one stops without changes, because an older engine can discard profile data (see below). A run that was interrupted between the swap and the move leaves a bundle named `.Arc Alive new.<pid>.app` in Applications; the next installer or uninstaller run moves an original found there back to `Arc-original.app` and deletes a patched one. If an older `Arc-original.app` is still present when the official app is installed again, it is renamed to `Arc-original saved <date>.app` rather than replaced.
+
+`/Applications` and the home folder must be on the same volume; the installer checks this, so every move it makes is a rename.
 
 For a no-change rehearsal, run `"Arc Alive Installer/Install Arc Alive.command" --dry-run` in Terminal. It performs the read-only checks and prints every planned action. The uninstaller accepts the same flag.
 
