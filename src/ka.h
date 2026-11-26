@@ -5,6 +5,7 @@
 NSDictionary *KAConfig(void);
 id KAConfigValue(NSString *keyPath);
 NSString *KAArcSupportDir(void);
+NSString *KAConfigDir(void);
 
 void KALog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 

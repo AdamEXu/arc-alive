@@ -47,9 +47,147 @@ static NSString *KAString(id v) {
     return [v isKindOfClass:[NSString class]] && [v length] ? v : nil;
 }
 
-static BOOL KALoadStoredUser(void) {
+
+static NSString *KAAuthStatePath(void) {
     NSString *path = KAString(KAConfigValue(@"auth.stateFile")) ?: [KAArcSupportDir() stringByAppendingPathComponent:@"StorableAuthState.json"];
-    NSData *data = [NSData dataWithContentsOfFile:path.stringByExpandingTildeInPath];
+    return path.stringByExpandingTildeInPath;
+}
+
+static NSDictionary *KAReadJSON(NSString *path) {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data) return nil;
+    id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [root isKindOfClass:[NSDictionary class]] ? root : nil;
+}
+
+static NSString *KARandomUID(void) {
+    NSString *hex = [[NSUUID UUID].UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""];
+    return [hex substringToIndex:28];
+}
+
+static NSString *KAPlaceholderAvatar(void) {
+    return @"https://arc-alive.keepalive.invalid/avatar.png";
+}
+
+static void KAFillLocalUserDefaults(void) {
+    if (!gUser.name) gUser.name = @"Arc User";
+    if (!gUser.email) gUser.email = @"arc-user@keepalive.invalid";
+    if (!gUser.avatar) gUser.avatar = [NSURL URLWithString:KAPlaceholderAvatar()];
+    if (!gUser.created) gUser.created = [NSDate date];
+}
+
+static BOOL KALoadOrCreateLocalUser(void) {
+    NSString *path = [[KAConfigDir() stringByAppendingPathComponent:@"local-user.json"] stringByExpandingTildeInPath];
+    NSDictionary *root = KAReadJSON(path);
+    NSDictionary *user = [root isKindOfClass:[NSDictionary class]] ? root[@"user"] : nil;
+    NSString *uid = [user isKindOfClass:[NSDictionary class]] ? KAString(user[@"id"]) : nil;
+    if (uid) {
+        gUser.uid = uid;
+        gUser.name = KAString(user[@"name"]);
+        gUser.email = KAString(user[@"email"]);
+        NSString *avatar = KAString(user[@"avatarUrl"]) ?: KAString(user[@"avatarURL"]);
+        gUser.avatar = avatar ? [NSURL URLWithString:avatar] : nil;
+        gUser.created = KADate(user[@"createdAt"]);
+        KAFillLocalUserDefaults();
+        KALog(@"auth: using stable local user %@ from %@", uid, path);
+        return YES;
+    }
+
+    gUser.uid = KARandomUID();
+    gUser.name = @"Arc User";
+    gUser.email = @"arc-user@keepalive.invalid";
+    gUser.avatar = [NSURL URLWithString:KAPlaceholderAvatar()];
+    gUser.created = [NSDate date];
+    NSDictionary *out = @{
+        @"version" : @1,
+        @"user" : @{
+            @"id" : gUser.uid,
+            @"createdAt" : @(gUser.created.timeIntervalSinceReferenceDate),
+            @"name" : gUser.name,
+            @"email" : gUser.email,
+            @"avatarUrl" : gUser.avatar.absoluteString,
+        },
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:out options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSError *err = nil;
+    if (!data || ![fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&err] ||
+        ![data writeToFile:path options:NSDataWritingAtomic error:&err]) {
+        KALog(@"auth: could not write stable local user to %@ (%@)", path, err.localizedDescription);
+        return NO;
+    }
+    KALog(@"auth: created stable local user %@ in %@", gUser.uid, path);
+    return YES;
+}
+
+static BOOL KAHasStoredSession(NSString *path) {
+    NSDictionary *root = KAReadJSON(path);
+    NSDictionary *user = [root isKindOfClass:[NSDictionary class]] ? [root valueForKeyPath:@"session.user"] : nil;
+    return [user isKindOfClass:[NSDictionary class]] && KAString(user[@"id"]) != nil;
+}
+
+static BOOL KAWriteJSON(NSDictionary *out, NSString *path) {
+    NSError *err = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:out options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:&err];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (!data || ![fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&err] ||
+        ![data writeToFile:path options:NSDataWritingAtomic error:&err]) {
+        KALog(@"auth: could not write %@ (%@)", path, err.localizedDescription);
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL KABoolValue(id value) {
+    return [value respondsToSelector:@selector(boolValue)] && [value boolValue];
+}
+
+static BOOL KACompleteExistingSession(NSString *path) {
+    NSDictionary *root = KAReadJSON(path);
+    NSDictionary *session = [root isKindOfClass:[NSDictionary class]] ? root[@"session"] : nil;
+    if (![session isKindOfClass:[NSDictionary class]]) return YES;
+    if (KABoolValue(session[@"wasExistingUser"]) && KABoolValue(session[@"finishedOnboarding"])) return YES;
+
+    NSMutableDictionary *out = [root mutableCopy];
+    NSMutableDictionary *mutableSession = [session mutableCopy];
+    mutableSession[@"wasExistingUser"] = @YES;
+    mutableSession[@"finishedOnboarding"] = @YES;
+    out[@"version"] = @1;
+    out[@"session"] = mutableSession;
+    if (!KAWriteJSON(out, path)) return NO;
+    KALog(@"auth: marked existing session as pre-existing and onboarding-complete in %@", path);
+    return YES;
+}
+
+static BOOL KAEnsureLocalSession(void) {
+    NSString *path = KAAuthStatePath();
+    if (KAHasStoredSession(path)) return KACompleteExistingSession(path);
+    KALog(@"auth: no usable session in %@; local bypass is needed", path);
+    if (!KALoadOrCreateLocalUser()) return NO;
+
+    NSDictionary *sessionUser = @{
+        @"id" : gUser.uid,
+        @"createdAt" : @(gUser.created.timeIntervalSinceReferenceDate),
+        @"name" : gUser.name,
+        @"email" : gUser.email,
+        @"avatarUrl" : gUser.avatar.absoluteString,
+    };
+    NSDictionary *out = @{
+        @"version" : @1,
+        @"session" : @{
+            @"wasExistingUser" : @YES,
+            @"finishedOnboarding" : @YES,
+            @"user" : sessionUser,
+        },
+    };
+    if (!KAWriteJSON(out, path)) return NO;
+    KALog(@"auth: wrote synthetic completed-onboarding session for %@ to %@", gUser.uid, path);
+    return YES;
+}
+
+static BOOL KALoadStoredUser(void) {
+    NSString *path = KAAuthStatePath();
+    NSData *data = [NSData dataWithContentsOfFile:path];
     if (!data) return NO;
     NSDictionary *root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if (![root isKindOfClass:[NSDictionary class]]) return NO;
@@ -149,49 +287,61 @@ static id KABuildUser(id auth) {
 // user is recreated locally from the app's own session record instead.
 void KAInstallAuth(void) {
     if (![KAConfigValue(@"auth.mode") isEqual:@"local"]) return;
-    gHaveUser = KALoadStoredUser();
+    gHaveUser = KAEnsureLocalSession() && KALoadStoredUser();
     if (!gHaveUser) {
-        KALog(@"auth: no stored session; leaving Firebase untouched");
+        KALog(@"auth: no usable stored or synthesized session; leaving Firebase untouched");
         return;
     }
     KALog(@"auth: local session for %@", gUser.uid);
 
     Class auth = objc_getClass("FIRAuth");
     KASwizzle(auth, NSSelectorFromString(@"getUser:error:"), ^BOOL(id self, id __autoreleasing *outUser, NSError **err) {
+        KALog(@"auth: getUser answered with local uid %@", gUser.uid);
         id user = KABuildUser(self);
         if (outUser) *outUser = user;
         return user != nil;
     }, NULL);
     KASwizzle(auth, NSSelectorFromString(@"getStoredUserForAccessGroup:error:"), ^id(id self, NSString *group, NSError **err) {
+        KALog(@"auth: keychain user request answered with local uid %@", gUser.uid);
         return KABuildUser(self);
     }, NULL);
     KASwizzle(auth, NSSelectorFromString(@"saveUser:error:"), ^BOOL(id self, id user, NSError **err) {
+        KALog(@"auth: user save suppressed for local uid %@", gUser.uid);
         return YES;
+    }, NULL);
+    KASwizzle(auth, NSSelectorFromString(@"signOut:"), ^BOOL(id self, NSError **err) {
+        KALog(@"auth: sign-out refused for local uid %@", gUser.uid);
+        if (err) *err = [NSError errorWithDomain:@"ArcKeepAliveAuth" code:1 userInfo:@{NSLocalizedDescriptionKey : @"Arc Alive local sessions cannot sign out"}];
+        return NO;
     }, NULL);
     KASwizzle(auth, NSSelectorFromString(@"scheduleAutoTokenRefreshWithDelay:retry:"), ^(id self, NSTimeInterval d, BOOL retry) {
     }, NULL);
     KASwizzle(auth, NSSelectorFromString(@"signOutByForceWithUserID:error:"), ^BOOL(id self, NSString *uid, NSError **err) {
-        KALog(@"auth: ignored forced sign-out");
+        KALog(@"auth: ignored forced sign-out for %@", uid);
         return YES;
     }, NULL);
 
     Class store = objc_getClass("FIRAuthStoredUserManager");
     KASwizzle(store, NSSelectorFromString(@"setStoredUser:forAccessGroup:shareAuthStateAcrossDevices:projectIdentifier:error:"),
               ^BOOL(id self, id u, id g, BOOL share, id p, NSError **err) {
+                  KALog(@"auth: stored-user write suppressed");
                   return YES;
               }, NULL);
     KASwizzle(store, NSSelectorFromString(@"removeStoredUserForAccessGroup:shareAuthStateAcrossDevices:projectIdentifier:error:"),
               ^BOOL(id self, id g, BOOL share, id p, NSError **err) {
+                  KALog(@"auth: stored-user removal suppressed");
                   return YES;
               }, NULL);
 
     KASwizzle(objc_getClass("FIRSecureTokenService"), NSSelectorFromString(@"fetchAccessTokenForcingRefresh:callback:"),
               ^(id self, BOOL force, void (^cb)(NSString *, NSError *, BOOL)) {
+                  KALog(@"auth: token refresh answered locally (force %d)", (int)force);
                   if (cb) cb([self valueForKey:@"rawAccessToken"], nil, NO);
               }, NULL);
 
     Class user = objc_getClass("FIRUser");
     KASwizzle(user, NSSelectorFromString(@"reloadWithCompletion:"), ^(id self, void (^done)(NSError *)) {
+        KALog(@"auth: user reload answered locally");
         if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(nil); });
     }, NULL);
     KASwizzle(user, NSSelectorFromString(@"signOutIfTokenIsInvalidWithError:"), ^(id self, NSError *e) {
