@@ -6,6 +6,10 @@
 # KEEPALIVE_SIGNING_IDENTITY: a codesign identity to use instead, or "-" for ad hoc.
 # KEEPALIVE_SKIP_KEYCHAIN_GRANT=1: sign and inject only; the caller grants later.
 # ARCCORE: a replacement ArcCore.framework to install in the copy.
+# ARCCORE_TREE_SHA256: its tree hash, when the caller already knows it.
+# KEEPALIVE_SOURCE_VERIFIED=1: the caller has verified the source's executable hash.
+# KEEPALIVE_BUILD_ID: recorded in the copy's keepalive-install.txt.
+# KEEPALIVE_SKIP_VERIFY=1: the caller verifies the finished copy's signature.
 set -euo pipefail
 
 DYLIB_NAME="ArcKeepAlive.dylib"
@@ -36,6 +40,7 @@ DEST="${2:-$HOME/Applications/Arc Alive.app}"
 DEST="${DEST%/}"
 
 die() { echo "error: $*" >&2; exit 1; }
+sha256() { local out; out="$(/usr/bin/openssl dgst -sha256 "$1" 2>/dev/null)" && echo "${out##* }" || shasum -a 256 "$1" | awk '{print $1}'; }
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$SRC/Contents/Info.plist" 2>/dev/null || true; }
 
 [ -d "$SRC/Contents" ] || die "$SRC is not an app bundle"
@@ -52,8 +57,10 @@ while read -r v b h; do
   fi
 done < "$KNOWN_RELEASES"
 [ -n "$EXPECTED_SHA256" ] || die "unsupported Arc $VERSION (build $BUILD); see $KNOWN_RELEASES"
-SUM="$(shasum -a 256 "$SRC/Contents/MacOS/Arc" | awk '{print $1}')"
-[ "$SUM" = "$EXPECTED_SHA256" ] || die "Contents/MacOS/Arc SHA-256 mismatch for Arc $VERSION (build $BUILD): $SUM"
+if [ "${KEEPALIVE_SOURCE_VERIFIED:-}" != 1 ]; then
+  SUM="$(sha256 "$SRC/Contents/MacOS/Arc")"
+  [ "$SUM" = "$EXPECTED_SHA256" ] || die "Contents/MacOS/Arc SHA-256 mismatch for Arc $VERSION (build $BUILD): $SUM"
+fi
 [ "$(cd "$(dirname "$DEST")" 2>/dev/null && pwd)/$(basename "$DEST")" != "$(cd "$(dirname "$SRC")" && pwd)/$(basename "$SRC")" ] || die "destination must differ from source"
 [ ! -e "$DEST" ] || die "$DEST exists; move it away first"
 
@@ -63,14 +70,16 @@ if [ -n "$ENGINE" ]; then
   echo "[*] Checking replacement engine $ENGINE"
   "$HERE/check-engine.sh" "$ENGINE" "$SRC/Contents/MacOS/Arc" || die "$ENGINE is not a drop-in ArcCore.framework for Arc $VERSION (build $BUILD)"
   ENGINE_VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$ENGINE/Versions/A/Resources/Info.plist")"
-  ENGINE_SHA256="$(shasum -a 256 "$ENGINE/Versions/A/ArcCore" | awk '{print $1}')"
-  ENGINE_TREE_SHA256="$(cd "$ENGINE" && { find . -type l -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' l; do echo "link $l -> $(readlink "$l")"; done
-    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256; } | shasum -a 256 | awk '{print $1}')"
+  ENGINE_TREE_SHA256="${ARCCORE_TREE_SHA256:-}"
+  if [ -z "$ENGINE_TREE_SHA256" ]; then
+    ENGINE_TREE_SHA256="$(cd "$ENGINE" && { find . -type l -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' l; do echo "link $l -> $(readlink "$l")"; done
+      find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256; } | shasum -a 256 | awk '{print $1}')"
+  fi
 fi
 
 echo "[*] Copying $SRC -> $DEST"
 mkdir -p "$(dirname "$DEST")"
-ditto "$SRC" "$DEST"
+ditto --clone "$SRC" "$DEST"
 LOCAL_NETWORK_DESCRIPTION='Arc opens websites and services on your local network when you enter their addresses.'
 if ! /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$DEST/Contents/Info.plist" >/dev/null 2>&1; then
   /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string $LOCAL_NETWORK_DESCRIPTION" "$DEST/Contents/Info.plist"
@@ -78,17 +87,18 @@ fi
 if [ -n "$ENGINE" ]; then
   echo "[*] Replacing ArcCore.framework"
   rm -rf "$DEST/Contents/Frameworks/ArcCore.framework"
-  ditto "$ENGINE" "$DEST/Contents/Frameworks/ArcCore.framework"
+  ditto --clone "$ENGINE" "$DEST/Contents/Frameworks/ArcCore.framework"
   cat > "$DEST/Contents/Resources/keepalive-engine.txt" <<EOF2
 source: $ENGINE
 version: $ENGINE_VERSION
-arccore-sha256: $ENGINE_SHA256
 tree-sha256: $ENGINE_TREE_SHA256
 EOF2
 fi
 cat > "$DEST/Contents/Resources/keepalive-install.txt" <<EOF2
 format: 1
 engine: $([ -n "$ENGINE" ] && echo replacement || echo official)
+source: $VERSION $BUILD
+build-id: ${KEEPALIVE_BUILD_ID:-}
 EOF2
 xattr -cr "$DEST" 2>/dev/null || true
 rm -f "$DEST/Contents/embedded.provisionprofile"
@@ -162,7 +172,7 @@ done
 for fw in "$DEST"/Contents/Frameworks/*.framework; do sign "$fw"; done
 for p in "$DEST"/Contents/PlugIns/*; do [ -e "$p" ] && sign "$p"; done
 sign --entitlements "$ENT/app.plist" ${REQ[@]+"${REQ[@]}"} "$DEST"
-codesign --verify --deep --strict "$DEST"
+[ "${KEEPALIVE_SKIP_VERIFY:-}" = 1 ] || codesign --verify --deep --strict "$DEST"
 codesign -d -r- "$DEST" 2>/dev/null | sed -n 's/^[# ]*designated => /    Designated requirement: /p'
 
 if [ -z "${KEEPALIVE_SKIP_KEYCHAIN_GRANT:-}" ]; then
