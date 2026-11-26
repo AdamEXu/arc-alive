@@ -5,10 +5,25 @@ let package = Package(
     name: "ArcAliveUpdate",
     platforms: [.macOS(.v13)],
     products: [
-        .library(name: "ArcAliveUpdateCore", targets: ["ArcAliveUpdateCore"])
+        .library(name: "ArcAliveUpdateCore", targets: ["ArcAliveUpdateCore"]),
+        .library(name: "ArcAliveUpdater", targets: ["ArcAliveUpdater"]),
+        .executable(name: "arc-alive-update", targets: ["arc-alive-update"])
     ],
     targets: [
         .target(name: "ArcAliveUpdateCore"),
+        .target(
+            name: "ArcAliveUpdater",
+            dependencies: ["ArcAliveUpdateCore"]
+        ),
+        .executableTarget(
+            name: "arc-alive-update",
+            dependencies: ["ArcAliveUpdater", "ArcAliveUpdateCore"]
+        ),
+        .testTarget(
+            name: "ArcAliveUpdaterTests",
+            dependencies: ["ArcAliveUpdater", "ArcAliveUpdateCore"],
+            resources: [.copy("Fixtures")]
+        ),
         .testTarget(
             name: "ArcAliveUpdateCoreTests",
             dependencies: ["ArcAliveUpdateCore"],

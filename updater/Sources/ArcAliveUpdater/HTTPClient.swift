@@ -1,0 +1,429 @@
+import Foundation
+
+public struct HTTPClientOptions: Sendable {
+    public var allowInsecureLocalhost: Bool
+    public var allowsExpensiveNetworkAccess: Bool
+    public var allowsConstrainedNetworkAccess: Bool
+    public var requestTimeout: TimeInterval
+    public var resourceTimeout: TimeInterval
+    public var retryDelays: [TimeInterval]
+
+    public init(
+        allowInsecureLocalhost: Bool = false,
+        allowsExpensiveNetworkAccess: Bool = false,
+        allowsConstrainedNetworkAccess: Bool = false,
+        requestTimeout: TimeInterval = 15,
+        resourceTimeout: TimeInterval = 30 * 60,
+        retryDelays: [TimeInterval] = [1, 4, 10]
+    ) {
+        self.allowInsecureLocalhost = allowInsecureLocalhost
+        self.allowsExpensiveNetworkAccess = allowsExpensiveNetworkAccess
+        self.allowsConstrainedNetworkAccess = allowsConstrainedNetworkAccess
+        self.requestTimeout = requestTimeout
+        self.resourceTimeout = resourceTimeout
+        self.retryDelays = retryDelays
+    }
+}
+
+public struct FetchedData: Equatable, Sendable {
+    public let url: URL
+    public let data: Data
+    public let etag: String?
+    public let notModified: Bool
+}
+
+struct ManifestCacheEntry: Codable, Equatable {
+    var etag: String
+    var body: Data
+}
+
+struct ManifestCache: Codable, Equatable {
+    var entries: [String: ManifestCacheEntry] = [:]
+}
+
+public struct HTTPClient: Sendable {
+    public let options: HTTPClientOptions
+
+    public init(options: HTTPClientOptions = HTTPClientOptions()) {
+        self.options = options
+    }
+
+    public static func validatedURL(_ string: String, allowInsecureLocalhost: Bool) throws -> URL {
+        guard let url = URL(string: string), let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else {
+            throw UpdaterError.invalidURL(string)
+        }
+        let normalizedHost = host.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if normalizedHost == "api.github.com" {
+            throw UpdaterError.forbiddenHost(normalizedHost)
+        }
+        let localhost = normalizedHost == "localhost" || normalizedHost == "127.0.0.1" || normalizedHost == "::1" || normalizedHost.hasSuffix(".localhost")
+        if scheme == "https" {
+            return url
+        }
+        if scheme == "http", allowInsecureLocalhost, localhost {
+            return url
+        }
+        throw UpdaterError.insecureURL(string)
+    }
+
+    public func fetchManifest(urls: [String], cacheFile: URL?) async throws -> FetchedData {
+        var failures: [String] = []
+        for string in urls {
+            do {
+                let url = try Self.validatedURL(string, allowInsecureLocalhost: options.allowInsecureLocalhost)
+                return try await fetchManifestOnce(url: url, cacheFile: cacheFile)
+            } catch {
+                failures.append("\(string): \(error)")
+            }
+        }
+        throw UpdaterError.manifestUnavailable(failures.joined(separator: "; "))
+    }
+
+    private func fetchManifestOnce(url: URL, cacheFile: URL?) async throws -> FetchedData {
+        var cache = loadManifestCache(cacheFile)
+        var request = URLRequest(url: url)
+        request.timeoutInterval = options.requestTimeout
+        if let entry = cache.entries[url.absoluteString] {
+            request.setValue(entry.etag, forHTTPHeaderField: "If-None-Match")
+        }
+        var lastError: Error?
+        for attempt in 0...options.retryDelays.count {
+            do {
+                let (data, response) = try await dataTask(request)
+                guard let http = response as? HTTPURLResponse else {
+                    throw UpdaterError.unexpectedHTTPResponse("response is not HTTP")
+                }
+                if http.statusCode == 304, let entry = cache.entries[url.absoluteString] {
+                    return FetchedData(url: url, data: entry.body, etag: entry.etag, notModified: true)
+                }
+                guard http.statusCode == 200 else {
+                    throw UpdaterError.httpStatus(url.absoluteString, http.statusCode)
+                }
+                guard data.count <= 4 * 1024 * 1024 else {
+                    throw UpdaterError.unexpectedHTTPResponse("manifest exceeds 4 MiB")
+                }
+                let etag = http.value(forHTTPHeaderField: "ETag")
+                if let etag {
+                    cache.entries[url.absoluteString] = ManifestCacheEntry(etag: etag, body: data)
+                    saveManifestCache(cache, cacheFile)
+                }
+                return FetchedData(url: url, data: data, etag: etag, notModified: false)
+            } catch {
+                lastError = error
+                if attempt < options.retryDelays.count, shouldRetry(error) {
+                    try? await Task.sleep(nanoseconds: UInt64(options.retryDelays[attempt] * 1_000_000_000))
+                    continue
+                }
+                break
+            }
+        }
+        throw lastError ?? UpdaterError.manifestUnavailable(url.absoluteString)
+    }
+
+    public func downloadAsset(pin: AssetPin, partFile: URL, progress: ((UInt64) -> Void)? = nil) async throws {
+        guard pin.format == AssetFormatWire.zip else {
+            throw UpdaterError.unsupportedAssetFormat(pin.format)
+        }
+        var offset = FileManager.default.fileExists(atPath: partFile.path) ? (try FileUtilities.fileSize(at: partFile)) : 0
+        if offset > pin.size {
+            try FileManager.default.removeItem(at: partFile)
+            offset = 0
+        }
+        if offset == pin.size {
+            progress?(offset)
+            return
+        }
+
+        var failures: [String] = []
+        for urlString in pin.urls {
+            do {
+                let url = try Self.validatedURL(urlString, allowInsecureLocalhost: options.allowInsecureLocalhost)
+                while offset < pin.size {
+                    let result = try await downloadRangeWithRetries(url: url, partFile: partFile, offset: offset, expectedSize: pin.size, progress: progress)
+                    offset = result
+                    if offset > pin.size {
+                        throw UpdaterError.downloadSizeMismatch(expected: pin.size, actual: offset)
+                    }
+                }
+                return
+            } catch {
+                failures.append("\(urlString): \(error)")
+                if FileManager.default.fileExists(atPath: partFile.path) {
+                    offset = try FileUtilities.fileSize(at: partFile)
+                }
+            }
+        }
+        throw UpdaterError.manifestUnavailable(failures.joined(separator: "; "))
+    }
+
+    private func downloadRangeWithRetries(url: URL, partFile: URL, offset initialOffset: UInt64, expectedSize: UInt64, progress: ((UInt64) -> Void)?) async throws -> UInt64 {
+        var offset = initialOffset
+        var lastError: Error?
+        for attempt in 0...options.retryDelays.count {
+            do {
+                return try await downloadRangeOnce(url: url, partFile: partFile, offset: offset, expectedSize: expectedSize, progress: progress)
+            } catch let error as UpdaterError {
+                if case .httpStatus(_, 416) = error, offset == expectedSize {
+                    return offset
+                }
+                if case .httpStatus(let codeURL, let code) = error, code == 200, codeURL == url.absoluteString {
+                    try? FileManager.default.removeItem(at: partFile)
+                    offset = 0
+                }
+                lastError = error
+                if !shouldRetry(error) { break }
+            } catch {
+                lastError = error
+            }
+            if FileManager.default.fileExists(atPath: partFile.path) {
+                offset = (try? FileUtilities.fileSize(at: partFile)) ?? offset
+            }
+            if attempt < options.retryDelays.count {
+                try? await Task.sleep(nanoseconds: UInt64(options.retryDelays[attempt] * 1_000_000_000))
+            }
+        }
+        throw lastError ?? UpdaterError.unexpectedHTTPResponse("download failed")
+    }
+
+    private func downloadRangeOnce(url: URL, partFile: URL, offset: UInt64, expectedSize: UInt64, progress: ((UInt64) -> Void)?) async throws -> UInt64 {
+        try FileManager.default.createDirectory(at: partFile.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if offset == 0, FileManager.default.fileExists(atPath: partFile.path) {
+            try FileManager.default.removeItem(at: partFile)
+        }
+        if !FileManager.default.fileExists(atPath: partFile.path) {
+            FileManager.default.createFile(atPath: partFile.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+        let handle = try FileHandle(forWritingTo: partFile)
+        try handle.seekToEnd()
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = options.requestTimeout
+        if offset > 0 {
+            request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
+        }
+        let delegate = StreamingDownloadDelegate(
+            fileHandle: handle,
+            startingOffset: offset,
+            expectedSize: expectedSize,
+            allowInsecureLocalhost: options.allowInsecureLocalhost,
+            progress: progress
+        )
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = options.requestTimeout
+        configuration.timeoutIntervalForResource = options.resourceTimeout
+        configuration.allowsExpensiveNetworkAccess = options.allowsExpensiveNetworkAccess
+        configuration.allowsConstrainedNetworkAccess = options.allowsConstrainedNetworkAccess
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: request)
+        return try await withCheckedThrowingContinuation { continuation in
+            delegate.start(continuation: continuation)
+            task.resume()
+        }
+    }
+
+    private func dataTask(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = options.requestTimeout
+        configuration.timeoutIntervalForResource = max(options.requestTimeout, 60)
+        configuration.allowsExpensiveNetworkAccess = options.allowsExpensiveNetworkAccess
+        configuration.allowsConstrainedNetworkAccess = options.allowsConstrainedNetworkAccess
+        let delegate = RedirectValidationDelegate(allowInsecureLocalhost: options.allowInsecureLocalhost)
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        return try await session.data(for: request)
+    }
+
+    private func shouldRetry(_ error: Error) -> Bool {
+        if let updaterError = error as? UpdaterError {
+            switch updaterError {
+            case .httpStatus(_, let status):
+                return status == 408 || status == 429 || status >= 500
+            case .insecureURL, .forbiddenHost, .invalidURL, .downloadSizeMismatch:
+                return false
+            default:
+                return false
+            }
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            switch nsError.code {
+            case NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet,
+                 NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed,
+                 NSURLErrorResourceUnavailable, NSURLErrorInternationalRoamingOff, NSURLErrorDataNotAllowed:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
+    private func loadManifestCache(_ file: URL?) -> ManifestCache {
+        guard let file, let data = try? Data(contentsOf: file) else { return ManifestCache() }
+        return (try? JSONDecoder().decode(ManifestCache.self, from: data)) ?? ManifestCache()
+    }
+
+    private func saveManifestCache(_ cache: ManifestCache, _ file: URL?) {
+        guard let file, let data = try? JSONEncoder().encode(cache) else { return }
+        try? AtomicFileWriter.write(data, to: file)
+    }
+}
+
+enum AssetFormatWire {
+    static let zip = "zip"
+}
+
+class RedirectValidationDelegate: NSObject, URLSessionTaskDelegate {
+    let allowInsecureLocalhost: Bool
+
+    init(allowInsecureLocalhost: Bool) {
+        self.allowInsecureLocalhost = allowInsecureLocalhost
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let string = request.url?.absoluteString,
+              let _ = try? HTTPClient.validatedURL(string, allowInsecureLocalhost: allowInsecureLocalhost) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+
+final class StreamingDownloadDelegate: RedirectValidationDelegate, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private let fileHandle: FileHandle
+    private let startingOffset: UInt64
+    private let expectedSize: UInt64
+    private let progress: ((UInt64) -> Void)?
+    private var continuation: CheckedContinuation<UInt64, Error>?
+    private var bytesThisResponse: UInt64 = 0
+    private var failure: Error?
+    private var responseAccepted = false
+
+    init(
+        fileHandle: FileHandle,
+        startingOffset: UInt64,
+        expectedSize: UInt64,
+        allowInsecureLocalhost: Bool,
+        progress: ((UInt64) -> Void)?
+    ) {
+        self.fileHandle = fileHandle
+        self.startingOffset = startingOffset
+        self.expectedSize = expectedSize
+        self.progress = progress
+        super.init(allowInsecureLocalhost: allowInsecureLocalhost)
+    }
+
+    func start(continuation: CheckedContinuation<UInt64, Error>) {
+        lock.lock()
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard failure == nil else {
+            completionHandler(.cancel)
+            return
+        }
+        guard let http = response as? HTTPURLResponse else {
+            failure = UpdaterError.unexpectedHTTPResponse("response is not HTTP")
+            completionHandler(.cancel)
+            return
+        }
+        let urlString = http.url?.absoluteString ?? dataTask.originalRequest?.url?.absoluteString ?? ""
+        if startingOffset == 0 {
+            guard http.statusCode == 200 else {
+                failure = UpdaterError.httpStatus(urlString, http.statusCode)
+                completionHandler(.cancel)
+                return
+            }
+        } else if http.statusCode == 200 {
+            failure = UpdaterError.httpStatus(urlString, 200)
+            completionHandler(.cancel)
+            return
+        } else {
+            guard http.statusCode == 206 else {
+                failure = UpdaterError.httpStatus(urlString, http.statusCode)
+                completionHandler(.cancel)
+                return
+            }
+            guard validContentRange(http.value(forHTTPHeaderField: "Content-Range"), offset: startingOffset) else {
+                failure = UpdaterError.unexpectedHTTPResponse("Content-Range does not start at \(startingOffset)")
+                completionHandler(.cancel)
+                return
+            }
+        }
+        let expectedRemaining = expectedSize - startingOffset
+        if http.expectedContentLength >= 0, UInt64(http.expectedContentLength) != expectedRemaining {
+            failure = UpdaterError.unexpectedHTTPResponse("content length \(http.expectedContentLength) does not match remaining pinned size \(expectedRemaining)")
+            completionHandler(.cancel)
+            return
+        }
+        responseAccepted = true
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard failure == nil, responseAccepted else { return }
+        let total = startingOffset + bytesThisResponse + UInt64(data.count)
+        guard total <= expectedSize else {
+            failure = UpdaterError.downloadSizeMismatch(expected: expectedSize, actual: total)
+            dataTask.cancel()
+            return
+        }
+        do {
+            try fileHandle.write(contentsOf: data)
+            bytesThisResponse += UInt64(data.count)
+            progress?(startingOffset + bytesThisResponse)
+        } catch {
+            failure = error
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        defer { lock.unlock() }
+        try? fileHandle.close()
+        let finalError = failure ?? error
+        let result: Result<UInt64, Error>
+        if let finalError {
+            result = .failure(finalError)
+        } else if !responseAccepted {
+            result = .failure(UpdaterError.unexpectedHTTPResponse("download ended before response was accepted"))
+        } else {
+            result = .success(startingOffset + bytesThisResponse)
+        }
+        guard let continuation else { return }
+        self.continuation = nil
+        switch result {
+        case .success(let value): continuation.resume(returning: value)
+        case .failure(let error): continuation.resume(throwing: error)
+        }
+    }
+
+    private func validContentRange(_ header: String?, offset: UInt64) -> Bool {
+        guard let header, header.hasPrefix("bytes ") else { return false }
+        let rest = header.dropFirst(6)
+        guard let dash = rest.firstIndex(of: "-") else { return false }
+        let startText = rest[..<dash]
+        return UInt64(startText) == offset
+    }
+}

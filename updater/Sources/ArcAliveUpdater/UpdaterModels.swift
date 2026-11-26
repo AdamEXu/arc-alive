@@ -1,0 +1,305 @@
+import Foundation
+import ArcAliveUpdateCore
+
+public enum HelperPhase: String, Codable, Equatable, Sendable {
+    case idle
+    case checking
+    case downloading
+    case verifying
+    case staged
+    case activating
+    case probation
+    case rollingBack = "rolling_back"
+}
+
+public enum ArtifactKind: String, Codable, Equatable, Sendable {
+    case engine
+    case runtime
+}
+
+public struct StoreMetadata: Codable, Equatable, Sendable {
+    public var format: Int
+    public var ownerUID: UInt32
+    public var installID: String
+    public var shellFormat: Int
+    public var arcBuild: UInt64
+
+    public init(format: Int = 1, ownerUID: UInt32, installID: String, shellFormat: Int = 2, arcBuild: UInt64 = 91_540) {
+        self.format = format
+        self.ownerUID = ownerUID
+        self.installID = installID
+        self.shellFormat = shellFormat
+        self.arcBuild = arcBuild
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case format
+        case ownerUID = "owner_uid"
+        case installID = "install_id"
+        case shellFormat = "shell_format"
+        case arcBuild = "arc_build"
+    }
+}
+
+public struct ChannelTrustState: Codable, Equatable, Sendable {
+    public var highestManifestSerial: UInt64
+    public var highestDelegationVersion: UInt64
+    public var lastAcceptedManifestAt: Date?
+
+    public init(highestManifestSerial: UInt64 = 0, highestDelegationVersion: UInt64 = 0, lastAcceptedManifestAt: Date? = nil) {
+        self.highestManifestSerial = highestManifestSerial
+        self.highestDelegationVersion = highestDelegationVersion
+        self.lastAcceptedManifestAt = lastAcceptedManifestAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case highestManifestSerial = "highest_manifest_serial"
+        case highestDelegationVersion = "highest_delegation_version"
+        case lastAcceptedManifestAt = "last_accepted_manifest_at"
+    }
+}
+
+public struct AssetPin: Codable, Equatable, Sendable {
+    public var urls: [String]
+    public var format: String
+    public var size: UInt64
+    public var sha256: String
+    public var unpackedSize: UInt64
+    public var treeSHA256: String
+    public var signerKind: String
+    public var signerCertificateSHA1: String
+
+    public init(asset: AssetDescriptor) {
+        urls = asset.urls
+        format = asset.format.rawValue
+        size = asset.size
+        sha256 = asset.sha256
+        unpackedSize = asset.unpackedSize
+        treeSHA256 = asset.treeSHA256
+        signerKind = asset.signer.kind.rawValue
+        signerCertificateSHA1 = asset.signer.certificateSHA1
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case urls
+        case format
+        case size
+        case sha256
+        case unpackedSize = "unpacked_size"
+        case treeSHA256 = "tree_sha256"
+        case signerKind = "signer_kind"
+        case signerCertificateSHA1 = "signer_certificate_sha1"
+    }
+}
+
+public struct TransactionAsset: Codable, Equatable, Sendable {
+    public var kind: ArtifactKind
+    public var serial: UInt64
+    public var pin: AssetPin
+    public var partFile: String
+    public var extractDirectory: String
+    public var bytesDownloaded: UInt64
+    public var downloadComplete: Bool
+    public var extractionComplete: Bool
+    public var verificationComplete: Bool
+    public var installedInStore: Bool
+
+    public init(kind: ArtifactKind, serial: UInt64, pin: AssetPin, partFile: String, extractDirectory: String) {
+        self.kind = kind
+        self.serial = serial
+        self.pin = pin
+        self.partFile = partFile
+        self.extractDirectory = extractDirectory
+        bytesDownloaded = 0
+        downloadComplete = false
+        extractionComplete = false
+        verificationComplete = false
+        installedInStore = false
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case serial
+        case pin
+        case partFile = "part_file"
+        case extractDirectory = "extract_directory"
+        case bytesDownloaded = "bytes_downloaded"
+        case downloadComplete = "download_complete"
+        case extractionComplete = "extraction_complete"
+        case verificationComplete = "verification_complete"
+        case installedInStore = "installed_in_store"
+    }
+}
+
+public struct UpdateTransaction: Codable, Equatable, Sendable {
+    public var id: String
+    public var releaseID: String
+    public var manifestSerial: UInt64
+    public var targetEngineSerial: UInt64
+    public var targetRuntimeSerial: UInt64
+    public var generation: Int
+    public var manifestEnvelopeFile: String
+    public var assets: [TransactionAsset]
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: String,
+        releaseID: String,
+        manifestSerial: UInt64,
+        targetEngineSerial: UInt64,
+        targetRuntimeSerial: UInt64,
+        generation: Int,
+        manifestEnvelopeFile: String,
+        assets: [TransactionAsset],
+        createdAt: Date,
+        updatedAt: Date
+    ) {
+        self.id = id
+        self.releaseID = releaseID
+        self.manifestSerial = manifestSerial
+        self.targetEngineSerial = targetEngineSerial
+        self.targetRuntimeSerial = targetRuntimeSerial
+        self.generation = generation
+        self.manifestEnvelopeFile = manifestEnvelopeFile
+        self.assets = assets
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case releaseID = "release_id"
+        case manifestSerial = "manifest_serial"
+        case targetEngineSerial = "target_engine_serial"
+        case targetRuntimeSerial = "target_runtime_serial"
+        case generation
+        case manifestEnvelopeFile = "manifest_envelope_file"
+        case assets
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct UpdateState: Codable, Equatable, Sendable {
+    public var version: Int
+    public var phase: HelperPhase
+    public var transaction: UpdateTransaction?
+    public var channels: [String: ChannelTrustState]
+    public var retryAttempt: Int
+    public var nextRetryAt: Date?
+    public var lastCheckAt: Date?
+    public var lastResult: String?
+    public var lastError: String?
+    public var stagedGeneration: Int?
+    public var stagedReleaseID: String?
+    public var quarantinedEngineSerials: [UInt64]
+
+    public init() {
+        version = 1
+        phase = .idle
+        transaction = nil
+        channels = [:]
+        retryAttempt = 0
+        nextRetryAt = nil
+        lastCheckAt = nil
+        lastResult = nil
+        lastError = nil
+        stagedGeneration = nil
+        stagedReleaseID = nil
+        quarantinedEngineSerials = []
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case version
+        case phase
+        case transaction
+        case channels
+        case retryAttempt = "retry_attempt"
+        case nextRetryAt = "next_retry_at"
+        case lastCheckAt = "last_check_at"
+        case lastResult = "last_result"
+        case lastError = "last_error"
+        case stagedGeneration = "staged_generation"
+        case stagedReleaseID = "staged_release_id"
+        case quarantinedEngineSerials = "quarantined_engine_serials"
+    }
+}
+
+public struct GenerationMetadata: Codable, Equatable, Sendable {
+    public var version: Int
+    public var engineSerial: UInt64
+    public var engineName: String
+    public var engineChromium: String
+    public var runtimeSerial: UInt64
+    public var runtimeVersion: String
+    public var createdAt: Date
+
+    public init(engineSerial: UInt64, engineName: String, engineChromium: String, runtimeSerial: UInt64, runtimeVersion: String, createdAt: Date) {
+        version = 1
+        self.engineSerial = engineSerial
+        self.engineName = engineName
+        self.engineChromium = engineChromium
+        self.runtimeSerial = runtimeSerial
+        self.runtimeVersion = runtimeVersion
+        self.createdAt = createdAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case version
+        case engineSerial = "engine_serial"
+        case engineName = "engine_name"
+        case engineChromium = "engine_chromium"
+        case runtimeSerial = "runtime_serial"
+        case runtimeVersion = "runtime_version"
+        case createdAt = "created_at"
+    }
+}
+
+public enum UpdaterError: Error, CustomStringConvertible {
+    case invalidStore(String)
+    case corruptState(String)
+    case lockBusy
+    case insecureURL(String)
+    case forbiddenHost(String)
+    case invalidURL(String)
+    case httpStatus(String, Int)
+    case unexpectedHTTPResponse(String)
+    case downloadSizeMismatch(expected: UInt64, actual: UInt64)
+    case sha256Mismatch(path: String)
+    case treeHashMismatch(kind: ArtifactKind, serial: UInt64)
+    case unpackedSizeExceeded(kind: ArtifactKind, serial: UInt64, expected: UInt64, actual: UInt64)
+    case processFailed(path: String, status: Int32, stderr: String)
+    case missingFile(String)
+    case notEnoughDiskSpace(required: UInt64, available: UInt64)
+    case unsupportedAssetFormat(String)
+    case verificationFailed(String)
+    case storeNotInitialized(String)
+    case manifestUnavailable(String)
+    case commandUnavailable(String)
+
+    public var description: String {
+        switch self {
+        case .invalidStore(let detail): "invalid store: \(detail)"
+        case .corruptState(let detail): "corrupt update state: \(detail)"
+        case .lockBusy: "another update process is running"
+        case .insecureURL(let url): "URL is not HTTPS: \(url)"
+        case .forbiddenHost(let host): "update client may not use host \(host)"
+        case .invalidURL(let url): "invalid URL: \(url)"
+        case .httpStatus(let url, let status): "HTTP \(status) for \(url)"
+        case .unexpectedHTTPResponse(let detail): "unexpected HTTP response: \(detail)"
+        case .downloadSizeMismatch(let expected, let actual): "download size mismatch: expected \(expected), got \(actual)"
+        case .sha256Mismatch(let path): "SHA-256 mismatch for \(path)"
+        case .treeHashMismatch(let kind, let serial): "tree hash mismatch for \(kind.rawValue) \(serial)"
+        case .unpackedSizeExceeded(let kind, let serial, let expected, let actual): "unpacked size cap exceeded for \(kind.rawValue) \(serial): expected at most \(expected), got \(actual)"
+        case .processFailed(let path, let status, let stderr): "\(path) failed with status \(status): \(stderr)"
+        case .missingFile(let path): "missing file: \(path)"
+        case .notEnoughDiskSpace(let required, let available): "not enough disk space: need \(required) bytes, have \(available)"
+        case .unsupportedAssetFormat(let format): "unsupported asset format \(format)"
+        case .verificationFailed(let detail): "verification failed: \(detail)"
+        case .storeNotInitialized(let path): "store is not initialized at \(path)"
+        case .manifestUnavailable(let detail): "no usable manifest: \(detail)"
+        case .commandUnavailable(let command): "command is not implemented in U4: \(command)"
+        }
+    }
+}

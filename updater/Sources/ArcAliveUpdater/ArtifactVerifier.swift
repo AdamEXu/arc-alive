@@ -1,0 +1,101 @@
+import Foundation
+import Darwin
+import ArcAliveUpdateCore
+
+public struct VerificationTools: Sendable {
+    public var checkEngineScript: URL?
+    public var arcBinary: URL?
+    public var verifyCodeSignatures: Bool
+    public var verifyEngineCompatibility: Bool
+    public var performDLCheck: Bool
+
+    public init(
+        checkEngineScript: URL? = nil,
+        arcBinary: URL? = nil,
+        verifyCodeSignatures: Bool = true,
+        verifyEngineCompatibility: Bool = true,
+        performDLCheck: Bool = true
+    ) {
+        self.checkEngineScript = checkEngineScript
+        self.arcBinary = arcBinary
+        self.verifyCodeSignatures = verifyCodeSignatures
+        self.verifyEngineCompatibility = verifyEngineCompatibility
+        self.performDLCheck = performDLCheck
+    }
+}
+
+public enum ArtifactVerifier {
+    public static func verifyExtractedEngine(root: URL, pin: AssetPin, tools: VerificationTools) throws -> URL {
+        let framework = root.appendingPathComponent("ArcCore.framework", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: framework.path) else {
+            throw UpdaterError.missingFile(framework.path)
+        }
+        try verifyTree(root: root, pin: pin, kind: .engine, serial: 0)
+        if tools.verifyCodeSignatures {
+            try verifyBundleSignature(framework, certificateSHA1: pin.signerCertificateSHA1)
+        }
+        if tools.verifyEngineCompatibility {
+            guard let script = tools.checkEngineScript else {
+                throw UpdaterError.verificationFailed("check-engine.sh path is not configured")
+            }
+            guard let arcBinary = tools.arcBinary else {
+                throw UpdaterError.verificationFailed("Arc reference binary path is not configured")
+            }
+            guard FileManager.default.isExecutableFile(atPath: script.path) else {
+                throw UpdaterError.missingFile(script.path)
+            }
+            guard FileManager.default.fileExists(atPath: arcBinary.path) else {
+                throw UpdaterError.missingFile(arcBinary.path)
+            }
+            let result = try ProcessRunner.run(script, arguments: [framework.path, arcBinary.path])
+            guard result.status == 0 else {
+                throw UpdaterError.processFailed(path: script.path, status: result.status, stderr: result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+        if tools.performDLCheck {
+            let binary = framework.appendingPathComponent("Versions/A/ArcCore")
+            guard FileManager.default.fileExists(atPath: binary.path) else {
+                throw UpdaterError.missingFile(binary.path)
+            }
+            guard dlopen(binary.path, RTLD_NOW | RTLD_LOCAL) != nil else {
+                let message = dlerror().map { String(cString: $0) } ?? "unknown dlopen error"
+                throw UpdaterError.verificationFailed("engine load check: \(message)")
+            }
+        }
+        return framework
+    }
+
+    public static func verifyExtractedRuntime(root: URL, pin: AssetPin) throws {
+        try verifyTree(root: root, pin: pin, kind: .runtime, serial: 0)
+        for file in try FileUtilities.regularFiles(under: root) where FileUtilities.isMachO(at: file) {
+            try verifyLooseMachOSignature(file, certificateSHA1: pin.signerCertificateSHA1)
+        }
+    }
+
+    public static func verifyTree(root: URL, pin: AssetPin, kind: ArtifactKind, serial: UInt64) throws {
+        let actualSize = try FileUtilities.directorySize(at: root)
+        guard actualSize <= pin.unpackedSize else {
+            throw UpdaterError.unpackedSizeExceeded(kind: kind, serial: serial, expected: pin.unpackedSize, actual: actualSize)
+        }
+        let hash = try FrameworkTreeHash.hash(rootAt: root)
+        guard hash == pin.treeSHA256 else {
+            throw UpdaterError.treeHashMismatch(kind: kind, serial: serial)
+        }
+    }
+
+    public static func verifyBundleSignature(_ bundle: URL, certificateSHA1: String) throws {
+        let requirement = "certificate leaf = H\"\(certificateSHA1)\""
+        _ = try ProcessRunner.requireSuccess(
+            URL(fileURLWithPath: "/usr/bin/codesign"),
+            arguments: ["--verify", "--deep", "--strict", "-R=\(requirement)", bundle.path]
+        )
+    }
+
+    public static func verifyLooseMachOSignature(_ file: URL, certificateSHA1: String) throws {
+        let requirement = "certificate leaf = H\"\(certificateSHA1)\""
+        _ = try ProcessRunner.requireSuccess(
+            URL(fileURLWithPath: "/usr/bin/codesign"),
+            arguments: ["--verify", "--strict", "-R=\(requirement)", file.path]
+        )
+    }
+}
