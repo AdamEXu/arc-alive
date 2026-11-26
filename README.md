@@ -30,7 +30,7 @@ The installer:
 4. Verifies the zip SHA-256, extracts it with `ditto`, verifies the pinned `Contents/MacOS/Arc` SHA-256, and verifies the complete The Browser Company signature and team ID.
 5. If that download or verification fails, falls back to the user's Arc only when its version, build, executable hash and official signature exactly match a known-good release. Otherwise it stops before changing Arc.
 6. Waits for Arc to quit.
-7. Backs up `~/Library/Application Support/Arc` to a timestamped folder under `~/Library/Application Support/Arc Alive/Profile Backups`. Only the two newest backups are kept. A rerun reuses the newest backup instead of making another when it is less than a day old and the profile has not changed much.
+7. Backs up `~/Library/Application Support/Arc` to a timestamped folder under `~/Library/Application Support/Arc Alive/Profile Backups`. The first backup, made before Arc Alive first changed anything, and the newest backup are kept; backups in between are removed. A rerun reuses the newest backup instead of making another when it is less than a day old and the profile has not changed much.
 8. Builds and verifies the patched copy in a temporary folder before changing Applications.
 9. Atomically exchanges it with `/Applications/Arc.app` (`renameatx_np` with `RENAME_SWAP`), so the path the Dock, default browser and Spotlight use never disappears. If the swap is refused, nothing in Applications changes.
 10. Keeps the pristine original at `~/Library/Application Support/Arc Alive/Arc-original.app`. When the pinned download replaced an existing Arc, that previous app is moved to `Arc-previous <version>.app` in the same folder after the swap succeeds.

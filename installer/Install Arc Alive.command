@@ -297,25 +297,24 @@ profile-files=$PROFILE_STAT_FILES
 EOF_STATE
 }
 
+# The oldest backup is the only one taken before Arc Alive first ran on this
+# profile, and so the only one the official engine can still read after an
+# engine upgrade; it is kept together with the newest.
 prune_profile_backups() {
   [ -d "$BACKUP_ROOT" ] || return 0
-  local backups count extra
-  backups="$(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'Arc profile backup *' -print 2>/dev/null | sort)"
+  local backups oldest old_backup
+  backups="$(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'Arc profile backup *' -print 2>/dev/null | LC_ALL=C sort)"
   [ -n "$backups" ] || return 0
-  count="$(printf '%s\n' "$backups" | wc -l | tr -d ' ')"
-  [ "$DRY_RUN" = 1 ] && count=$((count + 1))
-  [ "$count" -gt 2 ] || return 0
-  extra=$((count - 2))
-  local i old_backup
-  i=1
-  while [ "$i" -le "$extra" ]; do
-    old_backup="$(printf '%s\n' "$backups" | sed -n "${i}p")"
-    if [ -n "$old_backup" ]; then
-      say "Removing an older profile backup, keeping the two newest: $old_backup"
-      run rm -rf "$old_backup"
-    fi
-    i=$((i + 1))
-  done
+  oldest="$(printf '%s\n' "$backups" | head -n 1)"
+  while IFS= read -r old_backup; do
+    [ -n "$old_backup" ] || continue
+    [ "$old_backup" != "$oldest" ] || continue
+    [ "$old_backup" != "$BACKUP" ] || continue
+    say "Removing an older profile backup, keeping the first and the newest: $old_backup"
+    run rm -rf "$old_backup"
+  done <<EOF_BACKUPS
+$backups
+EOF_BACKUPS
 }
 
 preflight_app_management() {
@@ -753,7 +752,7 @@ else
 fi
 [ -z "$PARKED" ] || say "  An older saved copy of the original Arc will be renamed to: $PARKED"
 say "  Profile backups are kept in: $BACKUP_ROOT"
-say '  Only the two newest profile backups are kept.'
+say '  The first profile backup and the newest one are kept; backups in between are removed.'
 say 'Nothing outside your home folder is written except Arc.app in Applications.'
 printf '\nPress Return to continue, or close this window to stop: '
 IFS= read -r _ || fail "stopped before Arc was changed."
@@ -766,7 +765,10 @@ if [ "$SKIP_BACKUP" = 1 ]; then
 else
   say 'Step 1 of 4: backing up your Arc data.'
   run mkdir -p "$BACKUP_ROOT"
-  run ditto "$PROFILE" "$BACKUP" || fail "the backup of your Arc data could not be completed, for example because the disk is full. Arc was not changed. The incomplete backup is at $BACKUP and can be deleted."
+  if ! run ditto "$PROFILE" "$BACKUP"; then
+    rm -rf "$BACKUP"
+    fail "the backup of your Arc data could not be completed, for example because the disk is full. Arc was not changed. The incomplete backup copy was removed."
+  fi
   write_backup_state
   prune_profile_backups
   if [ "$DRY_RUN" = 1 ]; then say "Backup step printed for: $BACKUP"; else say "Backup complete: $BACKUP"; fi
