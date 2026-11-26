@@ -475,6 +475,12 @@ recover_leftovers() {
         run mkdir -p "$SUPPORT"
         run mv "$left" "$previous"
       fi
+    elif [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$left/Contents/Info.plist" 2>/dev/null || true)" = "company.thebrowser.Browser" ]; then
+      version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$left/Contents/Info.plist" 2>/dev/null || echo unknown)"
+      previous="$(unique_previous_path "$version")"
+      say "Keeping the previous Arc left over from an interrupted run: $left"
+      run mkdir -p "$SUPPORT"
+      run mv "$left" "$previous"
     else
       say "Note: $left was left over from an interrupted run. It was not changed."
     fi
