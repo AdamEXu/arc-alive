@@ -91,7 +91,7 @@ static BOOL AddPartitions(SecACLRef acl, NSArray<NSString *> *ids) {
     return st == errSecSuccess;
 }
 
-static BOOL AddTrustedApp(SecACLRef acl, SecTrustedApplicationRef app, NSString *path) {
+static BOOL AddTrustedApp(SecACLRef acl, SecTrustedApplicationRef app) {
     CFArrayRef apps = NULL;
     CFStringRef desc = NULL;
     SecKeychainPromptSelector prompt = 0;
@@ -103,11 +103,7 @@ static BOOL AddTrustedApp(SecACLRef acl, SecTrustedApplicationRef app, NSString 
     for (id a in (__bridge NSArray *)apps) {
         NSString *have = RequirementString((__bridge SecTrustedApplicationRef)a);
         if (want && [have isEqualToString:want]) present = YES;
-        CFDataRef data = NULL;
-        SecTrustedApplicationCopyData((__bridge SecTrustedApplicationRef)a, &data);
-        NSString *p = data ? [[NSString alloc] initWithData:(__bridge_transfer NSData *)data encoding:NSUTF8StringEncoding] : nil;
-        if (![[p stringByTrimmingCharactersInSet:[NSCharacterSet controlCharacterSet]] isEqualToString:path])
-            [list addObject:a];
+        [list addObject:a];
     }
     if (present) {
         CFRelease(apps);
@@ -184,11 +180,20 @@ int main(int argc, char **argv) {
         NSString *path = [[NSURL fileURLWithPath:@(argv[3])].URLByStandardizingPath path];
         NSURL *appURL = [NSURL fileURLWithPath:path];
 
-        NSDictionary *q = @{(id)kSecClass: (id)kSecClassGenericPassword,
-                            (id)kSecAttrService: @(argv[1]),
-                            (id)kSecAttrAccount: @(argv[2]),
-                            (id)kSecMatchLimit: (id)kSecMatchLimitOne,
-                            (id)kSecReturnRef: @YES};
+        NSMutableDictionary *q = [@{(id)kSecClass: (id)kSecClassGenericPassword,
+                                    (id)kSecAttrService: @(argv[1]),
+                                    (id)kSecAttrAccount: @(argv[2]),
+                                    (id)kSecMatchLimit: (id)kSecMatchLimitOne,
+                                    (id)kSecReturnRef: @YES} mutableCopy];
+        SecKeychainRef testKeychain = NULL;
+        const char *keychainPath = getenv("KEEPALIVE_KEYCHAIN");
+        if (keychainPath && *keychainPath) {
+            if (SecKeychainOpen(keychainPath, &testKeychain)) {
+                fprintf(stderr, "cannot open keychain %s\n", keychainPath);
+                return 1;
+            }
+            q[(id)kSecMatchSearchList] = @[(__bridge id)testKeychain];
+        }
         CFTypeRef ref = NULL;
         OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)q, &ref);
         if (st == errSecItemNotFound) {
@@ -223,7 +228,7 @@ int main(int argc, char **argv) {
         }
         NSArray *acls = CFBridgingRelease(SecAccessCopyMatchingACLList(access, kSecACLAuthorizationDecrypt));
         for (id acl in acls) {
-            if (!AddTrustedApp((__bridge SecACLRef)acl, trusted, path)) {
+            if (!AddTrustedApp((__bridge SecACLRef)acl, trusted)) {
                 fprintf(stderr, "cannot update the decrypt ACL\n");
                 return 1;
             }
