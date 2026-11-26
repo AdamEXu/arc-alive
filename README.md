@@ -1,10 +1,10 @@
 # Arc Alive
 
-Arc Alive lets Arc start and run as a normal signed-in browser after The Browser Company's account services are gone. The release installer uses one pinned, tested build: Arc 1.174.3 (91540). It downloads the official zip, about 440 MB compressed, from releases.arc.net, verifies the zip hash, the executable hash and The Browser Company code signature, and patches that pristine copy. The repository and installer package contain no Arc application code or assets.
+Arc Alive lets Arc start and run as a normal signed-in browser after The Browser Company's account services are gone. The release installer uses one pinned, tested build: Arc 1.174.3 (91540). It downloads the official zip, about 470 MB, from releases.arc.net, verifies the zip hash, the executable hash and The Browser Company code signature, and patches that pristine copy. The repository and installer package contain no Arc application code or assets.
 
 If the download cannot be completed or verified, the installer can use the user's own Arc only when it exactly matches a known-good release. This includes networks whose filtering DNS blocks or blackholes releases.arc.net. The installer never replaces Arc with an older build: a newer known-good Arc is used as the patch source, and a newer unknown Arc stops the installation so the installer can be updated. The official app is downloaded at install time rather than distributed in the installer.
 
-The patch is one small dylib (`src/`, original Objective-C, no third-party code). The installer copies the verified Arc, adds an `LC_LOAD_DYLIB` load command for the dylib, and re-signs the copy with a local self-signed certificate. The pristine pinned app is kept as the uninstaller's rollback copy.
+The patch is one small dylib (`src/`, original Objective-C, no third-party code). The installer copies the verified Arc, adds an `LC_LOAD_DYLIB` load command for the dylib, and re-signs the copy with a local self-signed certificate. No second copy of Arc is kept: an unpatched Arc can lose the sign-in once Arc's servers shut down, and two Arcs confuse people.
 
 This project is not affiliated with or endorsed by The Browser Company.
 
@@ -17,36 +17,55 @@ Use a release zip, not a source checkout. The zip contains one folder named `Arc
 - `Install Arc Alive.command`
 - `Uninstall Arc Alive.command`
 - `READ ME FIRST.txt`
-- the prebuilt patch payload
-- optionally a replacement `ArcCore.framework` engine
+- `Payload/`: the prebuilt patch, `apply.sh`, the shared `common.sh` and the helpers
+- optionally `Engine/`: a replacement `ArcCore.framework` and its precomputed tree hash
 
-Read `READ ME FIRST.txt` first. In short: make sure Arc is signed in, quit Arc, then open the installer. On macOS 15, right-click and Open usually does not work for the unnotarized installer. Open it once, choose Done rather than the highlighted Move to Trash, then open System Settings > Privacy & Security, scroll down and choose Open Anyway. In the confirmation choose Open Anyway rather than Move to Trash. If Terminal asks for Downloads folder access, choose Allow rather than the highlighted Don't Allow. On older macOS versions, right-click and Open can still work.
+`READ ME FIRST.txt` lists the steps for users. In short: be signed in to Arc and quit it, then open the installer. On macOS 15, right-click and Open usually does not work for the unnotarized installer: open it once, choose Done, then choose Open Anyway in System Settings > Privacy & Security and confirm. If Terminal asks for Downloads folder access, choose Allow.
+
+The Terminal window shows a header, one confirmation, and short progress lines:
+
+```
+Arc Alive installer
+
+Press Return to install, or close this window to cancel.
+Downloading Arc... 100%
+Installing...
+Done. Open Arc as usual.
+```
+
+Everything else (versions, hashes, paths, engine versions, tree hashes, `apply.sh` output) goes to `~/Library/Logs/Arc Alive/install-<date>.log`; the newest 20 logs are kept. The log path is shown only when something fails, together with one sentence saying what to do. A line appears before each password prompt (see [Signing](#signing) and [Keychain](#keychain)); a wrong password is asked for again, up to three times.
 
 The installer:
 
-1. Compares any existing Arc build number with the pinned build. A newer known-good Arc is used instead of the download; a newer unknown Arc stops the run with no changes. If `/Applications/Arc.app` is missing but `~/Applications/Arc.app` exists, the run stops and asks the user to move Arc to `/Applications` first, so no official Arc stays where the Dock can still open it.
-2. Checks that `StorableAuthState.json` contains a signed-in session before using the network.
-3. Downloads the pinned official zip, resuming an interrupted download where possible. The zip is kept at `~/Library/Application Support/Arc Alive/Arc-1.174.3-91540.zip` so reruns do not download it again.
-4. Verifies the zip SHA-256, extracts it with `ditto`, verifies the pinned `Contents/MacOS/Arc` SHA-256, and verifies the complete The Browser Company signature and team ID.
-5. If that download or verification fails, falls back to the user's Arc only when its version, build, executable hash and official signature exactly match a known-good release. Otherwise it stops before changing Arc.
-6. Waits for Arc to quit.
-7. Backs up `~/Library/Application Support/Arc` to a timestamped folder under `~/Library/Application Support/Arc Alive/Profile Backups`. The first backup, made before Arc Alive first changed anything, and the newest backup are kept; backups in between are removed. A rerun reuses the newest backup instead of making another when it is less than a day old and the profile has not changed much.
-8. Builds and verifies the patched copy in a temporary folder before changing Applications.
-9. Atomically exchanges it with `/Applications/Arc.app` (`renameatx_np` with `RENAME_SWAP`), so the path the Dock, default browser and Spotlight use never disappears. If the swap is refused, nothing in Applications changes.
-10. Keeps the pristine original at `~/Library/Application Support/Arc Alive/Arc-original.app`. When the pinned download replaced an existing Arc, that previous app is moved to `Arc-previous <version>.app` in the same folder after the swap succeeds.
-11. Grants the patched copy access to the existing "Arc Safe Storage" keychain item where possible.
+1. Checks Applications and the home folder are on the same volume and writable, and probes inside `/Applications/Arc.app` so missing App Management permission is found before anything changes (it then opens System Settings at Privacy & Security > App Management).
+2. Recovers from an interrupted run (see below).
+3. Compares the existing Arc build number with the pinned build. A newer known-good untouched Arc is patched instead of the download; any other newer Arc stops the run. A bundle at `/Applications/Arc.app` that is not Arc stops the run. If `/Applications/Arc.app` is missing but `~/Applications/Arc.app` is Arc, the run stops and asks the user to move it, so no official Arc stays where the Dock can still open it.
+4. Checks that `StorableAuthState.json` contains a signed-in session.
+5. When Arc Alive is installed, refuses a package whose engine is older than the installed one (an older engine can discard profile data, see below), and when the installed copy is already this exact build (same `apply.sh`, `inject`, dylib, engine tree and Arc release, recorded as `build-id` in `keepalive-install.txt`) and its signature verifies, only rechecks the keychain grant, cleans up and stops.
+6. Checks for about 3.5 GB of free space (3 GB once the zip is downloaded), then asks for Return.
+7. Gets the pinned Arc: from `Arc-original.app` kept by an earlier installer version if it verifies, else from a verified zip already at `~/Library/Application Support/Arc Alive/Arc-1.174.3-91540.zip`, else by downloading it, resuming a partial download in `download.tmp`. The zip SHA-256 is checked once (with `openssl`), and a download that does not match is retried once from scratch. The zip is extracted with `ditto`, and the extracted app's version, executable SHA-256 and complete The Browser Company signature and team ID are verified once.
+8. If the download fails, falls back to the Arc already in Applications (or `--app`) only when its version, build, executable hash and official signature exactly match a known-good release. Otherwise it stops before changing Arc.
+9. Builds the patched copy in a temporary folder with `apply.sh`: an APFS clone of the source and engine, the engine compatibility check, the dylib, and the signatures.
+10. Waits for Arc to quit.
+11. Before the first engine change (a package engine whose tree hash differs from the installed one) and only when no backup exists yet, clones `~/Library/Application Support/Arc` with `ditto --clone` to `~/Library/Application Support/Arc Alive/Profile Backups/Arc profile backup <date>`. On APFS this takes well under a second and no extra space until the profile changes. It prints nothing unless it fails. Backups made by earlier installer versions are left alone and count as that backup.
+12. Atomically exchanges the copy with `/Applications/Arc.app` (`renameatx_np` with `RENAME_SWAP`), so the path the Dock, default browser and Spotlight use never disappears. If the swap is refused, nothing in Applications changes.
+13. Verifies the copy in place (`build-id` and a deep signature check). If that fails, swaps the previous Arc back. Otherwise the previous Arc goes to the Trash as `Arc (replaced) <date>.app`.
+14. Grants the copy access to the existing "Arc Safe Storage" keychain item. The grant only adds entries.
+15. Deletes the downloaded zip and moves copies kept by earlier installer versions to the Trash, with one line of output: `Arc-original.app`, `Arc-original saved *.app`, `Arc-previous *.app`, standalone `Arc Alive.app` or `Arc Keep-Alive.app` copies in either Applications folder, and an official `~/Applications/Arc.app` next to the installed one.
 
-Rerunning the installer reuses the saved pinned original or the verified zip instead of downloading again. Rerunning with a newer bundled engine upgrades the installation in place, rebuilding from the saved original. A package whose engine is older than the installed one stops without changes, because an older engine can discard profile data (see below). A run that was interrupted between the swap and the move leaves a bundle named `.Arc Alive new.<pid>.app` in Applications; the next installer or uninstaller run moves an original found there back to `Arc-original.app` or to the preserved previous-app copy and deletes a patched one. If an older `Arc-original.app` is still present when the pinned original is saved, it is renamed to `Arc-original saved <date>.app` rather than replaced.
+Updating to a package with a newer patch or engine downloads the pinned Arc again (about 470 MB) and rebuilds from it, since no official copy is kept.
 
-`/Applications` and the home folder must be on the same volume; the installer checks this, so every move it makes is a rename.
+A run interrupted between the swap and the move to the Trash leaves a bundle named `.Arc Alive new.<pid>.app` (or `.Arc Alive original restoring.<pid>.app` for the uninstaller) in Applications. The next installer or uninstaller run deletes a patched one, moves any other Arc back to `/Applications/Arc.app` if that is missing, and otherwise moves it to the Trash. Temporary `work.*` folders left by a killed run are removed.
 
-For a no-change rehearsal, run `"Arc Alive Installer/Install Arc Alive.command" --dry-run` in Terminal. It performs the read-only checks and prints every planned action, including the download it would make; it does not download or write the cache. Add `--offline` to a real run to skip the download and use only an already verified cached zip or a known-good local Arc. `KEEPALIVE_DOWNLOAD_URL` can override the download URL for tests. The uninstaller accepts `--dry-run`.
+`/Applications` and the home folder must be on the same volume; every move is a rename.
+
+`--offline` skips the download and uses only an already verified zip or a known-good local Arc. `--app /path/to/Arc.app` names a known-good Arc to fall back on; after a successful install it is moved to the Trash. `KEEPALIVE_DOWNLOAD_URL` overrides the download URL and `ARC_ALIVE_DEST` the destination app, for tests; `KEEPALIVE_SKIP_KEYCHAIN_GRANT=1` and `KEEPALIVE_SKIP_LSREGISTER=1` skip those steps.
 
 ## Uninstalling and profile data
 
-Open `Uninstall Arc Alive.command`. It restores the untouched official Arc as `/Applications/Arc.app`. It does not delete the Arc profile or profile backups. After the restore it lists any preserved `Arc-previous` and `Arc-original saved` copies and the cached pinned Arc zip and offers to move them to the Trash; the default is to keep them.
+Open `Uninstall Arc Alive.command` and press Return. It restores the official Arc as `/Applications/Arc.app`: an `Arc-original.app` kept by an earlier installer version if it verifies, otherwise the pinned Arc downloaded again from releases.arc.net and verified like the installer does. The swap is atomic, the restored app's signature is checked in place, and the patched copy goes to the Trash. If the official Arc cannot be downloaded, the uninstaller says in one sentence that the official Arc stops working after December 22, 2026, and moves the patched Arc to the Trash without a replacement. Either way it deletes Arc Alive's `config.json`, any downloaded zip and copies kept by earlier versions, and keeps the Arc profile, the profile backup and the logs. Keychain access entries and the signing certificate are left in place.
 
-A newer replacement engine can upgrade profile databases to a format the official engine does not read. After a newer engine has run, an older official engine (Arc 1.174.3 ships Chromium 158.0.8127.89) silently discards and recreates `Web Data`: form autocomplete entries, saved addresses and cards, and every search engine and site-search shortcut beyond the built-in list are lost. The default search engine setting, extensions, cookies, saved passwords and history survive. Restore a profile backup before opening the official engine if that data matters.
+A newer replacement engine can upgrade profile databases to a format the official engine does not read. After a newer engine has run, an older official engine (Arc 1.174.3 ships Chromium 158.0.8127.89) silently discards and recreates `Web Data`: form autocomplete entries, saved addresses and cards, and every search engine and site-search shortcut beyond the built-in list are lost. The default search engine setting, extensions, cookies, saved passwords and history survive. When a replacement engine was installed, the uninstaller points to the profile backup; restore it before opening the official Arc if that data matters.
 
 ## Building a release zip
 
@@ -121,7 +140,7 @@ The item's access list, as created by the official app, allows decryption only b
 
 The partition ID is what makes rebuilds ask again. securityd assigns `teamid:<team>` only to code signed with an Apple-issued Developer ID or Development certificate; for anything else, including the local certificate, it is `cdhash:<hash>`, which changes with every rebuild that changes any signed file (a new dylib or engine). The decrypt ACL entry stays valid across such rebuilds when the copy is signed with the local certificate, but the partition list needs the new cdhash, so `apply.sh` asks for the password once per changed build. Without the grant the copy's first launch shows the macOS dialog described below.
 
-What the user sees: one Terminal prompt `Login keychain password (to let the keep-alive copy read "Arc Safe Storage"):` during `apply.sh`, then no Keychain dialogs. If the grant was skipped or failed, the first launch shows macOS's dialog "Arc wants to use your confidential information stored in "Arc Safe Storage" in your keychain" with a password field; entering the login password and choosing **Always Allow** has the same effect. If the key cannot be read (dialog denied, item missing while a profile exists), the copy shows "Arc Alive cannot start" and quits without touching the profile.
+What the user sees: in the installer, the line `Enter your Mac password so Arc keeps your saved logins. Typing is hidden.` and a `Password:` prompt (the installer sets `KEEPALIVE_PASSWORD_PROMPT`; standalone `apply.sh` asks `Login keychain password (to let the keep-alive copy read "Arc Safe Storage"):`), then no Keychain dialogs. A wrong password is asked for again up to three times, after which `keychain-grant` exits with status 4. If the grant was skipped or failed, the first launch shows macOS's dialog "Arc wants to use your confidential information stored in "Arc Safe Storage" in your keychain" with a password field; entering the login password and choosing **Always Allow** has the same effect. If the key cannot be read (dialog denied, item missing while a profile exists), the copy shows "Arc Alive cannot start" and quits without touching the profile.
 
 Profiles that already ran under an earlier version of this patch (which used the mock keychain) have their protected preferences re-signed with the mock key. The first launch on the real key resets them once more, so anything reconfigured since (reinstalled extensions, search engine) is lost again; restoring `Secure Preferences` and `Extensions/` from a backup made while the official app was in use avoids that. Cookies and passwords saved under the mock key do not decrypt; those saved by the official app do again.
 
@@ -137,14 +156,14 @@ identifier "company.thebrowser.Browser" and certificate leaf = H"<certificate SH
 
 Every build signed by the same certificate has this requirement, while its cdhash changes with any changed file. Signatures carry no signing time (`--signing-time=none`), so an unchanged rebuild keeps its cdhash. Apps that recognise a browser by its code signature, 1Password among them, see the same app after a rebuild; with ad hoc signing each rebuild looked like a different, unsigned app (1Password then asked for its password and reported "Chrome has an update available").
 
-First run: if the identity does not exist, `signing-identity.sh` creates an RSA 3072 certificate (20 years, extended key usage code signing) with `/usr/bin/openssl` in a private temporary folder, imports it with its private key into the login keychain (key marked non-extractable, `codesign` on its access list) and deletes the temporary files. The private key exists only in the login keychain. Then Terminal asks `Login keychain password (to let codesign use the new signing key):`, which puts Apple's tools on the key's partition list so `codesign` can use it without a dialog. If the identity cannot be created or used, `apply.sh` signs ad hoc as before.
+First run: if the identity does not exist, `signing-identity.sh` creates an RSA 3072 certificate (20 years, extended key usage code signing) with `/usr/bin/openssl` in a private temporary folder, imports it with its private key into the login keychain (key marked non-extractable, `codesign` on its access list) and deletes the temporary files. The private key exists only in the login keychain. Then Terminal asks for the login keychain password (in the installer: `Enter your Mac password to finish setting up Arc Alive. Typing is hidden.` and `Password:`), which puts Apple's tools on the key's partition list so `codesign` can use it without a dialog. If the identity cannot be created or used, `apply.sh` signs ad hoc as before.
 
 Prompts the owner sees:
 
 | Run | Prompts |
 |---|---|
-| First run with this version | `...to let codesign use the new signing key`, then `...to let the keep-alive copy read "Arc Safe Storage"` |
-| Rebuild with any changed file (new patch or engine) | `...to let the keep-alive copy read "Arc Safe Storage"` (new cdhash for the partition list, see [Keychain](#keychain)) |
+| First run with this version | `...to finish setting up Arc Alive`, then `...so Arc keeps your saved logins` |
+| Rebuild with any changed file (new patch or engine) | `...so Arc keeps your saved logins` (new cdhash for the partition list, see [Keychain](#keychain)) |
 | Same build again | none |
 
 1Password: after the first build signed with the certificate, open the copy, unlock 1Password once in its browser extension, and if 1Password still does not connect, add the copy in 1Password > Settings > Browser. Later rebuilds keep the same requirement and should not ask again. This was not verified with 1Password itself.
