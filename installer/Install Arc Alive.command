@@ -222,6 +222,91 @@ unique_parked_path() {
   printf '%s\n' "$candidate"
 }
 
+profile_stats() {
+  PROFILE_STAT_KB=0
+  PROFILE_STAT_FILES=0
+  [ -d "$PROFILE" ] || return 0
+  PROFILE_STAT_KB="$(du -sk "$PROFILE" 2>/dev/null | awk '{print $1}' || true)"
+  PROFILE_STAT_KB="${PROFILE_STAT_KB:-0}"
+  PROFILE_STAT_FILES="$(find "$PROFILE" -type f -print 2>/dev/null | wc -l | tr -d ' ')"
+  PROFILE_STAT_FILES="${PROFILE_STAT_FILES:-0}"
+}
+
+backup_state_value() {
+  sed -n "s/^$1=//p" "$BACKUP_STATE" 2>/dev/null | head -n 1
+}
+
+recent_backup_is_close() {
+  BACKUP_CANDIDATE=""
+  [ -f "$BACKUP_STATE" ] || return 1
+  local state_backup completed state_kb state_files now age
+  state_backup="$(backup_state_value backup)"
+  completed="$(backup_state_value completed)"
+  state_kb="$(backup_state_value profile-kb)"
+  state_files="$(backup_state_value profile-files)"
+  [ -n "$state_backup" ] && [ -d "$state_backup" ] || return 1
+  case "$completed" in *[!0-9]*|"") return 1 ;; esac
+  case "$state_kb" in *[!0-9]*|"") return 1 ;; esac
+  case "$state_files" in *[!0-9]*|"") return 1 ;; esac
+  now="$(date +%s)"
+  age=$((now - completed))
+  [ "$age" -ge 0 ] && [ "$age" -lt 86400 ] || return 1
+
+  local stats changed_files changed_bytes
+  stats="$(find "$PROFILE" -type f -newer "$BACKUP_STATE" -print0 2>/dev/null | xargs -0 stat -f %z 2>/dev/null | awk '{n++; s += $1} END {print n + 0, s + 0}')"
+  changed_files="${stats%% *}"
+  changed_bytes="${stats#* }"
+  case "$changed_files" in *[!0-9]*|"") changed_files=999999 ;; esac
+  case "$changed_bytes" in *[!0-9]*|"") changed_bytes=999999999999 ;; esac
+
+  local size_delta file_delta size_tolerance file_tolerance changed_kb
+  size_delta=$((PROFILE_STAT_KB > state_kb ? PROFILE_STAT_KB - state_kb : state_kb - PROFILE_STAT_KB))
+  file_delta=$((PROFILE_STAT_FILES > state_files ? PROFILE_STAT_FILES - state_files : state_files - PROFILE_STAT_FILES))
+  size_tolerance=$((PROFILE_STAT_KB / 20))
+  [ "$size_tolerance" -lt 65536 ] && size_tolerance=65536
+  file_tolerance=$((PROFILE_STAT_FILES / 50))
+  [ "$file_tolerance" -lt 100 ] && file_tolerance=100
+  changed_kb=$(((changed_bytes + 1023) / 1024))
+
+  if [ "$size_delta" -le "$size_tolerance" ] && [ "$file_delta" -le "$file_tolerance" ] &&
+     [ "$changed_kb" -le "$size_tolerance" ] && [ "$changed_files" -le "$file_tolerance" ]; then
+    BACKUP_CANDIDATE="$state_backup"
+    return 0
+  fi
+  return 1
+}
+
+write_backup_state() {
+  [ "$DRY_RUN" != 1 ] || return 0
+  cat > "$BACKUP_STATE" <<EOF_STATE
+backup=$BACKUP
+completed=$(date +%s)
+profile-kb=$PROFILE_STAT_KB
+profile-files=$PROFILE_STAT_FILES
+EOF_STATE
+}
+
+prune_profile_backups() {
+  [ -d "$BACKUP_ROOT" ] || return 0
+  local backups count extra
+  backups="$(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'Arc profile backup *' -print 2>/dev/null | sort)"
+  [ -n "$backups" ] || return 0
+  count="$(printf '%s\n' "$backups" | wc -l | tr -d ' ')"
+  [ "$DRY_RUN" = 1 ] && count=$((count + 1))
+  [ "$count" -gt 2 ] || return 0
+  extra=$((count - 2))
+  local i old_backup
+  i=1
+  while [ "$i" -le "$extra" ]; do
+    old_backup="$(printf '%s\n' "$backups" | sed -n "${i}p")"
+    if [ -n "$old_backup" ]; then
+      say "Removing an older profile backup, keeping the two newest: $old_backup"
+      run rm -rf "$old_backup"
+    fi
+    i=$((i + 1))
+  done
+}
+
 preflight_app_management() {
   [ -d "$DESTAPP/Contents" ] || return 0
   local probe="$DESTAPP/Contents/.Arc Alive write test.$$.tmp"
@@ -546,24 +631,32 @@ wait_for_arc_quit
 
 [ -w "$DESTDIR" ] || fail "this user cannot write to $DESTDIR. Run this installer from an administrator account."
 
-PROFILE_KB="$(du -sk "$PROFILE" 2>/dev/null | awk '{print $1}' || true)"
+profile_stats
+PROFILE_KB="$PROFILE_STAT_KB"
+BACKUP_ROOT="$SUPPORT/Profile Backups"
+BACKUP_STATE="$BACKUP_ROOT/backup-state.txt"
+BACKUP="$BACKUP_ROOT/Arc profile backup $STAMP"
+SKIP_BACKUP=0
+RECENT_BACKUP=""
+if recent_backup_is_close; then
+  SKIP_BACKUP=1
+  RECENT_BACKUP="$BACKUP_CANDIDATE"
+fi
 if [ -d "$SOURCE" ]; then
   APP_KB="$(du -sk "$SOURCE" 2>/dev/null | awk '{print $1}' || true)"
 else
   APP_KB=1500000
 fi
 FREE_KB="$(df -kP "$HOME" 2>/dev/null | awk 'NR==2 {print $4}' || true)"
-PROFILE_KB="${PROFILE_KB:-0}"
 APP_KB="${APP_KB:-1500000}"
 FREE_KB="${FREE_KB:-0}"
 EXTRA_APP=1
 if [ "$MODE" = "install-copy" ] && [ "$SOURCE_KIND" = "local" ]; then EXTRA_APP=2; fi
 if [ "$PINNED_PLANNED" = 1 ]; then EXTRA_APP=3; fi
-NEED_KB=$((PROFILE_KB + APP_KB * EXTRA_APP + 1048576))
+BACKUP_NEED_KB="$PROFILE_KB"
+[ "$SKIP_BACKUP" = 1 ] && BACKUP_NEED_KB=0
+NEED_KB=$((BACKUP_NEED_KB + APP_KB * EXTRA_APP + 1048576))
 [ "$FREE_KB" -ge "$NEED_KB" ] || fail "not enough free disk space. About $((NEED_KB / 1024)) MB is needed for the download, safety backup and patched copy, but only $((FREE_KB / 1024)) MB is free."
-
-BACKUP_ROOT="$SUPPORT/Profile Backups"
-BACKUP="$BACKUP_ROOT/Arc profile backup $STAMP"
 HIDDEN="$DESTDIR/.Arc Alive new.$$.app"
 PARKED=""
 if [ -e "$ROLLBACK" ] && { [ "$SOURCE_KIND" != "pinned" ] || [ "$PINNED_FROM_ROLLBACK" != 1 ]; }; then
@@ -580,7 +673,11 @@ fi
 
 say ''
 say 'Ready to install. Here is what will happen:'
-say "  1. Your Arc data will be backed up to: $BACKUP"
+if [ "$SKIP_BACKUP" = 1 ]; then
+  say "  1. The recent backup at $RECENT_BACKUP is still close to your current Arc data, so no new backup will be made."
+else
+  say "  1. Your Arc data will be backed up to: $BACKUP"
+fi
 if [ "$SOURCE_KIND" = "pinned" ]; then
   say "  2. A patched copy of pinned Arc $SOURCE_VERSION build $SOURCE_BUILD will be built and checked away from Applications."
 else
@@ -604,15 +701,26 @@ else
   say "  4. The untouched official Arc will be moved to: $ROLLBACK"
 fi
 [ -z "$PARKED" ] || say "  An older saved copy of the original Arc will be renamed to: $PARKED"
+say "  Profile backups are kept in: $BACKUP_ROOT"
+say '  Only the two newest profile backups are kept.'
 say 'Nothing outside your home folder is written except Arc.app in Applications.'
 printf '\nPress Return to continue, or close this window to stop: '
 IFS= read -r _ || fail "stopped before Arc was changed."
 
 say ''
-say 'Step 1 of 4: backing up your Arc data.'
-run mkdir -p "$BACKUP_ROOT"
-run ditto "$PROFILE" "$BACKUP" || fail "the backup of your Arc data could not be completed, for example because the disk is full. Arc was not changed. The incomplete backup is at $BACKUP and can be deleted."
-if [ "$DRY_RUN" = 1 ]; then say "Backup step printed for: $BACKUP"; else say "Backup complete: $BACKUP"; fi
+if [ "$SKIP_BACKUP" = 1 ]; then
+  say 'Step 1 of 4: checking your Arc data backup.'
+  say "Recent backup reused: $RECENT_BACKUP"
+  say "Profile backups are in: $BACKUP_ROOT"
+else
+  say 'Step 1 of 4: backing up your Arc data.'
+  run mkdir -p "$BACKUP_ROOT"
+  run ditto "$PROFILE" "$BACKUP" || fail "the backup of your Arc data could not be completed, for example because the disk is full. Arc was not changed. The incomplete backup is at $BACKUP and can be deleted."
+  write_backup_state
+  prune_profile_backups
+  if [ "$DRY_RUN" = 1 ]; then say "Backup step printed for: $BACKUP"; else say "Backup complete: $BACKUP"; fi
+  say "Profile backups are in: $BACKUP_ROOT"
+fi
 
 say ''
 say 'Step 2 of 4: building and checking the patched copy.'
@@ -753,7 +861,12 @@ else
   if [ "$SOURCE_KIND" = "pinned" ] && [ "$PINNED_FROM_ROLLBACK" != 1 ]; then
     say "Pinned download kept for reruns at: $PIN_ZIP_CACHE"
   fi
-  say "Arc data backup saved at: $BACKUP"
+  if [ "$SKIP_BACKUP" = 1 ]; then
+    say "Recent Arc data backup reused at: $RECENT_BACKUP"
+  else
+    say "Arc data backup saved at: $BACKUP"
+  fi
+  say "Profile backups are kept in: $BACKUP_ROOT"
   if [ -n "$ENGINE" ]; then
     engine_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ENGINE/Versions/A/Resources/Info.plist" 2>/dev/null || echo unknown)"
     say "Replacement engine installed: Chromium $engine_version"
