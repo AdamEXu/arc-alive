@@ -471,9 +471,14 @@ if [ -n "$USER_BUILD" ] && [ "$USER_BUILD" -gt "$PIN_BUILD" ]; then
 fi
 
 STATE="$PROFILE/StorableAuthState.json"
+SIGN_IN_MESSAGE="Arc has no saved sign-in on this Mac. Open Arc, make sure you are signed in, quit Arc, then rerun this installer. This must be done before December 22, 2026, while Arc can still sign in."
 if [ ! -f "$STATE" ]; then
-  fail "Arc has no saved sign-in on this Mac. Open Arc, make sure you are signed in, quit Arc, then rerun this installer. This must be done before December 22, 2026, while Arc can still sign in."
+  fail "$SIGN_IN_MESSAGE"
 fi
+if ! AUTH_USER_ID="$(plutil -extract session.user.id raw -expect string -o - "$STATE" 2>/dev/null)"; then
+  fail "$SIGN_IN_MESSAGE"
+fi
+[ -n "$AUTH_USER_ID" ] || fail "$SIGN_IN_MESSAGE"
 say 'Found your saved Arc sign-in.'
 
 if [ -z "$SOURCE" ]; then
