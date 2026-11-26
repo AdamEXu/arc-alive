@@ -128,7 +128,12 @@ validate_stock_app() {
   [ -f "$app/Contents/MacOS/Arc" ] || { CHECK_REASON="its Arc executable is missing"; return 1; }
   sum="$(shasum -a 256 "$app/Contents/MacOS/Arc" 2>/dev/null | awk '{print $1}')"
   [ "$sum" = "$expected" ] || { CHECK_REASON="its Arc executable has been changed or is not the untouched official build"; return 1; }
-  codesign --verify --deep --strict -R='anchor apple generic and identifier "company.thebrowser.Browser" and certificate leaf[subject.OU] = S6N382Y83G' "$app" >/dev/null 2>&1 || { CHECK_REASON="its The Browser Company code signature is not intact"; return 1; }
+  local requirement='anchor apple generic and identifier "company.thebrowser.Browser" and certificate leaf[subject.OU] = S6N382Y83G'
+  if ! codesign --verify --deep --strict -R="$requirement" "$app" >/dev/null 2>&1; then
+    # Finder metadata added after installation is outside the sealed bundle but
+    # makes --strict fail; the deep check still validates every sealed resource.
+    codesign --verify --deep -R="$requirement" "$app" >/dev/null 2>&1 || { CHECK_REASON="its The Browser Company code signature is not intact"; return 1; }
+  fi
   return 0
 }
 
@@ -217,6 +222,31 @@ unique_parked_path() {
   printf '%s\n' "$candidate"
 }
 
+preflight_app_management() {
+  [ -d "$DESTAPP/Contents" ] || return 0
+  local probe="$DESTAPP/Contents/.Arc Alive write test.$$.tmp"
+  if touch "$probe" 2>/dev/null; then
+    rm -f "$probe" 2>/dev/null || true
+    return 0
+  fi
+  rm -f "$probe" 2>/dev/null || true
+  say ''
+  say 'macOS is not letting Terminal change Arc.app, so the installation cannot finish.'
+  say 'Nothing was changed.'
+  say ''
+  say 'To fix this:'
+  say '  1. System Settings will open at Privacy & Security > App Management.'
+  say '  2. Turn on Terminal.'
+  say '  3. When macOS says Terminal must quit and reopen, choose Quit & Reopen.'
+  say '  4. Run this installer again.'
+  if [ "$DRY_RUN" = 1 ]; then
+    printf 'DRY RUN: %q %q\n' open 'x-apple.systempreferences:com.apple.preference.security?Privacy_AppManagement'
+  else
+    open 'x-apple.systempreferences:com.apple.preference.security?Privacy_AppManagement' 2>/dev/null || true
+  fi
+  fail 'Terminal does not yet have App Management permission. Nothing was changed.'
+}
+
 ensure_work() {
   [ -z "$WORK" ] || return 0
   mkdir -p "$SUPPORT" || return 1
@@ -253,6 +283,10 @@ prepare_pinned_zip() {
   say "Downloading the official Arc $PIN_VERSION build $PIN_BUILD release, about 440 MB."
   say 'The download can be resumed if it is interrupted.'
   if ! /usr/bin/curl --fail --location --continue-at - --progress-bar --output "$PIN_ZIP_PART" "$url"; then
+    if [ ! -s "$PIN_ZIP_PART" ]; then
+      rm -f "$PIN_ZIP_PART"
+      rmdir "$PIN_DOWNLOAD_DIR" 2>/dev/null || true
+    fi
     PINNED_PROBLEM="the download did not complete"
     return 1
   fi
@@ -367,6 +401,7 @@ if [ -n "$ENGINE" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" 
 fi
 
 [ -d "$DESTDIR" ] || fail "$DESTDIR does not exist."
+preflight_app_management
 HOME_VOLUME_PATH="$HOME/Library/Application Support"
 if [ "$DRY_RUN" = 1 ] && [ ! -d "$HOME_VOLUME_PATH" ]; then
   HOME_VOLUME_PATH="$HOME"
