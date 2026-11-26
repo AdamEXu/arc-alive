@@ -453,8 +453,9 @@ public final class UpdateCoordinator {
             if !asset.installedInStore {
                 try FileManager.default.createDirectory(at: finalDirectory.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let extractDirectory = URL(fileURLWithPath: asset.extractDirectory, isDirectory: true)
+                let installSource = try preparedInstallSource(asset: asset, extractDirectory: extractDirectory)
                 if !FileManager.default.fileExists(atPath: finalDirectory.path) {
-                    try FileManager.default.moveItem(at: extractDirectory, to: finalDirectory)
+                    try FileManager.default.moveItem(at: installSource, to: finalDirectory)
                     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: finalDirectory.path)
                 }
                 asset.installedInStore = true
@@ -472,6 +473,23 @@ public final class UpdateCoordinator {
             runtimeSerial: transaction.targetRuntimeSerial,
             generation: transaction.generation
         )
+    }
+
+    private func preparedInstallSource(asset: TransactionAsset, extractDirectory: URL) throws -> URL {
+        guard asset.kind == .engine else { return extractDirectory }
+        let rootBinary = extractDirectory.appendingPathComponent("Versions/A/ArcCore")
+        guard FileManager.default.fileExists(atPath: rootBinary.path) else {
+            return extractDirectory
+        }
+        let wrapper = extractDirectory.deletingLastPathComponent().appendingPathComponent("install-engine-\(asset.serial)", isDirectory: true)
+        let wrappedFramework = wrapper.appendingPathComponent("ArcCore.framework", isDirectory: true)
+        if FileManager.default.fileExists(atPath: wrappedFramework.appendingPathComponent("Versions/A/ArcCore").path) {
+            return wrapper
+        }
+        try FileUtilities.removeItemIfExists(at: wrapper)
+        try FileManager.default.createDirectory(at: wrapper, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.moveItem(at: extractDirectory, to: wrappedFramework)
+        return wrapper
     }
 
     private func stageGeneration(state: inout UpdateState, transaction: inout UpdateTransaction) async throws {

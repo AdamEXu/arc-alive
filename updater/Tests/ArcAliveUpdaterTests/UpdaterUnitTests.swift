@@ -70,8 +70,7 @@ import ArcAliveUpdateCore
         let engineFixture = try FixtureFactory.createSignedEngineFixture(in: unsignedRoot)
         try requireProcess("/usr/bin/codesign", ["--remove-signature", engineFixture.framework.path])
         let payload = unsignedRoot.appendingPathComponent("unsigned-payload", isDirectory: true)
-        try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: engineFixture.framework, to: payload.appendingPathComponent("ArcCore.framework"))
+        try FileManager.default.copyItem(at: engineFixture.framework, to: payload)
         let unsignedAsset = try FixtureFactory.packagePayload(payload: payload, into: fixture.serverRoot, name: "engine.zip", certificateSHA1: engineFixture.certificateSHA1)
         _ = unsignedAsset
         let runtimeAsset = fixture.runtimeAsset

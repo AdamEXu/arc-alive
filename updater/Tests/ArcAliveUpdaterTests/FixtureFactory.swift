@@ -142,8 +142,7 @@ enum FixtureFactory {
     static func packageEngine(fixture: EngineBuildFixture, into serverRoot: URL, name: String = "engine.zip") throws -> AssetFixture {
         let payload = serverRoot.appendingPathComponent("engine-payload", isDirectory: true)
         try FileUtilities.removeItemIfExists(at: payload)
-        try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: fixture.framework, to: payload.appendingPathComponent("ArcCore.framework"))
+        try FileManager.default.copyItem(at: fixture.framework, to: payload)
         return try packagePayload(payload: payload, into: serverRoot, name: name, certificateSHA1: fixture.certificateSHA1)
     }
 

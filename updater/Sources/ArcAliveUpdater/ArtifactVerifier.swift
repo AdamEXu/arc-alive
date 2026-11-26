@@ -26,11 +26,8 @@ public struct VerificationTools: Sendable {
 
 public enum ArtifactVerifier {
     public static func verifyExtractedEngine(root: URL, pin: AssetPin, serial: UInt64, tools: VerificationTools) throws -> URL {
-        let framework = root.appendingPathComponent("ArcCore.framework", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: framework.path) else {
-            throw UpdaterError.missingFile(framework.path)
-        }
-        try verifyTree(root: root, pin: pin, kind: .engine, serial: serial)
+        let framework = try locateEngineFramework(root: root)
+        try verifyTree(root: framework, pin: pin, kind: .engine, serial: serial)
         if tools.verifyCodeSignatures {
             try verifyBundleSignature(framework, certificateSHA1: pin.signerCertificateSHA1)
         }
@@ -63,6 +60,22 @@ public enum ArtifactVerifier {
             }
         }
         return framework
+    }
+
+    public static func locateEngineFramework(root: URL) throws -> URL {
+        let rootBinary = root.appendingPathComponent("Versions/A/ArcCore")
+        if FileManager.default.fileExists(atPath: rootBinary.path) {
+            return root
+        }
+        let wrapped = root.appendingPathComponent("ArcCore.framework", isDirectory: true)
+        if FileManager.default.fileExists(atPath: wrapped.appendingPathComponent("Versions/A/ArcCore").path) {
+            let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            guard entries == ["ArcCore.framework"] else {
+                throw UpdaterError.verificationFailed("engine archive contains unexpected entries beside ArcCore.framework")
+            }
+            return wrapped
+        }
+        throw UpdaterError.missingFile(root.appendingPathComponent("Versions/A/ArcCore").path)
     }
 
     public static func verifyExtractedRuntime(root: URL, pin: AssetPin, serial: UInt64) throws {
