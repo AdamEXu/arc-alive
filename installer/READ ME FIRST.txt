@@ -1,14 +1,14 @@
 READ ME FIRST
 
-Arc Alive patches your own copy of Arc so it can keep working after Arc's account services shut down. It does not include Arc itself.
+Arc Alive patches one pinned, tested copy of Arc so it can keep working after Arc's account services shut down. It does not include Arc itself. Unless a verified copy is already cached, the installer downloads the official Arc 1.174.3 release, about 440 MB compressed, and checks it before changing anything.
 
 Before you start:
 
-Arc 1.170.0 through 1.174.3 are supported. If Arc is newer, check for a newer Arc Alive release instead of patching it.
+The pinned build is Arc 1.174.3. Arc 1.170.0 through 1.174.3 are known-good fallback versions if the official download is unavailable. If your Arc is newer, check for a newer Arc Alive release instead of patching it.
 
 1. Open Arc normally and make sure you are signed in.
 2. Quit Arc with Arc > Quit Arc.
-3. Do this before December 22, 2026. After Arc's servers shut down, an unsigned copy cannot gain a signed-in profile.
+3. Do this before December 22, 2026. Installing before that date is best: after Arc's servers shut down, an unsigned copy cannot gain a signed-in profile, and the official download server may no longer be available.
 4. Keep every file in this folder together.
 
 Opening the installer the first time:
@@ -24,10 +24,11 @@ If macOS asks whether Terminal may access files in your Downloads folder, choose
 
 What you will see:
 
-- The installer checks Arc, your saved sign-in, free disk space and the replacement engine if one is included.
-- It asks you to press Return before it changes anything.
+- The installer downloads and verifies about 440 MB from releases.arc.net unless a verified download is already cached. The download can resume if it is interrupted. If the download or its checks fail, the installer can use your existing Arc only when it exactly matches a known-good release; otherwise it stops without changing Arc. It also checks your saved sign-in, free disk space and the replacement engine if one is included.
+- It asks you to press Return before it changes Arc or your Arc data. The download cache may already have been written, but Arc itself is still untouched.
 - It backs up your Arc data first and tells you exactly where.
 - macOS may ask for your login keychain password once or twice. These prompts let the installer sign the patched copy locally and let it keep reading your existing Arc cookies, passwords and protected settings. The password is never shown or saved by the installer.
+- The original used for the installation is kept for uninstalling. When the pinned download replaces your existing Arc, that previous Arc.app is also kept in the Arc Alive folder, so nothing of yours is lost.
 - At the end, open Arc exactly as before from the Dock or Spotlight. It is still called Arc.
 - If the window was closed or the Mac turned off in the middle, just run the installer again. It finds and puts back anything left over from the interrupted run.
 

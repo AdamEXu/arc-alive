@@ -1,12 +1,14 @@
 # Arc Alive
 
-Arc Alive lets known-good Arc releases from 1.170.0 through 1.174.3 start and run as a normal signed-in browser after The Browser Company's account services are gone. It is applied by each user to their own copy of Arc. No Arc application code or assets are distributed here.
+Arc Alive lets Arc start and run as a normal signed-in browser after The Browser Company's account services are gone. The release installer uses one pinned, tested build: Arc 1.174.3 (91540). It downloads the official zip, about 440 MB compressed, from releases.arc.net, verifies the zip hash, the executable hash and The Browser Company code signature, and patches that pristine copy. The repository and installer package contain no Arc application code or assets.
 
-The patch is one small dylib (`src/`, original Objective-C, no third-party code). The installer copies the user's Arc, adds an `LC_LOAD_DYLIB` load command for the dylib, and re-signs the copy with a local self-signed certificate. The untouched official app is kept as the uninstaller's rollback copy.
+If the download cannot be completed or verified, the installer can use the user's own Arc only when it exactly matches a known-good release. It never replaces Arc with an older build: a newer known-good Arc is used as the patch source, and a newer unknown Arc stops the installation so the installer can be updated. The official app is downloaded at install time rather than distributed in the installer.
+
+The patch is one small dylib (`src/`, original Objective-C, no third-party code). The installer copies the verified Arc, adds an `LC_LOAD_DYLIB` load command for the dylib, and re-signs the copy with a local self-signed certificate. The pristine pinned app is kept as the uninstaller's rollback copy.
 
 This project is not affiliated with or endorsed by The Browser Company.
 
-Supported releases are 1.170.0 (89123), 1.171.0 (89666), 1.172.0 (90280), 1.172.1 (90370), 1.172.2 (90755), 1.173.1 (90936), 1.174.0 (91305), 1.174.1 (91404), 1.174.2 (91442) and 1.174.3 (91540). The exact executable hashes are in `known-releases.txt`.
+The pinned build and its official download URL and hashes are in `pinned-release.txt`. Known-good fallback and advanced-use releases are 1.170.0 (89123), 1.171.0 (89666), 1.172.0 (90280), 1.172.1 (90370), 1.172.2 (90755), 1.173.1 (90936), 1.174.0 (91305), 1.174.1 (91404), 1.174.2 (91442) and 1.174.3 (91540). Their exact executable hashes are in `known-releases.txt`.
 
 ## Installing
 
@@ -22,20 +24,23 @@ Read `READ ME FIRST.txt` first. In short: make sure Arc is signed in, quit Arc, 
 
 The installer:
 
-1. Checks the Arc version, build, executable hash and The Browser Company code signature against the known-good release list.
-2. Waits for Arc to quit.
-3. Checks that `StorableAuthState.json` exists in the Arc profile.
-4. Backs up `~/Library/Application Support/Arc` to a timestamped folder under `~/Library/Application Support/Arc Alive/Profile Backups`.
-5. Builds and verifies the patched copy in a temporary folder before changing Applications.
-6. Atomically exchanges it with `/Applications/Arc.app` (`renameatx_np` with `RENAME_SWAP`), so the path the Dock, default browser and Spotlight use never disappears. If the swap is refused, nothing in Applications changes.
-7. Keeps the untouched official app at `~/Library/Application Support/Arc Alive/Arc-original.app`.
-8. Grants the patched copy access to the existing "Arc Safe Storage" keychain item where possible.
+1. Compares any existing Arc build number with the pinned build. A newer known-good Arc is used instead of the download; a newer unknown Arc stops the run with no changes.
+2. Checks that `StorableAuthState.json` exists in the Arc profile before using the network.
+3. Downloads the pinned official zip, resuming an interrupted download where possible. The zip is kept at `~/Library/Application Support/Arc Alive/Arc-1.174.3-91540.zip` so reruns do not download it again.
+4. Verifies the zip SHA-256, extracts it with `ditto`, verifies the pinned `Contents/MacOS/Arc` SHA-256, and verifies the complete The Browser Company signature and team ID.
+5. If that download or verification fails, falls back to the user's Arc only when its version, build, executable hash and official signature exactly match a known-good release. Otherwise it stops before changing Arc.
+6. Waits for Arc to quit.
+7. Backs up `~/Library/Application Support/Arc` to a timestamped folder under `~/Library/Application Support/Arc Alive/Profile Backups`.
+8. Builds and verifies the patched copy in a temporary folder before changing Applications.
+9. Atomically exchanges it with `/Applications/Arc.app` (`renameatx_np` with `RENAME_SWAP`), so the path the Dock, default browser and Spotlight use never disappears. If the swap is refused, nothing in Applications changes.
+10. Keeps the pristine original at `~/Library/Application Support/Arc Alive/Arc-original.app`. When the pinned download replaced an existing Arc, that previous app is moved to `Arc-previous <version>.app` in the same folder after the swap succeeds.
+11. Grants the patched copy access to the existing "Arc Safe Storage" keychain item where possible.
 
-Rerunning the installer with a newer bundled engine upgrades the installation in place, rebuilding from the saved original. A package whose engine is older than the installed one stops without changes, because an older engine can discard profile data (see below). A run that was interrupted between the swap and the move leaves a bundle named `.Arc Alive new.<pid>.app` in Applications; the next installer or uninstaller run moves an original found there back to `Arc-original.app` and deletes a patched one. If an older `Arc-original.app` is still present when the official app is installed again, it is renamed to `Arc-original saved <date>.app` rather than replaced.
+Rerunning the installer reuses the saved pinned original or the verified zip instead of downloading again. Rerunning with a newer bundled engine upgrades the installation in place, rebuilding from the saved original. A package whose engine is older than the installed one stops without changes, because an older engine can discard profile data (see below). A run that was interrupted between the swap and the move leaves a bundle named `.Arc Alive new.<pid>.app` in Applications; the next installer or uninstaller run moves an original found there back to `Arc-original.app` or to the preserved previous-app copy and deletes a patched one. If an older `Arc-original.app` is still present when the pinned original is saved, it is renamed to `Arc-original saved <date>.app` rather than replaced.
 
 `/Applications` and the home folder must be on the same volume; the installer checks this, so every move it makes is a rename.
 
-For a no-change rehearsal, run `"Arc Alive Installer/Install Arc Alive.command" --dry-run` in Terminal. It performs the read-only checks and prints every planned action. The uninstaller accepts the same flag.
+For a no-change rehearsal, run `"Arc Alive Installer/Install Arc Alive.command" --dry-run` in Terminal. It performs the read-only checks and prints every planned action, including the download it would make; it does not download or write the cache. Add `--offline` to a real run to skip the download and use only an already verified cached zip or a known-good local Arc. `KEEPALIVE_DOWNLOAD_URL` can override the download URL for tests. The uninstaller accepts `--dry-run`.
 
 ## Uninstalling and profile data
 
