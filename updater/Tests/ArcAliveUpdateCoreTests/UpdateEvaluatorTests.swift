@@ -176,7 +176,7 @@ import Testing
     }
 
     @Test
-    func testRollbackWithoutOnDiskTargetIsRejected() throws {
+    func testRollbackWithoutOnDiskTargetFallsThroughToNormalReleaseRules() throws {
         let current = TestVectors.engine(serial: 2_026_112_601, sameProfileAs: [2_026_111_901])
         let previous = TestVectors.engine(serial: 2_026_111_901)
         let manifest = TestVectors.manifestPayload(
@@ -185,11 +185,13 @@ import Testing
         )
         let context = clientContext(installedEngineSerial: 2_026_112_601)
         let decision = try evaluate(manifest: manifest, context: context)
-        expectEqual(decision, .noUpdate(.rollbackTargetMissing(serial: 2_026_111_901)))
+        guard case .update = decision else {
+            return recordFailure("expected normal update after unusable rollback, got \(decision)")
+        }
     }
 
     @Test
-    func testRollbackWithoutSameProfileAssertionIsRejected() throws {
+    func testRollbackWithoutSameProfileAssertionFallsThroughToNormalReleaseRules() throws {
         let current = TestVectors.engine(serial: 2_026_112_601)
         let previous = TestVectors.engine(serial: 2_026_111_901)
         let manifest = TestVectors.manifestPayload(
@@ -201,10 +203,9 @@ import Testing
             onDiskEngineSerials: [2_026_111_901]
         )
         let decision = try evaluate(manifest: manifest, context: context)
-        expectEqual(
-            decision,
-            .noUpdate(.rollbackNotProfileCompatible(from: 2_026_112_601, to: 2_026_111_901))
-        )
+        guard case .update = decision else {
+            return recordFailure("expected normal update after disallowed rollback, got \(decision)")
+        }
     }
 
     private func evaluate(

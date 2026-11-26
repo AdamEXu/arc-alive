@@ -50,7 +50,6 @@ public struct UpdateCandidate: Equatable, Sendable {
     public let engine: EngineDescriptor
     public let runtime: RuntimeDescriptor
     public let rolloutBucket: Int
-
 }
 
 public struct RollbackCandidate: Equatable, Sendable {
@@ -113,18 +112,13 @@ public enum UpdateEvaluator {
             return .noUpdate(.alreadyCurrent)
         }
 
-        if let rollback = manifest.rollback, rollback.from == context.installedEngineSerial {
-            if manifest.holds.contains(rollback.to) {
-                return .noUpdate(.held(serial: rollback.to))
-            }
-            guard context.onDiskEngineSerials.contains(rollback.to) else {
-                return .noUpdate(.rollbackTargetMissing(serial: rollback.to))
-            }
-            guard let fromEngine = manifest.engine(serial: rollback.from),
-                  let toEngine = manifest.engine(serial: rollback.to),
-                  fromEngine.sameProfileAs.contains(rollback.to) else {
-                return .noUpdate(.rollbackNotProfileCompatible(from: rollback.from, to: rollback.to))
-            }
+        if let rollback = manifest.rollback,
+           rollback.from == context.installedEngineSerial,
+           !manifest.holds.contains(rollback.to),
+           context.onDiskEngineSerials.contains(rollback.to),
+           let fromEngine = manifest.engine(serial: rollback.from),
+           let toEngine = manifest.engine(serial: rollback.to),
+           fromEngine.sameProfileAs.contains(rollback.to) {
             return .rollback(RollbackCandidate(from: fromEngine, to: toEngine))
         }
 
