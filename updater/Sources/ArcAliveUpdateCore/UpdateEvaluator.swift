@@ -124,6 +124,11 @@ public enum UpdateEvaluator {
         if manifest.holds.contains(runtime.serial) {
             return .noUpdate(.held(serial: runtime.serial))
         }
+        if let rollback = manifest.rollback,
+           rollback.from == engine.serial,
+           engine.serial != context.installedEngineSerial {
+            return .noUpdate(.held(serial: engine.serial))
+        }
 
         if engine.serial < context.installedEngineSerial {
             return .noUpdate(.engineDowngrade(installed: context.installedEngineSerial, candidate: engine.serial))

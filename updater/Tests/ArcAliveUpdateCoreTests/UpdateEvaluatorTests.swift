@@ -208,6 +208,18 @@ import Testing
         }
     }
 
+    @Test
+    func testRollbackSourceIsNotOfferedToClientsNotYetOnIt() throws {
+        let current = TestVectors.engine(serial: 2_026_112_601, sameProfileAs: [2_026_111_901])
+        let previous = TestVectors.engine(serial: 2_026_111_901)
+        let manifest = TestVectors.manifestPayload(
+            engines: [current, previous],
+            rollback: ["from": 2_026_112_601, "to": 2_026_111_901]
+        )
+        let decision = try evaluate(manifest: manifest, context: clientContext(installedEngineSerial: 2_026_111_901))
+        expectEqual(decision, .noUpdate(.held(serial: 2_026_112_601)))
+    }
+
     private func evaluate(
         manifest: [String: Any],
         context: ClientContext? = nil
