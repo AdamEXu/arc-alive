@@ -69,12 +69,14 @@ unique_previous_path() {
 
 PIN_VERSION=""
 PIN_BUILD=""
-while read -r key value rest; do
-  case "$key" in
-    version) PIN_VERSION="$value" ;;
-    build) PIN_BUILD="$value" ;;
-  esac
-done < "$PAYLOAD/pinned-release.txt"
+if [ -f "$PAYLOAD/pinned-release.txt" ]; then
+  while read -r key value rest; do
+    case "$key" in
+      version) PIN_VERSION="$value" ;;
+      build) PIN_BUILD="$value" ;;
+    esac
+  done < "$PAYLOAD/pinned-release.txt"
+fi
 PIN_ZIP=""
 [ -n "$PIN_VERSION" ] && [ -n "$PIN_BUILD" ] && PIN_ZIP="$SUPPORT/Arc-$PIN_VERSION-$PIN_BUILD.zip"
 
