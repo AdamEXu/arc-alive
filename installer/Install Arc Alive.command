@@ -190,7 +190,9 @@ version_lt() {
 }
 
 unique_previous_path() {
-  local version="$1" candidate n
+  local version candidate n
+  version="$(printf '%s' "$1" | tr '/' '-' | tr -d '\r\n')"
+  [ -n "$version" ] || version=unknown
   candidate="$SUPPORT/Arc-previous $version.app"
   n=2
   while [ -e "$candidate" ]; do
