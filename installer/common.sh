@@ -286,8 +286,12 @@ fetch() {
   wait "$DL_PID" || st=$?
   DL_PID=""
   if [ -t 3 ]; then
-    [ "$st" != 0 ] || show_progress "$out"
-    printf '\n' >&3
+    if [ "$st" = 0 ]; then
+      show_progress "$out"
+      printf '\n' >&3
+    else
+      printf '\r\033[K' >&3
+    fi
   fi
   log "curl exit status $st, $(file_size "$out") bytes"
   return "$st"
