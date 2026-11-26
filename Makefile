@@ -4,8 +4,8 @@ SRC      := $(wildcard src/*.m)
 CFLAGS   := -fobjc-arc -fmodules -O2 -Wall -mmacosx-version-min=13.0 -Ibuild
 ARCHS    := -arch arm64 -arch x86_64
 LDFLAGS  := -dynamiclib -framework Foundation -framework CFNetwork -framework Security \
-            -install_name @executable_path/../Frameworks/$(NAME).dylib -Wl,-no_uuid
-BINCFLAGS := -O2 -Wall -mmacosx-version-min=13.0 -Wl,-no_uuid
+            -install_name @executable_path/../Frameworks/$(NAME).dylib
+BINCFLAGS := -O2 -Wall -mmacosx-version-min=13.0
 TOOLS    := build/inject build/macho-scan build/app-swap
 GRANT    := build/keychain-grant
 
