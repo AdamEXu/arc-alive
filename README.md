@@ -44,7 +44,7 @@ For a no-change rehearsal, run `"Arc Alive Installer/Install Arc Alive.command" 
 
 ## Uninstalling and profile data
 
-Open `Uninstall Arc Alive.command`. It restores the untouched official Arc as `/Applications/Arc.app`. It does not delete the Arc profile or profile backups. After the restore it lists any preserved `Arc-previous` copies and the cached pinned Arc zip and offers to move them to the Trash; the default is to keep them.
+Open `Uninstall Arc Alive.command`. It restores the untouched official Arc as `/Applications/Arc.app`. It does not delete the Arc profile or profile backups. After the restore it lists any preserved `Arc-previous` and `Arc-original saved` copies and the cached pinned Arc zip and offers to move them to the Trash; the default is to keep them.
 
 A newer replacement engine can upgrade profile databases to a format the official engine does not read. After a Chromium 158 engine has run, the official Chromium 156 engine silently discards and recreates `Web Data`: form autocomplete entries, saved addresses and cards, and every search engine and site-search shortcut beyond the built-in list are lost. The default search engine setting, extensions, cookies, saved passwords and history survive. Restore a profile backup before opening the official engine if that data matters.
 
