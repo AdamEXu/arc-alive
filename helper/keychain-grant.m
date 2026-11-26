@@ -75,12 +75,21 @@ static BOOL AddPartitions(SecACLRef acl, NSArray<NSString *> *ids) {
     CFStringRef desc = NULL;
     SecKeychainPromptSelector prompt = 0;
     if (SecACLCopyContents(acl, &apps, &desc, &prompt)) return NO;
-    NSDictionary *plist = nil;
-    if (desc) {
-        plist = [NSPropertyListSerialization propertyListWithData:FromHex((__bridge NSString *)desc)
-                                                          options:0 format:NULL error:nil];
+    NSMutableArray *parts = [NSMutableArray array];
+    if (desc && CFStringGetLength(desc)) {
+        // An unreadable list must not be replaced by one holding only the new
+        // IDs: that would revoke every existing app's access.
+        id plist = [NSPropertyListSerialization propertyListWithData:FromHex((__bridge NSString *)desc)
+                                                             options:0 format:NULL error:nil];
+        id existing = [plist isKindOfClass:[NSDictionary class]] ? plist[@"Partitions"] : nil;
+        if (![existing isKindOfClass:[NSArray class]]) {
+            fprintf(stderr, "unrecognized partition list; leaving it unchanged\n");
+            if (apps) CFRelease(apps);
+            CFRelease(desc);
+            return NO;
+        }
+        [parts addObjectsFromArray:existing];
     }
-    NSMutableArray *parts = [([plist isKindOfClass:[NSDictionary class]] ? plist[@"Partitions"] : @[]) mutableCopy];
     for (NSString *p in ids) if (![parts containsObject:p]) { [parts addObject:p]; changed = YES; }
     NSData *xml = [NSPropertyListSerialization dataWithPropertyList:@{@"Partitions": parts}
                                                              format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
