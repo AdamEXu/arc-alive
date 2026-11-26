@@ -52,15 +52,14 @@ ask_to_continue "Press Return to uninstall, or close this window to cancel."
 
 OFFICIAL=""
 LEGACY_ORIGINAL="$SUPPORT/Arc-original.app"
-if [ -d "$LEGACY_ORIGINAL" ] && validate_stock_app "$LEGACY_ORIGINAL"; then
+if [ -d "$LEGACY_ORIGINAL" ] && say "Uninstalling..." && validate_stock_app "$LEGACY_ORIGINAL"; then
   OFFICIAL="$LEGACY_ORIGINAL"
-elif prepare_pinned_app; then
+elif download_pinned_zip && { [ -d "$LEGACY_ORIGINAL" ] || say "Uninstalling..."; } && extract_pinned_app; then
   OFFICIAL="$PINNED_APP"
 else
   log "official Arc unavailable: $PINNED_PROBLEM"
 fi
 
-[ -z "$OFFICIAL" ] || say "Uninstalling..."
 wait_for_arc_quit
 if [ -n "$OFFICIAL" ]; then
   place_app "$OFFICIAL" "$DESTDIR/.Arc Alive original restoring.$$.app" ||

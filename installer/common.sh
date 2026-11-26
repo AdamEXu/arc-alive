@@ -334,11 +334,9 @@ download_pinned_zip() {
   return 1
 }
 
-# Downloads (or reuses) the pinned zip and extracts it into WORK. Sets
-# PINNED_APP, or PINNED_PROBLEM.
-prepare_pinned_app() {
+# Extracts the verified pinned zip into WORK. Sets PINNED_APP, or PINNED_PROBLEM.
+extract_pinned_app() {
   PINNED_APP=""
-  download_pinned_zip || return 1
   ensure_work
   local dir="$WORK/pinned"
   rm -rf "$dir"

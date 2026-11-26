@@ -130,7 +130,7 @@ grant_keychain() {
 }
 
 if [ "$MODE" = update ] && [ "$(marker_value "$DESTAPP" build-id)" = "$(build_id "$PIN_VERSION" "$PIN_BUILD")" ] &&
-   codesign --verify --strict "$DESTAPP"; then
+   codesign --verify "$DESTAPP"; then
   log "installed copy is this build"
   grant_keychain
   remove_download
@@ -152,10 +152,11 @@ ask_to_continue "Press Return to install, or close this window to cancel."
 SOURCE=""
 LEGACY_ORIGINAL="$SUPPORT/Arc-original.app"
 if [ "$LOCAL_ONLY" = 1 ]; then
+  say "Installing..."
   SOURCE="$DESTAPP"
-elif [ -d "$LEGACY_ORIGINAL" ] && validate_pinned_app "$LEGACY_ORIGINAL"; then
+elif [ -d "$LEGACY_ORIGINAL" ] && say "Installing..." && validate_pinned_app "$LEGACY_ORIGINAL"; then
   SOURCE="$LEGACY_ORIGINAL"
-elif prepare_pinned_app; then
+elif download_pinned_zip && { [ -d "$LEGACY_ORIGINAL" ] || say "Installing..."; } && extract_pinned_app; then
   SOURCE="$PINNED_APP"
 else
   log "pinned Arc unavailable: $PINNED_PROBLEM"
@@ -164,6 +165,7 @@ else
   if [ -n "$FALLBACK" ] && validate_stock_app "$FALLBACK"; then
     SOURCE="$FALLBACK"
     say "Could not download Arc, so the Arc already on this Mac is used instead."
+    say "Installing..."
   else
     [ -z "$FALLBACK" ] || log "fallback $FALLBACK unusable: $CHECK_REASON"
     case "$PINNED_PROBLEM" in
@@ -182,7 +184,6 @@ if [ -z "$ENGINE" ] && [ -n "$INSTALLED_ENGINE" ]; then
   if [ -n "$SOURCE_ENGINE" ] && version_lt "$SOURCE_ENGINE" "$INSTALLED_ENGINE"; then engine_downgrade; fi
 fi
 
-say "Installing..."
 ensure_work
 BUILD_ID="$(build_id "$SOURCE_VERSION" "$SOURCE_BUILD")"
 log "building $WORK/Arc.app, build id $BUILD_ID"
