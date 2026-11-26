@@ -54,7 +54,7 @@ finish() {
   if [ -n "$DL_PID" ]; then kill "$DL_PID" 2>/dev/null || true; fi
   if [ -n "$WORK" ] && [ -d "$WORK" ]; then rm -rf "$WORK"; fi
   if [ "$st" != 0 ] && [ "$EXPLAINED" != 1 ]; then
-    say "Something went wrong."
+    say "Something went wrong. Open this file again to retry."
     [ "$LOG" = /dev/null ] || say "Details: $(pretty_path "$LOG")"
   fi
   log "exit status $st"
