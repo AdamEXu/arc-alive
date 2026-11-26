@@ -703,7 +703,14 @@ BACKUP_STATE="$BACKUP_ROOT/backup-state.txt"
 BACKUP="$BACKUP_ROOT/Arc profile backup $STAMP"
 SKIP_BACKUP=0
 RECENT_BACKUP=""
-if recent_backup_is_close; then
+ENGINE_CHANGES=0
+if [ -n "$ENGINE" ]; then
+  if [ "$MODE" != "upgrade" ] || [ -z "${installed_engine_tree:-}" ] || [ "${new_engine_tree:-}" != "$installed_engine_tree" ]; then
+    ENGINE_CHANGES=1
+  fi
+fi
+# A new engine migrates the profile on first launch, so the backup must be taken right before it.
+if [ "$ENGINE_CHANGES" = 0 ] && recent_backup_is_close; then
   SKIP_BACKUP=1
   RECENT_BACKUP="$BACKUP_CANDIDATE"
 fi
