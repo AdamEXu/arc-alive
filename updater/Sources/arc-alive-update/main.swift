@@ -11,6 +11,9 @@ struct CLIConfiguration {
     var command: String = ""
     var store = URL(fileURLWithPath: "/Users/Shared/Arc Alive")
     var manual = false
+    var noStage = false
+    var events = false
+    var json = false
     var channel = "stable"
     var manifestURLs: [String] = []
     var allowInsecureLocalhost = false
@@ -62,6 +65,18 @@ func parseArguments(_ arguments: [String]) throws -> CLIConfiguration {
             configuration.store = URL(fileURLWithPath: try value(argument)).standardizedFileURL
         case "--manual":
             configuration.manual = true
+        case "--kind":
+            let kind = try value(argument)
+            guard kind == "automatic" || kind == "manual" else {
+                throw CLIError(message: "--kind must be automatic or manual")
+            }
+            configuration.manual = kind == "manual"
+        case "--no-stage":
+            configuration.noStage = true
+        case "--events":
+            configuration.events = true
+        case "--json":
+            configuration.json = true
         case "--channel":
             configuration.channel = try value(argument)
         case "--manifest-url":
@@ -97,7 +112,11 @@ func usage() -> String {
 
     options:
       --store PATH                    store root, default /Users/Shared/Arc Alive
-      --manual                        manual check: rollout and network cost rules do not apply
+      --kind automatic|manual       check kind, default automatic
+      --manual                        alias for --kind manual
+      --no-stage                    report an available update without downloading it
+      --events                      write newline-delimited JSON progress events
+      --json                        print machine-readable status
       --channel NAME                  stable or beta, default stable
       --manifest-url URL              override manifest URL, repeatable, fallback order preserved
       --allow-insecure-localhost      permit http URLs on localhost for tests
@@ -156,17 +175,45 @@ func errorJSON(command: String, error: Error) -> String {
     CLIOutput.encode(ErrorOutput(command: command, error: String(describing: error)))
 }
 
+private var terminationSignalSource: DispatchSourceSignal?
+
+func installCancellationHandler() -> CancellationFlag {
+    signal(SIGPIPE, SIG_IGN)
+    signal(SIGTERM, SIG_IGN)
+    let flag = CancellationFlag()
+    let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+    source.setEventHandler {
+        flag.cancel()
+    }
+    source.activate()
+    terminationSignalSource = source
+    return flag
+}
+
+func configureRuntime(_ coordinator: UpdateCoordinator, configuration: CLIConfiguration, cancellation: CancellationFlag) {
+    coordinator.options.isCancelled = { cancellation.isCancelled }
+    coordinator.options.http.isCancelled = { cancellation.isCancelled }
+    if configuration.events {
+        coordinator.eventEmitter = UpdateEventEmitter { line in
+            print(line)
+            fflush(stdout)
+        }
+    }
+}
+
 @main
 struct ArcAliveUpdateCommand {
     static func main() async {
         let arguments = Array(CommandLine.arguments.dropFirst())
         do {
             let configuration = try parseArguments(arguments)
+            let cancellation = installCancellationHandler()
             switch configuration.command {
             case "check":
                 let coordinator = try makeCoordinator(configuration)
+                configureRuntime(coordinator, configuration: configuration, cancellation: cancellation)
                 do {
-                    let outcome = try await coordinator.check(manual: configuration.manual)
+                    let outcome = try await coordinator.check(manual: configuration.manual, noStage: configuration.noStage)
                     print(CLIOutput.encode(outcome))
                 } catch {
                     print(errorJSON(command: "check", error: error))
@@ -177,6 +224,7 @@ struct ArcAliveUpdateCommand {
                 }
             case "status":
                 let coordinator = try makeCoordinator(configuration)
+                configureRuntime(coordinator, configuration: configuration, cancellation: cancellation)
                 let output = try coordinator.status()
                 print(CLIOutput.encode(output))
             case "activate", "backup-profile", "supervise", "commit", "rollback", "relaunch":

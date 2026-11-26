@@ -45,17 +45,56 @@ public struct ChannelTrustState: Codable, Equatable, Sendable {
     public var highestManifestSerial: UInt64
     public var highestDelegationVersion: UInt64
     public var lastAcceptedManifestAt: Date?
+    public var manifestURLs: [String]?
 
-    public init(highestManifestSerial: UInt64 = 0, highestDelegationVersion: UInt64 = 0, lastAcceptedManifestAt: Date? = nil) {
+    public init(highestManifestSerial: UInt64 = 0, highestDelegationVersion: UInt64 = 0, lastAcceptedManifestAt: Date? = nil, manifestURLs: [String]? = nil) {
         self.highestManifestSerial = highestManifestSerial
         self.highestDelegationVersion = highestDelegationVersion
         self.lastAcceptedManifestAt = lastAcceptedManifestAt
+        self.manifestURLs = manifestURLs
     }
 
     enum CodingKeys: String, CodingKey {
         case highestManifestSerial = "highest_manifest_serial"
         case highestDelegationVersion = "highest_delegation_version"
         case lastAcceptedManifestAt = "last_accepted_manifest_at"
+        case manifestURLs = "manifest_urls"
+    }
+}
+
+public struct AvailableUpdate: Codable, Equatable, Sendable {
+    public var releaseID: String
+    public var build: UInt64
+    public var title: String
+    public var critical: Bool
+    public var engineName: String
+    public var engineChromium: String
+    public var runtimeVersion: String
+    public var downloadBytes: UInt64
+    public var foundAt: Date
+
+    public init(releaseID: String, build: UInt64, title: String, critical: Bool, engineName: String, engineChromium: String, runtimeVersion: String, downloadBytes: UInt64, foundAt: Date) {
+        self.releaseID = releaseID
+        self.build = build
+        self.title = title
+        self.critical = critical
+        self.engineName = engineName
+        self.engineChromium = engineChromium
+        self.runtimeVersion = runtimeVersion
+        self.downloadBytes = downloadBytes
+        self.foundAt = foundAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case releaseID = "release_id"
+        case build
+        case title
+        case critical
+        case engineName = "engine_name"
+        case engineChromium = "engine_chromium"
+        case runtimeVersion = "runtime_version"
+        case downloadBytes = "download_bytes"
+        case foundAt = "found_at"
     }
 }
 
@@ -189,10 +228,12 @@ public struct UpdateState: Codable, Equatable, Sendable {
     public var retryAttempt: Int
     public var nextRetryAt: Date?
     public var lastCheckAt: Date?
+    public var lastNetworkCheckAt: Date?
     public var lastResult: String?
     public var lastError: String?
     public var stagedGeneration: Int?
     public var stagedReleaseID: String?
+    public var availableUpdate: AvailableUpdate?
     public var quarantinedEngineSerials: [UInt64]
 
     public init() {
@@ -203,10 +244,12 @@ public struct UpdateState: Codable, Equatable, Sendable {
         retryAttempt = 0
         nextRetryAt = nil
         lastCheckAt = nil
+        lastNetworkCheckAt = nil
         lastResult = nil
         lastError = nil
         stagedGeneration = nil
         stagedReleaseID = nil
+        availableUpdate = nil
         quarantinedEngineSerials = []
     }
 
@@ -218,10 +261,12 @@ public struct UpdateState: Codable, Equatable, Sendable {
         case retryAttempt = "retry_attempt"
         case nextRetryAt = "next_retry_at"
         case lastCheckAt = "last_check_at"
+        case lastNetworkCheckAt = "last_network_check_at"
         case lastResult = "last_result"
         case lastError = "last_error"
         case stagedGeneration = "staged_generation"
         case stagedReleaseID = "staged_release_id"
+        case availableUpdate = "available_update"
         case quarantinedEngineSerials = "quarantined_engine_serials"
     }
 }
@@ -233,15 +278,23 @@ public struct GenerationMetadata: Codable, Equatable, Sendable {
     public var engineChromium: String
     public var runtimeSerial: UInt64
     public var runtimeVersion: String
+    public var releaseID: String?
+    public var releaseBuild: UInt64?
+    public var releaseTitle: String?
+    public var critical: Bool?
     public var createdAt: Date
 
-    public init(engineSerial: UInt64, engineName: String, engineChromium: String, runtimeSerial: UInt64, runtimeVersion: String, createdAt: Date) {
+    public init(engineSerial: UInt64, engineName: String, engineChromium: String, runtimeSerial: UInt64, runtimeVersion: String, releaseID: String? = nil, releaseBuild: UInt64? = nil, releaseTitle: String? = nil, critical: Bool? = nil, createdAt: Date) {
         version = 1
         self.engineSerial = engineSerial
         self.engineName = engineName
         self.engineChromium = engineChromium
         self.runtimeSerial = runtimeSerial
         self.runtimeVersion = runtimeVersion
+        self.releaseID = releaseID
+        self.releaseBuild = releaseBuild
+        self.releaseTitle = releaseTitle
+        self.critical = critical
         self.createdAt = createdAt
     }
 
@@ -252,6 +305,10 @@ public struct GenerationMetadata: Codable, Equatable, Sendable {
         case engineChromium = "engine_chromium"
         case runtimeSerial = "runtime_serial"
         case runtimeVersion = "runtime_version"
+        case releaseID = "release_id"
+        case releaseBuild = "release_build"
+        case releaseTitle = "release_title"
+        case critical
         case createdAt = "created_at"
     }
 }
@@ -277,6 +334,7 @@ public enum UpdaterError: Error, CustomStringConvertible {
     case storeNotInitialized(String)
     case manifestUnavailable(String)
     case commandUnavailable(String)
+    case cancelled
 
     public var description: String {
         switch self {
@@ -300,6 +358,7 @@ public enum UpdaterError: Error, CustomStringConvertible {
         case .storeNotInitialized(let path): "store is not initialized at \(path)"
         case .manifestUnavailable(let detail): "no usable manifest: \(detail)"
         case .commandUnavailable(let command): "command is not implemented in U4: \(command)"
+        case .cancelled: "cancelled"
         }
     }
 }

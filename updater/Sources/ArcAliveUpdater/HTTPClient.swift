@@ -7,6 +7,7 @@ public struct HTTPClientOptions: Sendable {
     public var requestTimeout: TimeInterval
     public var resourceTimeout: TimeInterval
     public var retryDelays: [TimeInterval]
+    public var isCancelled: @Sendable () -> Bool
 
     public init(
         allowInsecureLocalhost: Bool = false,
@@ -14,7 +15,8 @@ public struct HTTPClientOptions: Sendable {
         allowsConstrainedNetworkAccess: Bool = false,
         requestTimeout: TimeInterval = 15,
         resourceTimeout: TimeInterval = 30 * 60,
-        retryDelays: [TimeInterval] = [1, 4, 10]
+        retryDelays: [TimeInterval] = [1, 4, 10],
+        isCancelled: @escaping @Sendable () -> Bool = { false }
     ) {
         self.allowInsecureLocalhost = allowInsecureLocalhost
         self.allowsExpensiveNetworkAccess = allowsExpensiveNetworkAccess
@@ -22,6 +24,7 @@ public struct HTTPClientOptions: Sendable {
         self.requestTimeout = requestTimeout
         self.resourceTimeout = resourceTimeout
         self.retryDelays = retryDelays
+        self.isCancelled = isCancelled
     }
 }
 
@@ -66,6 +69,13 @@ public struct HTTPClient: Sendable {
         throw UpdaterError.insecureURL(string)
     }
 
+    public func cachedManifest(url string: String, cacheFile: URL?) -> FetchedData? {
+        guard let url = try? Self.validatedURL(string, allowInsecureLocalhost: options.allowInsecureLocalhost) else { return nil }
+        let cache = loadManifestCache(cacheFile)
+        guard let entry = cache.entries[url.absoluteString] else { return nil }
+        return FetchedData(url: url, data: entry.body, etag: entry.etag, notModified: true)
+    }
+
     public func fetchManifest(urls: [String], cacheFile: URL?) async throws -> FetchedData {
         var failures: [String] = []
         for string in urls {
@@ -80,6 +90,7 @@ public struct HTTPClient: Sendable {
     }
 
     private func fetchManifestOnce(url: URL, cacheFile: URL?) async throws -> FetchedData {
+        if options.isCancelled() { throw UpdaterError.cancelled }
         var cache = loadManifestCache(cacheFile)
         var request = URLRequest(url: url)
         request.timeoutInterval = options.requestTimeout
@@ -130,28 +141,53 @@ public struct HTTPClient: Sendable {
             offset = 0
         }
         if offset == pin.size {
-            progress?(offset)
-            return
+            if try FileUtilities.sha256File(at: partFile) == pin.sha256 {
+                progress?(offset)
+                return
+            }
+            try FileManager.default.removeItem(at: partFile)
+            offset = 0
         }
 
         var failures: [String] = []
+        var pinnedContentFailure: Error?
         for urlString in pin.urls {
             do {
+                if options.isCancelled() { throw UpdaterError.cancelled }
                 let url = try Self.validatedURL(urlString, allowInsecureLocalhost: options.allowInsecureLocalhost)
                 while offset < pin.size {
+                    if options.isCancelled() { throw UpdaterError.cancelled }
                     let result = try await downloadRangeWithRetries(url: url, partFile: partFile, offset: offset, expectedSize: pin.size, progress: progress)
                     offset = result
                     if offset > pin.size {
                         throw UpdaterError.downloadSizeMismatch(expected: pin.size, actual: offset)
                     }
                 }
+                let hash = try FileUtilities.sha256File(at: partFile)
+                guard hash == pin.sha256 else {
+                    try? FileManager.default.removeItem(at: partFile)
+                    offset = 0
+                    throw UpdaterError.sha256Mismatch(path: partFile.path)
+                }
+                progress?(offset)
                 return
+            } catch UpdaterError.cancelled {
+                throw UpdaterError.cancelled
             } catch {
                 failures.append("\(urlString): \(error)")
-                if FileManager.default.fileExists(atPath: partFile.path) {
-                    offset = try FileUtilities.fileSize(at: partFile)
+                if let updaterError = error as? UpdaterError {
+                    switch updaterError {
+                    case .sha256Mismatch, .downloadSizeMismatch:
+                        pinnedContentFailure = error
+                    default:
+                        break
+                    }
                 }
+                offset = FileManager.default.fileExists(atPath: partFile.path) ? ((try? FileUtilities.fileSize(at: partFile)) ?? 0) : 0
             }
+        }
+        if let pinnedContentFailure {
+            throw pinnedContentFailure
         }
         throw UpdaterError.manifestUnavailable(failures.joined(separator: "; "))
     }
@@ -212,7 +248,8 @@ public struct HTTPClient: Sendable {
             startingOffset: offset,
             expectedSize: expectedSize,
             allowInsecureLocalhost: options.allowInsecureLocalhost,
-            progress: progress
+            progress: progress,
+            isCancelled: options.isCancelled
         )
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = options.requestTimeout
@@ -309,6 +346,7 @@ final class StreamingDownloadDelegate: RedirectValidationDelegate, URLSessionDat
     private let startingOffset: UInt64
     private let expectedSize: UInt64
     private let progress: ((UInt64) -> Void)?
+    private let isCancelled: @Sendable () -> Bool
     private var continuation: CheckedContinuation<UInt64, Error>?
     private var bytesThisResponse: UInt64 = 0
     private var failure: Error?
@@ -319,12 +357,14 @@ final class StreamingDownloadDelegate: RedirectValidationDelegate, URLSessionDat
         startingOffset: UInt64,
         expectedSize: UInt64,
         allowInsecureLocalhost: Bool,
-        progress: ((UInt64) -> Void)?
+        progress: ((UInt64) -> Void)?,
+        isCancelled: @escaping @Sendable () -> Bool
     ) {
         self.fileHandle = fileHandle
         self.startingOffset = startingOffset
         self.expectedSize = expectedSize
         self.progress = progress
+        self.isCancelled = isCancelled
         super.init(allowInsecureLocalhost: allowInsecureLocalhost)
     }
 
@@ -343,6 +383,11 @@ final class StreamingDownloadDelegate: RedirectValidationDelegate, URLSessionDat
         lock.lock()
         defer { lock.unlock() }
         guard failure == nil else {
+            completionHandler(.cancel)
+            return
+        }
+        if isCancelled() {
+            failure = UpdaterError.cancelled
             completionHandler(.cancel)
             return
         }
@@ -388,6 +433,11 @@ final class StreamingDownloadDelegate: RedirectValidationDelegate, URLSessionDat
         lock.lock()
         defer { lock.unlock() }
         guard failure == nil, responseAccepted else { return }
+        if isCancelled() {
+            failure = UpdaterError.cancelled
+            dataTask.cancel()
+            return
+        }
         let total = startingOffset + bytesThisResponse + UInt64(data.count)
         guard total <= expectedSize else {
             failure = UpdaterError.downloadSizeMismatch(expected: expectedSize, actual: total)

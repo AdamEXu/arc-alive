@@ -8,8 +8,10 @@ public struct UpdaterOptions {
     public var http: HTTPClientOptions
     public var verificationTools: VerificationTools
     public var backoffDelays: [TimeInterval]
+    public var automaticMinimumInterval: TimeInterval
     public var logger: UpdateLogger?
     public var now: () -> Date
+    public var isCancelled: @Sendable () -> Bool
 
     public init(
         channel: String = "stable",
@@ -18,8 +20,10 @@ public struct UpdaterOptions {
         http: HTTPClientOptions = HTTPClientOptions(),
         verificationTools: VerificationTools = VerificationTools(),
         backoffDelays: [TimeInterval] = [3_600, 21_600, 86_400],
+        automaticMinimumInterval: TimeInterval = 3_600,
         logger: UpdateLogger? = nil,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
     ) {
         self.channel = channel
         self.manifestURLs = manifestURLs
@@ -27,15 +31,17 @@ public struct UpdaterOptions {
         self.http = http
         self.verificationTools = verificationTools
         self.backoffDelays = backoffDelays
+        self.automaticMinimumInterval = automaticMinimumInterval
         self.logger = logger
         self.now = now
+        self.isCancelled = isCancelled
     }
 
     public func resolvedManifestURLs() -> [String] {
         if let manifestURLs, !manifestURLs.isEmpty { return manifestURLs }
         return [
-            "https://arc.axu.dev/v1/\(channel).json",
-            "https://raw.githubusercontent.com/AdamEXu/arc-keepalive/main/docs/update/v1/\(channel).json"
+            "https://arc.axu.dev/update/v1/\(channel).json",
+            "https://raw.githubusercontent.com/AdamEXu/arc-keepalive/pages/update/v1/\(channel).json"
         ]
     }
 }
@@ -100,9 +106,11 @@ public struct StatusOutput: Codable, Equatable, Sendable {
     public var transaction: UpdateTransaction?
     public var stagedGeneration: Int?
     public var stagedReleaseID: String?
+    public var availableUpdate: AvailableUpdate?
     public var installedEngineSerial: UInt64?
     public var installedRuntimeSerial: UInt64?
     public var lastCheckAt: Date?
+    public var lastNetworkCheckAt: Date?
     public var lastResult: String?
     public var lastError: String?
     public var retryAttempt: Int
@@ -116,9 +124,11 @@ public struct StatusOutput: Codable, Equatable, Sendable {
         case transaction
         case stagedGeneration = "staged_generation"
         case stagedReleaseID = "staged_release_id"
+        case availableUpdate = "available_update"
         case installedEngineSerial = "installed_engine_serial"
         case installedRuntimeSerial = "installed_runtime_serial"
         case lastCheckAt = "last_check_at"
+        case lastNetworkCheckAt = "last_network_check_at"
         case lastResult = "last_result"
         case lastError = "last_error"
         case retryAttempt = "retry_attempt"
@@ -130,6 +140,7 @@ public struct StatusOutput: Codable, Equatable, Sendable {
 public final class UpdateCoordinator {
     public let layout: StoreLayout
     public var options: UpdaterOptions
+    public var eventEmitter: UpdateEventEmitter?
     var crashFaultPoint: FaultPoint?
     var availableCapacityOverride: UInt64?
 
@@ -139,10 +150,23 @@ public final class UpdateCoordinator {
     }
 
     public func check(manual: Bool) async throws -> CheckOutcome {
-        let lock = try UpdateLock(layout: layout)
-        defer { _ = lock }
+        try await check(manual: manual, noStage: false)
+    }
+
+    public func check(manual: Bool, noStage: Bool) async throws -> CheckOutcome {
+        eventEmitter?.emit("checking")
         do {
-            return try await performCheck(manual: manual)
+            let lock = try UpdateLock(layout: layout)
+            defer { _ = lock }
+            let outcome = try await performCheck(manual: manual, noStage: noStage)
+            emitTerminalResult(for: outcome)
+            return outcome
+        } catch UpdaterError.cancelled {
+            var state = (try? StateStore.loadState(layout: layout)) ?? UpdateState()
+            try recordCancellation(state: &state)
+            let outcome = CheckOutcome(result: "cancelled", state: state.phase, generation: state.stagedGeneration, reason: "cancelled", error: "cancelled", ok: false)
+            emitTerminalResult(for: outcome)
+            return outcome
         } catch let crash as SimulatedCrash {
             options.logger?.log("simulated_crash", details: ["point": crash.point.rawValue])
             throw crash
@@ -150,6 +174,7 @@ public final class UpdateCoordinator {
             let state = (try? StateStore.loadState(layout: layout)) ?? UpdateState()
             try recordFailure(error: error, state: state)
             options.logger?.log("check_failed", details: ["error": String(describing: error)])
+            emitErrorResult(error)
             throw error
         }
     }
@@ -164,9 +189,11 @@ public final class UpdateCoordinator {
             transaction: state.transaction,
             stagedGeneration: state.stagedGeneration,
             stagedReleaseID: state.stagedReleaseID,
+            availableUpdate: state.availableUpdate,
             installedEngineSerial: installed?.engineSerial,
             installedRuntimeSerial: installed?.runtimeSerial,
             lastCheckAt: state.lastCheckAt,
+            lastNetworkCheckAt: state.lastNetworkCheckAt,
             lastResult: state.lastResult,
             lastError: state.lastError,
             retryAttempt: state.retryAttempt,
@@ -175,17 +202,18 @@ public final class UpdateCoordinator {
         )
     }
 
-    private func performCheck(manual: Bool) async throws -> CheckOutcome {
+    private func performCheck(manual: Bool, noStage: Bool) async throws -> CheckOutcome {
         var state = try StateStore.loadState(layout: layout)
         let metadata = try StateStore.loadMetadata(layout: layout)
         try validateStoreOwnership(metadata: metadata)
-        if !manual, let nextRetryAt = state.nextRetryAt, nextRetryAt > options.now() {
-            return CheckOutcome(result: "backoff", state: state.phase, generation: state.stagedGeneration, reason: "retry not due")
+        try cleanupStaleStaging(activeTransaction: state.transaction)
+
+        if state.transaction != nil {
+            return try await resumeTransaction(state: &state)
         }
 
-        if state.phase == .downloading || state.phase == .verifying || state.phase == .checking,
-           state.transaction != nil {
-            return try await resumeTransaction(state: &state, metadata: metadata)
+        if !manual, let nextRetryAt = state.nextRetryAt, nextRetryAt > options.now() {
+            return CheckOutcome(result: "backoff", state: state.phase, generation: state.stagedGeneration, reason: "retry not due")
         }
 
         if state.phase != .staged {
@@ -200,12 +228,29 @@ public final class UpdateCoordinator {
         let client = HTTPClient(options: options.http)
         let channelState = state.channels[options.channel] ?? ChannelTrustState()
         let verifier = ManifestVerifier(rootKeys: options.rootKeys)
+        let urls = manifestURLs(state: state)
+        let useCacheOnly = shouldUseManifestCacheOnly(state: state, manual: manual)
         var fetchedCandidate: FetchedData?
         var verifiedCandidate: VerifiedManifest?
         var manifestFailures: [String] = []
-        for manifestURL in options.resolvedManifestURLs() {
+        var networkAttemptRecorded = false
+        for manifestURL in urls {
             do {
-                let candidateFetch = try await client.fetchManifest(urls: [manifestURL], cacheFile: layout.manifestCacheFile)
+                try throwIfCancelled()
+                let candidateFetch: FetchedData
+                if useCacheOnly {
+                    guard let cached = client.cachedManifest(url: manifestURL, cacheFile: layout.manifestCacheFile) else {
+                        throw UpdaterError.manifestUnavailable("no cached manifest for \(manifestURL)")
+                    }
+                    candidateFetch = cached
+                } else {
+                    if !networkAttemptRecorded {
+                        networkAttemptRecorded = true
+                        state.lastNetworkCheckAt = options.now()
+                        try StateStore.saveState(state, layout: layout)
+                    }
+                    candidateFetch = try await client.fetchManifest(urls: [manifestURL], cacheFile: layout.manifestCacheFile)
+                }
                 let candidate = try verifier.verify(
                     envelopeData: candidateFetch.data,
                     context: VerificationContext(
@@ -218,26 +263,28 @@ public final class UpdateCoordinator {
                 fetchedCandidate = candidateFetch
                 verifiedCandidate = candidate
                 break
+            } catch UpdaterError.cancelled {
+                throw UpdaterError.cancelled
             } catch {
                 manifestFailures.append("\(manifestURL): \(error)")
                 options.logger?.log("manifest_rejected", details: ["url": manifestURL, "error": String(describing: error)])
             }
         }
-        guard let fetchedManifest = fetchedCandidate, let verifiedManifest = verifiedCandidate else {
+        guard let fetched = fetchedCandidate, let verified = verifiedCandidate else {
             throw UpdaterError.manifestUnavailable(manifestFailures.joined(separator: "; "))
         }
-        let fetched = fetchedManifest
-        let verified = verifiedManifest
         var newChannelState = channelState
         newChannelState.highestManifestSerial = max(channelState.highestManifestSerial, verified.manifest.serial)
         newChannelState.highestDelegationVersion = max(channelState.highestDelegationVersion, verified.delegation.version)
         newChannelState.lastAcceptedManifestAt = options.now()
+        newChannelState.manifestURLs = verified.manifest.manifestURLs
         state.channels[options.channel] = newChannelState
         try StateStore.saveState(state, layout: layout)
         options.logger?.log("manifest_accepted", details: [
             "serial": String(verified.manifest.serial),
             "url": fetched.url.host ?? "",
-            "etag": fetched.notModified ? "not-modified" : "fresh"
+            "etag": fetched.notModified ? "not-modified" : "fresh",
+            "cache_only": useCacheOnly ? "yes" : "no"
         ])
 
         let clientContext = try makeClientContext(metadata: metadata, manual: manual)
@@ -248,15 +295,17 @@ public final class UpdateCoordinator {
             }
             state.phase = state.stagedGeneration == nil ? .idle : .staged
             state.transaction = nil
+            state.availableUpdate = nil
             state.retryAttempt = 0
             state.nextRetryAt = nil
             state.lastResult = "no_update"
             state.lastError = nil
             try StateStore.saveState(state, layout: layout)
-            options.logger?.log("no_update", details: ["reason": String(describing: reason)])
-            return CheckOutcome(result: "no_update", state: .idle, reason: String(describing: reason))
+            let reasonCode = noUpdateReasonCode(reason)
+            options.logger?.log("no_update", details: ["reason": reasonCode])
+            return CheckOutcome(result: "no_update", state: state.phase, generation: state.stagedGeneration, reason: reasonCode)
         case .rollback(let rollback):
-            state.phase = .idle
+            state.phase = state.stagedGeneration == nil ? .idle : .staged
             state.retryAttempt = 0
             state.nextRetryAt = nil
             state.lastResult = "rollback_available"
@@ -264,23 +313,26 @@ public final class UpdateCoordinator {
             try StateStore.saveState(state, layout: layout)
             return CheckOutcome(
                 result: "rollback_available",
-                state: .idle,
+                state: state.phase,
                 engineSerial: rollback.to.serial,
                 reason: "rollback target is already on disk; activation is U5"
             )
         case .update(let candidate):
             if state.quarantinedEngineSerials.contains(candidate.engine.serial) {
-                state.phase = .idle
+                state.phase = state.stagedGeneration == nil ? .idle : .staged
                 state.transaction = nil
+                state.availableUpdate = nil
                 state.lastResult = "no_update"
                 state.lastError = nil
                 try StateStore.saveState(state, layout: layout)
-                return CheckOutcome(result: "no_update", state: .idle, engineSerial: candidate.engine.serial, reason: "engine serial is quarantined")
+                return CheckOutcome(result: "no_update", state: state.phase, engineSerial: candidate.engine.serial, reason: "quarantined")
             }
             if let stagedGeneration = state.stagedGeneration,
                let staged = try? generationMetadata(number: stagedGeneration),
                staged.engineSerial >= candidate.engine.serial,
                staged.runtimeSerial >= candidate.runtime.serial {
+                state.phase = .staged
+                state.availableUpdate = nil
                 state.lastResult = "already_staged"
                 state.lastError = nil
                 state.retryAttempt = 0
@@ -295,11 +347,42 @@ public final class UpdateCoordinator {
                     generation: stagedGeneration
                 )
             }
-            return try await beginTransaction(candidate: candidate, envelope: fetched.data, state: &state)
+            let display = ReleaseDisplayMetadata(payloadData: verified.payloadData, releaseID: candidate.release.id, engineSerial: candidate.engine.serial)
+            let downloadBytes = missingDownloadBytes(candidate: candidate)
+            emitUpdateFound(candidate: candidate, display: display, downloadBytes: downloadBytes)
+            let available = AvailableUpdate(
+                releaseID: candidate.release.id,
+                build: display.build,
+                title: display.title,
+                critical: candidate.release.critical,
+                engineName: candidate.engine.name,
+                engineChromium: candidate.engine.chromium,
+                runtimeVersion: candidate.runtime.version,
+                downloadBytes: downloadBytes,
+                foundAt: options.now()
+            )
+            if noStage {
+                state.phase = state.stagedGeneration == nil ? .idle : .staged
+                state.availableUpdate = available
+                state.retryAttempt = 0
+                state.nextRetryAt = nil
+                state.lastResult = "available"
+                state.lastError = nil
+                try StateStore.saveState(state, layout: layout)
+                return CheckOutcome(
+                    result: "update_available",
+                    state: state.phase,
+                    releaseID: candidate.release.id,
+                    engineSerial: candidate.engine.serial,
+                    runtimeSerial: candidate.runtime.serial,
+                    generation: state.stagedGeneration
+                )
+            }
+            return try await beginTransaction(candidate: candidate, envelope: fetched.data, verified: verified, available: available, state: &state)
         }
     }
 
-    private func beginTransaction(candidate: UpdateCandidate, envelope: Data, state: inout UpdateState) async throws -> CheckOutcome {
+    private func beginTransaction(candidate: UpdateCandidate, envelope: Data, verified: VerifiedManifest, available: AvailableUpdate, state: inout UpdateState) async throws -> CheckOutcome {
         let generation = try nextGenerationNumber()
         let transactionID = UUID().uuidString.lowercased()
         let transactionDirectory = layout.stagingDirectory.appendingPathComponent(transactionID, isDirectory: true)
@@ -331,16 +414,16 @@ public final class UpdateCoordinator {
                 extractDirectory: transactionDirectory.appendingPathComponent("extracted-runtime-\(candidate.runtime.serial)", isDirectory: true).path
             ))
         }
-        let available = availableCapacityOverride ?? FileUtilities.volumeAvailableCapacity(at: layout.root)
-        guard available >= requiredSpace else {
-            throw UpdaterError.notEnoughDiskSpace(required: requiredSpace, available: available)
+        let availableCapacity = availableCapacityOverride ?? FileUtilities.volumeAvailableCapacity(at: layout.root)
+        guard availableCapacity >= requiredSpace else {
+            throw UpdaterError.notEnoughDiskSpace(required: requiredSpace, available: availableCapacity)
         }
 
         let now = options.now()
-        let transaction = UpdateTransaction(
+        var transaction = UpdateTransaction(
             id: transactionID,
             releaseID: candidate.release.id,
-            manifestSerial: 0,
+            manifestSerial: verified.manifest.serial,
             targetEngineSerial: candidate.engine.serial,
             targetRuntimeSerial: candidate.runtime.serial,
             generation: generation,
@@ -349,21 +432,19 @@ public final class UpdateCoordinator {
             createdAt: now,
             updatedAt: now
         )
-        var mutableTransaction = transaction
-        let verified = try loadVerifiedManifest(envelopeFile: envelopeFile)
-        mutableTransaction.manifestSerial = verified.manifest.serial
-        state.transaction = mutableTransaction
-        state.phase = mutableTransaction.assets.isEmpty ? .verifying : .downloading
-        try saveTransactionState(state: &state, transaction: &mutableTransaction)
+        state.transaction = transaction
+        state.availableUpdate = available
+        state.phase = transaction.assets.isEmpty ? .verifying : .downloading
+        try saveTransactionState(state: &state, transaction: &transaction)
         options.logger?.log("transaction_started", transaction: transactionID, details: [
             "release": candidate.release.id,
             "engine": String(candidate.engine.serial),
             "runtime": String(candidate.runtime.serial)
         ])
-        return try await processTransaction(state: &state, transaction: &mutableTransaction)
+        return try await processTransaction(state: &state, transaction: &transaction)
     }
 
-    private func resumeTransaction(state: inout UpdateState, metadata: StoreMetadata) async throws -> CheckOutcome {
+    private func resumeTransaction(state: inout UpdateState) async throws -> CheckOutcome {
         guard var transaction = state.transaction else {
             state.phase = .idle
             try StateStore.saveState(state, layout: layout)
@@ -375,45 +456,76 @@ public final class UpdateCoordinator {
 
     private func processTransaction(state: inout UpdateState, transaction: inout UpdateTransaction) async throws -> CheckOutcome {
         let client = HTTPClient(options: options.http)
+        let totalBytes = transaction.assets.reduce(UInt64(0)) { $0 + $1.pin.size }
+        var initialBytes: [Int: UInt64] = [:]
+        for (index, asset) in transaction.assets.enumerated() {
+            if asset.downloadComplete {
+                initialBytes[index] = asset.pin.size
+            } else if let size = try? FileUtilities.fileSize(at: URL(fileURLWithPath: asset.partFile)) {
+                initialBytes[index] = min(size, asset.pin.size)
+            }
+        }
+        let progressReporter = DownloadProgressReporter(emitter: eventEmitter, totalBytes: totalBytes, initialBytes: initialBytes)
+        eventEmitter?.emit("download_started", fields: [
+            "total_bytes": NSNumber(value: totalBytes),
+            "resumed_bytes": NSNumber(value: progressReporter.resumedBytes)
+        ])
+
         for index in transaction.assets.indices {
+            try throwIfCancelled()
             var asset = transaction.assets[index]
-            let finalDirectory = asset.kind == .engine ? layout.engineDirectory(serial: asset.serial) : layout.runtimeDirectory(serial: asset.serial)
-            if FileManager.default.fileExists(atPath: finalDirectory.path) {
-                asset.installedInStore = true
-                asset.downloadComplete = true
-                asset.extractionComplete = true
-                asset.verificationComplete = true
+            let finalDirectory = artifactDirectory(kind: asset.kind, serial: asset.serial)
+            if markAlreadyInstalledAsset(&asset, finalDirectory: finalDirectory) {
                 transaction.assets[index] = asset
                 try saveTransactionState(state: &state, transaction: &transaction)
                 continue
             }
+            guard !asset.downloadComplete else { continue }
+            state.phase = .downloading
+            try saveTransactionState(state: &state, transaction: &transaction)
+            let partFile = URL(fileURLWithPath: asset.partFile)
+            do {
+                try await client.downloadAsset(pin: asset.pin, partFile: partFile) { bytes in
+                    progressReporter.update(assetIndex: index, bytes: bytes)
+                }
+            } catch UpdaterError.cancelled {
+                throw UpdaterError.cancelled
+            } catch {
+                if isDownloadInterruption(error) {
+                    throw DownloadInterruption(underlying: error)
+                }
+                throw error
+            }
+            let actualSize = try FileUtilities.fileSize(at: partFile)
+            guard actualSize == asset.pin.size else {
+                throw UpdaterError.downloadSizeMismatch(expected: asset.pin.size, actual: actualSize)
+            }
+            let hash = try FileUtilities.sha256File(at: partFile)
+            guard hash == asset.pin.sha256 else {
+                throw UpdaterError.sha256Mismatch(path: partFile.path)
+            }
+            asset.bytesDownloaded = actualSize
+            asset.downloadComplete = true
+            transaction.assets[index] = asset
+            progressReporter.update(assetIndex: index, bytes: actualSize)
+            try saveTransactionState(state: &state, transaction: &transaction)
+            try injectFault(.afterDownload)
+        }
+        eventEmitter?.emit("download_complete")
+        eventEmitter?.emit("verify_progress", fields: ["fraction": 0.0])
 
-            if !asset.downloadComplete {
-                state.phase = .downloading
-                try saveTransactionState(state: &state, transaction: &transaction)
-                let partFile = URL(fileURLWithPath: asset.partFile)
-                do {
-                    try await client.downloadAsset(pin: asset.pin, partFile: partFile)
-                } catch {
-                    if isDownloadInterruption(error) {
-                        throw DownloadInterruption(underlying: error)
-                    }
-                    throw error
-                }
-                let actualSize = try FileUtilities.fileSize(at: partFile)
-                guard actualSize == asset.pin.size else {
-                    throw UpdaterError.downloadSizeMismatch(expected: asset.pin.size, actual: actualSize)
-                }
-                let hash = try FileUtilities.sha256File(at: partFile)
-                guard hash == asset.pin.sha256 else {
-                    throw UpdaterError.sha256Mismatch(path: partFile.path)
-                }
-                asset.bytesDownloaded = actualSize
-                asset.downloadComplete = true
+        let verificationCount = max(1, transaction.assets.count)
+        for index in transaction.assets.indices {
+            try throwIfCancelled()
+            var asset = transaction.assets[index]
+            let finalDirectory = artifactDirectory(kind: asset.kind, serial: asset.serial)
+            if markAlreadyInstalledAsset(&asset, finalDirectory: finalDirectory) {
                 transaction.assets[index] = asset
                 try saveTransactionState(state: &state, transaction: &transaction)
-                try injectFault(.afterDownload)
+                continue
             }
+            let baseFraction = Double(index) / Double(verificationCount)
+            let step = 1.0 / Double(verificationCount)
 
             if !asset.extractionComplete {
                 state.phase = .verifying
@@ -428,6 +540,7 @@ public final class UpdateCoordinator {
                 asset.extractionComplete = true
                 transaction.assets[index] = asset
                 try saveTransactionState(state: &state, transaction: &transaction)
+                eventEmitter?.emit("verify_progress", fields: ["fraction": baseFraction + step * 0.25])
                 try injectFault(.afterExtraction)
             }
 
@@ -448,6 +561,7 @@ public final class UpdateCoordinator {
                 asset.verificationComplete = true
                 transaction.assets[index] = asset
                 try saveTransactionState(state: &state, transaction: &transaction)
+                eventEmitter?.emit("verify_progress", fields: ["fraction": baseFraction + step * 0.75])
             }
 
             if !asset.installedInStore {
@@ -461,6 +575,7 @@ public final class UpdateCoordinator {
                 asset.installedInStore = true
                 transaction.assets[index] = asset
                 try saveTransactionState(state: &state, transaction: &transaction)
+                eventEmitter?.emit("verify_progress", fields: ["fraction": baseFraction + step])
             }
         }
 
@@ -473,6 +588,19 @@ public final class UpdateCoordinator {
             runtimeSerial: transaction.targetRuntimeSerial,
             generation: transaction.generation
         )
+    }
+
+    private func markAlreadyInstalledAsset(_ asset: inout TransactionAsset, finalDirectory: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: finalDirectory.path) else { return false }
+        asset.installedInStore = true
+        asset.downloadComplete = true
+        asset.extractionComplete = true
+        asset.verificationComplete = true
+        return true
+    }
+
+    private func artifactDirectory(kind: ArtifactKind, serial: UInt64) -> URL {
+        kind == .engine ? layout.engineDirectory(serial: serial) : layout.runtimeDirectory(serial: serial)
     }
 
     private func preparedInstallSource(asset: TransactionAsset, extractDirectory: URL) throws -> URL {
@@ -500,6 +628,7 @@ public final class UpdateCoordinator {
               let runtime = verified.manifest.runtime(serial: transaction.targetRuntimeSerial) else {
             throw UpdaterError.verificationFailed("staged manifest no longer describes the target generation")
         }
+        let display = ReleaseDisplayMetadata(payloadData: verified.payloadData, releaseID: verified.manifest.release.id, engineSerial: engine.serial)
         try writeArtifactMetadataIfMissing(engine: engine, runtime: runtime)
         let transactionDirectory = URL(fileURLWithPath: transaction.manifestEnvelopeFile).deletingLastPathComponent()
         let stagingGeneration = transactionDirectory.appendingPathComponent("Generation", isDirectory: true)
@@ -522,10 +651,15 @@ public final class UpdateCoordinator {
                     engineChromium: engine.chromium,
                     runtimeSerial: runtime.serial,
                     runtimeVersion: runtime.version,
+                    releaseID: verified.manifest.release.id,
+                    releaseBuild: display.build,
+                    releaseTitle: display.title,
+                    critical: verified.manifest.release.critical,
                     createdAt: options.now()
                 ),
                 at: stagingGeneration.appendingPathComponent("generation.json")
             )
+            try AtomicFileWriter.write(Data((display.notesHTML ?? "").utf8), to: stagingGeneration.appendingPathComponent("release-notes.html"))
             try injectFault(.beforeGenerationRename)
             try FileManager.default.createDirectory(at: layout.generationsDirectory, withIntermediateDirectories: true)
             try FileManager.default.moveItem(at: stagingGeneration, to: finalGeneration)
@@ -533,22 +667,22 @@ public final class UpdateCoordinator {
         }
         try injectFault(.afterGenerationRename)
 
-        if let oldGeneration = state.stagedGeneration, oldGeneration != transaction.generation {
-            let active = try? FileManager.default.destinationOfSymbolicLink(atPath: layout.activeLink.path)
-            if active != "Generations/\(oldGeneration)" {
-                try? FileManager.default.removeItem(at: layout.generationDirectory(oldGeneration))
-            }
+        if let oldGeneration = state.stagedGeneration, oldGeneration != transaction.generation,
+           !generationIsActive(oldGeneration) {
+            try? FileManager.default.removeItem(at: layout.generationDirectory(oldGeneration))
         }
 
         state.phase = .staged
         state.transaction = nil
         state.stagedGeneration = transaction.generation
         state.stagedReleaseID = transaction.releaseID
+        state.availableUpdate = nil
         state.retryAttempt = 0
         state.nextRetryAt = nil
-        state.lastResult = "update_staged"
+        state.lastResult = "staged"
         state.lastError = nil
         try StateStore.saveState(state, layout: layout)
+        eventEmitter?.emit("staged", fields: ["generation": transaction.generation])
         options.logger?.log("update_staged", transaction: transaction.id, details: [
             "release": transaction.releaseID,
             "generation": String(transaction.generation),
@@ -556,6 +690,109 @@ public final class UpdateCoordinator {
             "runtime": String(transaction.targetRuntimeSerial)
         ])
         try? FileManager.default.removeItem(at: transactionDirectory)
+    }
+
+    private func manifestURLs(state: UpdateState) -> [String] {
+        if let override = options.manifestURLs, !override.isEmpty { return override }
+        if let stored = state.channels[options.channel]?.manifestURLs, !stored.isEmpty { return stored }
+        return options.resolvedManifestURLs()
+    }
+
+    private func shouldUseManifestCacheOnly(state: UpdateState, manual: Bool) -> Bool {
+        guard !manual, options.automaticMinimumInterval > 0,
+              let lastNetworkCheckAt = state.lastNetworkCheckAt else { return false }
+        return options.now().timeIntervalSince(lastNetworkCheckAt) < options.automaticMinimumInterval
+    }
+
+    private func missingDownloadBytes(candidate: UpdateCandidate) -> UInt64 {
+        var bytes: UInt64 = 0
+        if !FileManager.default.fileExists(atPath: layout.engineDirectory(serial: candidate.engine.serial).path) {
+            bytes += candidate.engine.asset.size
+        }
+        if !FileManager.default.fileExists(atPath: layout.runtimeDirectory(serial: candidate.runtime.serial).path) {
+            bytes += candidate.runtime.asset.size
+        }
+        return bytes
+    }
+
+    private func emitUpdateFound(candidate: UpdateCandidate, display: ReleaseDisplayMetadata, downloadBytes: UInt64) {
+        var release: [String: Any] = [
+            "id": candidate.release.id,
+            "build": NSNumber(value: display.build),
+            "title": display.title,
+            "critical": candidate.release.critical,
+            "notes_url": display.notesURL
+        ]
+        if let notesHTML = display.notesHTML {
+            release["notes_html"] = notesHTML
+        }
+        let firstAssetURL = candidate.engine.asset.urls.first ?? candidate.runtime.asset.urls.first ?? ""
+        eventEmitter?.emit("update_found", fields: [
+            "release": release,
+            "engine": [
+                "serial": NSNumber(value: candidate.engine.serial),
+                "name": candidate.engine.name,
+                "chromium": candidate.engine.chromium,
+                "min_macos": candidate.engine.minimumMacOS
+            ],
+            "runtime": [
+                "serial": NSNumber(value: candidate.runtime.serial),
+                "version": candidate.runtime.version
+            ],
+            "download_bytes": NSNumber(value: downloadBytes),
+            "first_asset_url": firstAssetURL
+        ])
+    }
+
+    private func emitTerminalResult(for outcome: CheckOutcome) {
+        let eventOutcome: String
+        switch outcome.result {
+        case "update_staged", "already_staged": eventOutcome = "staged"
+        case "update_available", "rollback_available": eventOutcome = "available"
+        case "cancelled": eventOutcome = "cancelled"
+        case "no_update", "backoff", "recovered_empty_transaction": eventOutcome = "no_update"
+        default: eventOutcome = outcome.ok ? outcome.result : "error"
+        }
+        var fields: [String: Any] = ["outcome": eventOutcome]
+        if let reason = outcome.reason { fields["reason"] = reason }
+        fields["message"] = outcome.error ?? outcome.reason ?? outcome.result
+        eventEmitter?.emit("result", fields: fields)
+    }
+
+    private func emitErrorResult(_ error: Error) {
+        eventEmitter?.emit("result", fields: [
+            "outcome": "error",
+            "reason": errorReason(error),
+            "message": String(describing: error)
+        ])
+    }
+
+    private func errorReason(_ error: Error) -> String {
+        guard let updaterError = error as? UpdaterError else { return "download_failed" }
+        switch updaterError {
+        case .lockBusy: return "busy"
+        case .invalidStore, .storeNotInitialized: return "not_owner"
+        case .notEnoughDiskSpace: return "low_disk_space"
+        case .manifestUnavailable: return "manifest_invalid"
+        case .downloadSizeMismatch, .httpStatus, .unexpectedHTTPResponse: return "download_failed"
+        case .sha256Mismatch, .treeHashMismatch, .unpackedSizeExceeded, .processFailed, .verificationFailed, .unsupportedAssetFormat: return "verification_failed"
+        case .cancelled: return "cancelled"
+        case .insecureURL, .forbiddenHost, .invalidURL: return "offline"
+        case .corruptState, .missingFile, .commandUnavailable: return "error"
+        }
+    }
+
+    private func noUpdateReasonCode(_ reason: NoUpdateReason) -> String {
+        switch reason {
+        case .alreadyCurrent, .channelMismatch: return "already_current"
+        case .held: return "held"
+        case .outsideRollout: return "outside_rollout"
+        case .unsupportedArchitecture: return "architecture"
+        case .macOSVersionTooOld: return "macos_too_old"
+        case .unsupportedShellFormat: return "shell_format"
+        case .unsupportedArcBuild: return "unsupported_arc_build"
+        case .engineDowngrade, .chromiumDowngrade, .runtimeDowngrade, .runtimeRequirementNotMet, .unparseableInstalledVersion: return "already_current"
+        }
     }
 
     private func validateStoreOwnership(metadata: StoreMetadata) throws {
@@ -570,18 +807,34 @@ public final class UpdateCoordinator {
         guard status.st_uid == uid else {
             throw UpdaterError.invalidStore("store directory is owned by uid \(status.st_uid), current uid is \(uid)")
         }
+        guard status.st_mode & S_IFMT == S_IFDIR else {
+            throw UpdaterError.invalidStore("store root is not a directory")
+        }
+    }
+
+    private func cleanupStaleStaging(activeTransaction: UpdateTransaction?) throws {
+        let activeID = activeTransaction.map { URL(fileURLWithPath: $0.manifestEnvelopeFile).deletingLastPathComponent().lastPathComponent }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: layout.stagingDirectory.path)) ?? []
+        for name in names where name != "update.lock" && name != activeID {
+            try? FileManager.default.removeItem(at: layout.stagingDirectory.appendingPathComponent(name))
+        }
     }
 
     private func generationMetadata(number: Int) throws -> GenerationMetadata {
         try StateStore.loadGenerationMetadata(at: layout.generationDirectory(number).appendingPathComponent("generation.json"))
     }
 
+    private func generationIsActive(_ number: Int) -> Bool {
+        guard FileManager.default.fileExists(atPath: layout.activeLink.path) else { return false }
+        let active = layout.activeLink.resolvingSymlinksInPath().standardizedFileURL.path
+        return active == layout.generationDirectory(number).standardizedFileURL.path
+    }
+
     private func discardHeldStagedGeneration(heldSerial: UInt64, state: inout UpdateState) {
         guard let number = state.stagedGeneration,
               let metadata = try? generationMetadata(number: number),
               metadata.engineSerial == heldSerial || metadata.runtimeSerial == heldSerial else { return }
-        let active = try? FileManager.default.destinationOfSymbolicLink(atPath: layout.activeLink.path)
-        if active != "Generations/\(number)" {
+        if !generationIsActive(number) {
             try? FileManager.default.removeItem(at: layout.generationDirectory(number))
         }
         state.stagedGeneration = nil
@@ -614,12 +867,26 @@ public final class UpdateCoordinator {
         }
     }
 
+    private func recordCancellation(state: inout UpdateState) throws {
+        state.lastCheckAt = options.now()
+        state.lastResult = "cancelled"
+        state.lastError = nil
+        state.phase = .idle
+        try StateStore.saveState(state, layout: layout)
+        options.logger?.log("check_cancelled", details: [:])
+    }
+
     private func recordFailure(error: Error, state input: UpdateState) throws {
         var state = input
         state.lastCheckAt = options.now()
         state.lastError = String(describing: error)
         state.lastResult = "error"
-        let delay = options.backoffDelays[min(state.retryAttempt, max(0, options.backoffDelays.count - 1))]
+        let delay: TimeInterval
+        if options.backoffDelays.isEmpty {
+            delay = 0
+        } else {
+            delay = options.backoffDelays[min(state.retryAttempt, options.backoffDelays.count - 1)]
+        }
         state.retryAttempt += 1
         state.nextRetryAt = options.now().addingTimeInterval(delay)
 
@@ -692,6 +959,12 @@ public final class UpdateCoordinator {
             envelopeData: data,
             context: VerificationContext(now: options.now(), channel: options.channel)
         )
+    }
+
+    private func throwIfCancelled() throws {
+        if options.isCancelled() {
+            throw UpdaterError.cancelled
+        }
     }
 
     private func injectFault(_ point: FaultPoint) throws {
