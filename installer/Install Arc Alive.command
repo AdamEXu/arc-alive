@@ -89,7 +89,8 @@ done < "$PAYLOAD/pinned-release.txt"
 case "$PIN_BUILD" in *[!0-9]*) fail "the pinned release data has a bad build number." ;; esac
 PIN_ZIP_NAME="Arc-$PIN_VERSION-$PIN_BUILD.zip"
 PIN_ZIP_CACHE="$SUPPORT/$PIN_ZIP_NAME"
-PIN_ZIP_PART="$PIN_ZIP_CACHE.part"
+PIN_DOWNLOAD_DIR="$SUPPORT/download.tmp"
+PIN_ZIP_PART="$PIN_DOWNLOAD_DIR/$PIN_ZIP_NAME.part"
 
 app_meta() {
   META_ID=""
@@ -246,7 +247,7 @@ prepare_pinned_zip() {
 
   local url
   url="${KEEPALIVE_DOWNLOAD_URL:-$PIN_URL}"
-  mkdir -p "$SUPPORT"
+  mkdir -p "$PIN_DOWNLOAD_DIR"
   say "Downloading the official Arc $PIN_VERSION build $PIN_BUILD release, about 440 MB."
   say 'The download can be resumed if it is interrupted.'
   if ! /usr/bin/curl --fail --location --continue-at - --progress-bar --output "$PIN_ZIP_PART" "$url"; then
@@ -255,10 +256,12 @@ prepare_pinned_zip() {
   fi
   if [ "$(shasum -a 256 "$PIN_ZIP_PART" 2>/dev/null | awk '{print $1}')" != "$PIN_ZIP_SHA256" ]; then
     rm -f "$PIN_ZIP_PART"
+    rmdir "$PIN_DOWNLOAD_DIR" 2>/dev/null || true
     PINNED_PROBLEM="the downloaded zip does not match the pinned release SHA-256"
     return 1
   fi
   mv "$PIN_ZIP_PART" "$PIN_ZIP_CACHE"
+  rmdir "$PIN_DOWNLOAD_DIR" 2>/dev/null || true
   PIN_ZIP_PATH="$PIN_ZIP_CACHE"
   say 'Download verified.'
   return 0
