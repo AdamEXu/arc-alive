@@ -60,8 +60,6 @@ public struct RollbackCandidate: Equatable, Sendable {
 public enum NoUpdateReason: Equatable, CustomStringConvertible, Sendable {
     case channelMismatch(expected: String, actual: String)
     case held(serial: UInt64)
-    case rollbackTargetMissing(serial: UInt64)
-    case rollbackNotProfileCompatible(from: UInt64, to: UInt64)
     case engineDowngrade(installed: UInt64, candidate: UInt64)
     case chromiumDowngrade(installed: String, candidate: String)
     case runtimeDowngrade(installed: UInt64, candidate: UInt64)
@@ -78,8 +76,6 @@ public enum NoUpdateReason: Equatable, CustomStringConvertible, Sendable {
         switch self {
         case .channelMismatch(let expected, let actual): "channel mismatch: expected \(expected), got \(actual)"
         case .held(let serial): "serial \(serial) is held"
-        case .rollbackTargetMissing(let serial): "rollback target \(serial) is not on disk"
-        case .rollbackNotProfileCompatible(let from, let to): "rollback from \(from) to \(to) is not profile compatible"
         case .engineDowngrade(let installed, let candidate): "engine downgrade from \(installed) to \(candidate)"
         case .chromiumDowngrade(let installed, let candidate): "Chromium downgrade from \(installed) to \(candidate)"
         case .runtimeDowngrade(let installed, let candidate): "runtime downgrade from \(installed) to \(candidate)"
