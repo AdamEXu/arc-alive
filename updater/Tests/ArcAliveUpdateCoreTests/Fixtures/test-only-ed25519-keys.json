@@ -1,0 +1,21 @@
+{
+  "warning": "TEST ONLY PRIVATE KEYS. Never use these keys for a production manifest or release.",
+  "keys": {
+    "root1": {
+      "private": "ahvUecByrxWUTsdf0To/JS2VlZxEnAfkA4/KVPb+pKI=",
+      "public": "K2/1liyUA4cijjpgBgwSx49Tpo/MFJNNI6Gz+/8qlkQ="
+    },
+    "root2": {
+      "private": "ssWFQJwK5+CobnfgV6PMYXzueKIxYtfmxo84871Xk0k=",
+      "public": "5iIuWPmgvFiUpP9bGoaHNF39dU0isvRaIJhqmTsNs88="
+    },
+    "release": {
+      "private": "axjA85eCOpCjSIGCzZob8bMcugCbfXmErnfhbHLQYq8=",
+      "public": "M1NW261YrnnFlfQadD15+tLVXsrNusoy7He0D9M0Egw="
+    },
+    "wrong": {
+      "private": "WZWZIIlIb97wG9UkfBtNkgjRA0tt9kCeHvWAktLebo0=",
+      "public": "nh6IHmgepl/J1TAikvy+mwKJUjiTAnYAq21X+4rqwE4="
+    }
+  }
+}
