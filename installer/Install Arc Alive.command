@@ -190,6 +190,17 @@ engine_version_of_app() {
   fi
 }
 
+engine_tree_hash_of_app() {
+  local marker="$1/Contents/Resources/keepalive-engine.txt"
+  [ -f "$marker" ] || return 0
+  sed -n 's/^tree-sha256: //p' "$marker" 2>/dev/null | head -n 1 || true
+}
+
+framework_tree_hash() {
+  (cd "$1" && { find . -type l -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' l; do echo "link $l -> $(readlink "$l")"; done
+    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256; } | shasum -a 256 | awk '{print $1}')
+}
+
 version_lt() {
   [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | head -n 1)" = "$1" ]
 }
@@ -397,6 +408,12 @@ prepare_pinned_source() {
   PINNED_FROM_ROLLBACK=0
 
   if [ "$DRY_RUN" = 1 ]; then
+    if [ -d "$ROLLBACK" ] && validate_pinned_app "$ROLLBACK"; then
+      PINNED_APP="$ROLLBACK"
+      PINNED_FROM_ROLLBACK=1
+      say "Using the saved pinned Arc $PIN_VERSION build $PIN_BUILD as the original copy."
+      return 0
+    fi
     if cached_zip_valid; then
       say "A verified pinned download is already saved at: $PIN_ZIP_CACHE"
     elif [ "$OFFLINE" = 1 ]; then
@@ -600,15 +617,37 @@ fi
 
 if [ "$MODE" = "upgrade" ]; then
   installed_engine="$(engine_version_of_app "$DESTAPP")"
+  installed_engine_tree="$(engine_tree_hash_of_app "$DESTAPP")"
+  new_engine=""
+  new_engine_tree=""
   if [ -n "$ENGINE" ]; then
     new_engine="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ENGINE/Versions/A/Resources/Info.plist" 2>/dev/null || true)"
+    new_engine_tree="$(framework_tree_hash "$ENGINE" 2>/dev/null || true)"
   elif [ "$PINNED_PLANNED" = 1 ]; then
     new_engine=""
   else
     new_engine="$(engine_version_of_app "$SOURCE")"
+    new_engine_tree="$(engine_tree_hash_of_app "$SOURCE")"
   fi
-  if [ -n "$installed_engine" ] && [ -n "$new_engine" ] && version_lt "$new_engine" "$installed_engine"; then
-    fail "Arc Alive is installed with Chromium engine $installed_engine, and this package would replace it with the older engine $new_engine. An older engine can discard saved form data, addresses, cards and custom search engines from your profile. Use the newer Arc Alive package instead. Nothing was changed."
+  if [ -n "$installed_engine" ] && [ -n "$new_engine" ]; then
+    if version_lt "$new_engine" "$installed_engine"; then
+      fail "Arc Alive is installed with Chromium engine $installed_engine, and this package would replace it with the older engine $new_engine. An older engine can discard saved form data, addresses, cards and custom search engines from your profile. Use the newer Arc Alive package instead. Nothing was changed."
+    fi
+    if [ "$new_engine" != "$installed_engine" ]; then
+      if [ -n "$ENGINE" ]; then
+        say "Engine replacement: installed Chromium $installed_engine will be replaced with Chromium $new_engine from this package."
+      else
+        say "Engine replacement: installed Chromium $installed_engine will be replaced with Chromium $new_engine from the official Arc source."
+      fi
+    elif [ -n "$installed_engine_tree" ] && [ -n "$new_engine_tree" ]; then
+      if [ "$installed_engine_tree" = "$new_engine_tree" ]; then
+        say "Engine check: this is the same Chromium $new_engine engine build already installed; it will be reinstalled unchanged."
+      else
+        say "Engine replacement: the installed Chromium $installed_engine build (tree hash ${installed_engine_tree:0:12}) will be replaced with this package's build (tree hash ${new_engine_tree:0:12}). Both report the same version, so the installer cannot tell which build is newer."
+      fi
+    else
+      say "Engine replacement: the installed Chromium $installed_engine engine will be replaced, but its build hash cannot be compared with this package."
+    fi
   fi
 fi
 
