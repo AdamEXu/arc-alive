@@ -1,0 +1,426 @@
+# Shared by Install Arc Alive.command and Uninstall Arc Alive.command.
+# Source it with PAYLOAD set, then call start_log before anything else.
+# Terminal output goes through say (fd 3); everything else goes to the log.
+
+SUPPORT="$HOME/Library/Application Support/Arc Alive"
+PROFILE="$HOME/Library/Application Support/Arc"
+DESTAPP="${ARC_ALIVE_DEST:-/Applications/Arc.app}"
+DESTDIR="$(dirname "$DESTAPP")"
+BACKUP_ROOT="$SUPPORT/Profile Backups"
+LOG_DIR="$HOME/Library/Logs/Arc Alive"
+STAMP="$(date +%Y-%m-%d-%H%M%S)"
+MARKER_PATH="Contents/Resources/keepalive-install.txt"
+TBC_REQUIREMENT='anchor apple generic and identifier "company.thebrowser.Browser" and certificate leaf[subject.OU] = S6N382Y83G'
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+LOG=/dev/null
+EXPLAINED=0
+WORK=""
+DL_PID=""
+
+start_log() {
+  local name="$LOG_DIR/$1-$STAMP.log"
+  [ ! -e "$name" ] || name="$LOG_DIR/$1-$STAMP-$$.log"
+  if mkdir -p "$LOG_DIR" 2>/dev/null && : >>"$name" 2>/dev/null; then
+    LOG="$name"
+    ls -1t "$LOG_DIR"/*.log 2>/dev/null | tail -n +21 | while IFS= read -r old; do rm -f "$old"; done
+  fi
+  exec 3>&1
+  exec >>"$LOG" 2>&1
+  trap 'log "error: line $LINENO: $BASH_COMMAND"' ERR
+  log "Arc Alive $1, $(date), macOS $(sw_vers -productVersion 2>/dev/null || echo unknown) $(uname -m)"
+}
+
+log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
+say() {
+  printf '%s\n' "$*" >&3
+  printf '> %s\n' "$*"
+}
+pretty_path() {
+  case "$1" in
+    "$HOME"/*) printf '~/%s\n' "${1#"$HOME"/}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+fail() {
+  say "$*"
+  [ "$LOG" = /dev/null ] || say "Details: $(pretty_path "$LOG")"
+  EXPLAINED=1
+  exit 1
+}
+
+finish() {
+  local st=$?
+  if [ -n "$DL_PID" ]; then kill "$DL_PID" 2>/dev/null || true; fi
+  if [ -n "$WORK" ] && [ -d "$WORK" ]; then rm -rf "$WORK"; fi
+  if [ "$st" != 0 ] && [ "$EXPLAINED" != 1 ]; then
+    say "Something went wrong."
+    [ "$LOG" = /dev/null ] || say "Details: $(pretty_path "$LOG")"
+  fi
+  log "exit status $st"
+  printf '\nPress Return to close this window.' >&3
+  IFS= read -r _ 2>/dev/null </dev/tty || true
+  exit "$st"
+}
+
+ask_to_continue() {
+  printf '%s ' "$1" >&3
+  IFS= read -r _ || fail "Stopped. Nothing was changed."
+}
+
+lsregister() {
+  [ -z "${KEEPALIVE_SKIP_LSREGISTER:-}" ] || return 0
+  [ -x "$LSREGISTER" ] && "$LSREGISTER" "$@" >/dev/null 2>&1 || true
+}
+
+sha256_of() {
+  local out
+  if out="$(/usr/bin/openssl dgst -sha256 "$1" 2>/dev/null)" && [ -n "$out" ]; then
+    printf '%s\n' "${out##* }"
+  else
+    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+  fi
+}
+
+file_size() { stat -f %z "$1" 2>/dev/null || echo 0; }
+
+app_value() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
+
+is_arc_alive() { [ -f "$1/$MARKER_PATH" ]; }
+
+marker_value() { sed -n "s/^$2: //p" "$1/$MARKER_PATH" 2>/dev/null | head -n 1; }
+
+read_pinned_release() {
+  PIN_VERSION="" PIN_BUILD="" PIN_ZIP_SHA256="" PIN_EXECUTABLE_SHA256="" PIN_URL="" PIN_ZIP_SIZE=""
+  local key value
+  while read -r key value _; do
+    case "$key" in
+      version) PIN_VERSION="$value" ;;
+      build) PIN_BUILD="$value" ;;
+      zip-sha256) PIN_ZIP_SHA256="$value" ;;
+      executable-sha256) PIN_EXECUTABLE_SHA256="$value" ;;
+      url) PIN_URL="$value" ;;
+      zip-size) PIN_ZIP_SIZE="$value" ;;
+    esac
+  done < "$PAYLOAD/pinned-release.txt"
+  [ -n "$PIN_VERSION" ] && [ -n "$PIN_BUILD" ] && [ -n "$PIN_ZIP_SHA256" ] && [ -n "$PIN_EXECUTABLE_SHA256" ] && [ -n "$PIN_URL" ] || return 1
+  case "$PIN_BUILD" in *[!0-9]*) return 1 ;; esac
+  case "$PIN_ZIP_SIZE" in *[!0-9]*) PIN_ZIP_SIZE="" ;; esac
+  PIN_ZIP_CACHE="$SUPPORT/Arc-$PIN_VERSION-$PIN_BUILD.zip"
+  PIN_DOWNLOAD_DIR="$SUPPORT/download.tmp"
+  PIN_ZIP_PART="$PIN_DOWNLOAD_DIR/Arc-$PIN_VERSION-$PIN_BUILD.zip.part"
+}
+
+# Sets CHECK_VERSION, CHECK_BUILD, CHECK_SUM, and CHECK_REASON on failure.
+validate_stock_app() {
+  local app="$1" expected="" v b h
+  CHECK_REASON="" CHECK_VERSION="" CHECK_BUILD="" CHECK_SUM=""
+  [ -f "$app/Contents/Info.plist" ] || { CHECK_REASON="not an app bundle"; return 1; }
+  [ "$(app_value "$app" CFBundleIdentifier)" = "company.thebrowser.Browser" ] || { CHECK_REASON="not Arc"; return 1; }
+  CHECK_VERSION="$(app_value "$app" CFBundleShortVersionString)"
+  CHECK_BUILD="$(app_value "$app" CFBundleVersion)"
+  while read -r v b h; do
+    if [ "$CHECK_VERSION" = "$v" ] && [ "$CHECK_BUILD" = "$b" ]; then expected="$h"; break; fi
+  done < "$PAYLOAD/known-releases.txt"
+  [ -n "$expected" ] || { CHECK_REASON="Arc $CHECK_VERSION ($CHECK_BUILD) is not a known-good release"; return 1; }
+  CHECK_SUM="$(sha256_of "$app/Contents/MacOS/Arc")"
+  [ "$CHECK_SUM" = "$expected" ] || { CHECK_REASON="executable SHA-256 $CHECK_SUM does not match $expected"; return 1; }
+  if ! codesign --verify --deep --strict -R="$TBC_REQUIREMENT" "$app"; then
+    # Finder metadata added after installation is outside the sealed bundle but
+    # makes --strict fail; the deep check still validates every sealed resource.
+    codesign --verify --deep -R="$TBC_REQUIREMENT" "$app" || { CHECK_REASON="The Browser Company signature is not intact"; return 1; }
+  fi
+  log "verified official Arc $CHECK_VERSION ($CHECK_BUILD) at $app, executable SHA-256 $CHECK_SUM"
+}
+
+validate_pinned_app() {
+  validate_stock_app "$1" || return 1
+  if [ "$CHECK_VERSION" != "$PIN_VERSION" ] || [ "$CHECK_BUILD" != "$PIN_BUILD" ]; then
+    CHECK_REASON="it is Arc $CHECK_VERSION ($CHECK_BUILD), not the pinned $PIN_VERSION ($PIN_BUILD)"
+    return 1
+  fi
+  [ "$CHECK_SUM" = "$PIN_EXECUTABLE_SHA256" ] || { CHECK_REASON="executable does not match the pinned release"; return 1; }
+}
+
+wait_for_arc_quit() {
+  pgrep -x Arc >/dev/null 2>&1 || return 0
+  say "Quit Arc to continue (Arc > Quit Arc)."
+  while pgrep -x Arc >/dev/null 2>&1; do sleep 1; done
+  log "Arc quit"
+}
+
+check_destination() {
+  [ -d "$DESTDIR" ] || fail "The Applications folder was not found."
+  mkdir -p "$SUPPORT" || fail "Could not create $(pretty_path "$SUPPORT")."
+  [ "$(stat -f %d "$DESTDIR")" = "$(stat -f %d "$SUPPORT")" ] ||
+    fail "Arc Alive needs Applications and your home folder on the same disk."
+  [ -w "$DESTDIR" ] || fail "This Mac account cannot change the Applications folder. Use an administrator account."
+}
+
+# macOS App Management blocks changes inside another developer's app; probing
+# inside the bundle finds that before anything is changed.
+preflight_app_management() {
+  [ -d "$DESTAPP/Contents" ] || return 0
+  local probe="$DESTAPP/Contents/.Arc Alive write test.$$.tmp" stale
+  for stale in "$DESTAPP/Contents/.Arc Alive write test."*.tmp; do
+    [ ! -e "$stale" ] || rm -f "$stale" 2>/dev/null || true
+  done
+  if touch "$probe" 2>/dev/null; then
+    rm -f "$probe" 2>/dev/null || true
+    return 0
+  fi
+  rm -f "$probe" 2>/dev/null || true
+  open 'x-apple.systempreferences:com.apple.preference.security?Privacy_AppManagement' 2>/dev/null || true
+  fail "macOS needs your permission first: in the System Settings window that opened, turn on Terminal, choose Quit & Reopen, then open this file again."
+}
+
+ensure_work() {
+  [ -z "$WORK" ] || return 0
+  local stale
+  for stale in "$SUPPORT"/work.* "$SUPPORT"/build.* "$SUPPORT"/uninstall.*; do
+    [ ! -d "$stale" ] || { log "removing stale $stale"; rm -rf "$stale"; }
+  done
+  WORK="$(mktemp -d "$SUPPORT/work.XXXXXX")"
+}
+
+trash_app() {
+  local src="$1" name="$2" dest n=2
+  mkdir -p "$HOME/.Trash" 2>/dev/null || true
+  dest="$HOME/.Trash/$name $STAMP.app"
+  while [ -e "$dest" ]; do
+    dest="$HOME/.Trash/$name $STAMP-$n.app"
+    n=$((n + 1))
+  done
+  if mv "$src" "$dest"; then
+    log "moved $src to $dest"
+    lsregister -u "$dest"
+    return 0
+  fi
+  log "could not move $src to the Trash"
+  return 1
+}
+
+# An interrupted run can leave a bundle under a hidden name in the
+# Applications folder. A patched one is rebuilt by the next run; any other
+# Arc goes back into place if Arc.app is missing, else to the Trash.
+recover_leftovers() {
+  local left
+  for left in "$DESTDIR"/.Arc\ Alive\ new.*.app "$DESTDIR"/.Arc\ Alive\ original\ restoring.*.app; do
+    [ -d "$left" ] || continue
+    if is_arc_alive "$left"; then
+      log "removing patched leftover $left"
+      rm -rf "$left"
+    elif [ "$(app_value "$left" CFBundleIdentifier)" = "company.thebrowser.Browser" ]; then
+      if [ ! -e "$DESTAPP" ]; then
+        log "moving leftover $left back to $DESTAPP"
+        mv "$left" "$DESTAPP"
+      else
+        trash_app "$left" "Arc (replaced)" || true
+      fi
+    else
+      log "leaving unrecognized leftover $left"
+    fi
+  done
+}
+
+# Copies of Arc that earlier installer versions kept, and official copies in
+# ~/Applications that the Dock could still open.
+collect_old_copies() {
+  OLD_COPIES=()
+  local p
+  for p in "$SUPPORT/Arc-original.app" "$SUPPORT"/Arc-original\ saved\ *.app "$SUPPORT"/Arc-previous\ *.app; do
+    [ ! -d "$p" ] || OLD_COPIES+=("$p")
+  done
+  for p in "$HOME/Applications/Arc Alive.app" "$HOME/Applications/Arc Keep-Alive.app" "$DESTDIR/Arc Alive.app" "$DESTDIR/Arc Keep-Alive.app"; do
+    [ ! -f "$p/Contents/Frameworks/ArcKeepAlive.dylib" ] || OLD_COPIES+=("$p")
+  done
+  p="$HOME/Applications/Arc.app"
+  if [ "$p" != "$DESTAPP" ] && [ -e "$DESTAPP" ] && [ "$(app_value "$p" CFBundleIdentifier)" = "company.thebrowser.Browser" ]; then
+    OLD_COPIES+=("$p")
+  fi
+}
+
+trash_old_copies() {
+  local p n=0
+  collect_old_copies
+  for p in ${OLD_COPIES[@]+"${OLD_COPIES[@]}"}; do
+    if trash_app "$p" "$(basename "$p" .app) (old)"; then n=$((n + 1)); fi
+  done
+  if [ "$n" = 1 ]; then
+    say "Moved an old copy of Arc to the Trash."
+  elif [ "$n" -gt 1 ]; then
+    say "Moved $n old copies of Arc to the Trash."
+  fi
+}
+
+remove_download() {
+  rm -f "$PIN_ZIP_CACHE" "$BACKUP_ROOT/backup-state.txt"
+  rm -rf "$PIN_DOWNLOAD_DIR"
+}
+
+show_progress() {
+  local have
+  have="$(file_size "$1")"
+  if [ -n "$PIN_ZIP_SIZE" ]; then
+    printf '\rDownloading Arc... %d%%' "$((have * 100 / PIN_ZIP_SIZE))" >&3
+  else
+    printf '\rDownloading Arc... %d MB' "$((have / 1048576))" >&3
+  fi
+}
+
+fetch() {
+  local url="$1" out="$2" st=0
+  if [ -n "$PIN_ZIP_SIZE" ] && [ "$(file_size "$out")" -ge "$PIN_ZIP_SIZE" ]; then
+    log "using the complete partial download $out"
+    return 0
+  fi
+  log "downloading $url to $out, $(file_size "$out") bytes already there"
+  /usr/bin/curl --fail --location --silent --show-error --continue-at - \
+    --connect-timeout 30 --speed-limit 1024 --speed-time 120 --output "$out" "$url" &
+  DL_PID=$!
+  if [ -t 3 ]; then
+    while kill -0 "$DL_PID" 2>/dev/null; do
+      show_progress "$out"
+      sleep 0.5
+    done
+  elif [ -z "${DL_ANNOUNCED:-}" ]; then
+    say "Downloading Arc..."
+    DL_ANNOUNCED=1
+  fi
+  wait "$DL_PID" || st=$?
+  DL_PID=""
+  if [ -t 3 ]; then
+    [ "$st" != 0 ] || show_progress "$out"
+    printf '\n' >&3
+  fi
+  log "curl exit status $st, $(file_size "$out") bytes"
+  return "$st"
+}
+
+# Sets PIN_ZIP_PATH, or PINNED_PROBLEM (network or verify).
+download_pinned_zip() {
+  PIN_ZIP_PATH="" PINNED_PROBLEM=""
+  local sum attempt
+  if [ -f "$PIN_ZIP_CACHE" ]; then
+    sum="$(sha256_of "$PIN_ZIP_CACHE")"
+    if [ "$sum" = "$PIN_ZIP_SHA256" ]; then
+      log "using the verified download $PIN_ZIP_CACHE"
+      PIN_ZIP_PATH="$PIN_ZIP_CACHE"
+      return 0
+    fi
+    log "saved download $PIN_ZIP_CACHE has SHA-256 $sum; removing it"
+    rm -f "$PIN_ZIP_CACHE"
+  fi
+  if [ "${OFFLINE:-0}" = 1 ]; then
+    log "offline: no download"
+    PINNED_PROBLEM=network
+    return 1
+  fi
+  mkdir -p "$PIN_DOWNLOAD_DIR" || { PINNED_PROBLEM=network; return 1; }
+  for attempt in 1 2; do
+    if ! fetch "${KEEPALIVE_DOWNLOAD_URL:-$PIN_URL}" "$PIN_ZIP_PART"; then
+      rmdir "$PIN_DOWNLOAD_DIR" 2>/dev/null || true
+      PINNED_PROBLEM=network
+      return 1
+    fi
+    sum="$(sha256_of "$PIN_ZIP_PART")"
+    log "download SHA-256 $sum, expected $PIN_ZIP_SHA256"
+    if [ "$sum" = "$PIN_ZIP_SHA256" ]; then
+      mv "$PIN_ZIP_PART" "$PIN_ZIP_CACHE"
+      rmdir "$PIN_DOWNLOAD_DIR" 2>/dev/null || true
+      PIN_ZIP_PATH="$PIN_ZIP_CACHE"
+      return 0
+    fi
+    rm -f "$PIN_ZIP_PART"
+  done
+  rmdir "$PIN_DOWNLOAD_DIR" 2>/dev/null || true
+  PINNED_PROBLEM=verify
+  return 1
+}
+
+# Downloads (or reuses) the pinned zip and extracts it into WORK. Sets
+# PINNED_APP, or PINNED_PROBLEM.
+prepare_pinned_app() {
+  PINNED_APP=""
+  download_pinned_zip || return 1
+  ensure_work
+  local dir="$WORK/pinned"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  ditto -x -k "$PIN_ZIP_PATH" "$dir" || { PINNED_PROBLEM=disk; return 1; }
+  if ! validate_pinned_app "$dir/Arc.app"; then
+    log "extracted Arc failed verification: $CHECK_REASON"
+    rm -f "$PIN_ZIP_CACHE"
+    PINNED_PROBLEM=verify
+    return 1
+  fi
+  PINNED_APP="$dir/Arc.app"
+}
+
+# Moves a finished app into DESTAPP. With an existing DESTAPP the two are
+# exchanged atomically, so the path the Dock and LaunchServices use never
+# disappears; the previous app is then at SWAPPED_OUT.
+place_app() {
+  local new="$1" hidden="$2"
+  SWAPPED_OUT=""
+  mv "$new" "$hidden" || return 1
+  if [ -e "$DESTAPP" ]; then
+    if ! "$PAYLOAD/bin/app-swap" "$DESTAPP" "$hidden"; then
+      mv "$hidden" "$new" 2>/dev/null || true
+      return 1
+    fi
+    SWAPPED_OUT="$hidden"
+  else
+    mv "$hidden" "$DESTAPP" || { mv "$hidden" "$new" 2>/dev/null || true; return 1; }
+  fi
+  log "placed $new at $DESTAPP${SWAPPED_OUT:+, previous app at $SWAPPED_OUT}"
+}
+
+undo_place_app() {
+  [ -n "$SWAPPED_OUT" ] && "$PAYLOAD/bin/app-swap" "$DESTAPP" "$SWAPPED_OUT"
+}
+
+has_profile_backup() {
+  local b
+  for b in "$BACKUP_ROOT"/Arc\ profile\ backup\ *; do
+    [ -d "$b" ] && { PROFILE_BACKUP="$b"; return 0; }
+  done
+  return 1
+}
+
+# One copy of the profile, cloned on APFS so it costs no time or space until
+# the profile changes.
+backup_profile() {
+  local tmp="$BACKUP_ROOT/.incomplete backup $STAMP"
+  PROFILE_BACKUP="$BACKUP_ROOT/Arc profile backup $STAMP"
+  mkdir -p "$BACKUP_ROOT" || return 1
+  rm -rf "$BACKUP_ROOT"/.incomplete\ backup\ *
+  if ditto --clone "$PROFILE" "$tmp" && mv "$tmp" "$PROFILE_BACKUP"; then
+    log "profile backed up to $PROFILE_BACKUP"
+    return 0
+  fi
+  rm -rf "$tmp"
+  return 1
+}
+
+engine_version_of_app() {
+  local marker="$1/Contents/Resources/keepalive-engine.txt"
+  if [ -f "$marker" ]; then
+    sed -n 's/^version: //p' "$marker" | head -n 1
+  else
+    /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Contents/Frameworks/ArcCore.framework/Versions/A/Resources/Info.plist" 2>/dev/null || true
+  fi
+}
+
+engine_tree_of_app() {
+  sed -n 's/^tree-sha256: //p' "$1/Contents/Resources/keepalive-engine.txt" 2>/dev/null | head -n 1 || true
+}
+
+framework_tree_hash() {
+  (cd "$1" && { find . -type l -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' l; do echo "link $l -> $(readlink "$l")"; done
+    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256; } | shasum -a 256 | awk '{print $1}')
+}
+
+version_lt() {
+  [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | head -n 1)" = "$1" ]
+}
