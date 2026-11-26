@@ -217,8 +217,8 @@ unique_parked_path() {
 
 ensure_work() {
   [ -z "$WORK" ] || return 0
-  mkdir -p "$SUPPORT"
-  WORK="$(mktemp -d "$SUPPORT/build.XXXXXX")"
+  mkdir -p "$SUPPORT" || return 1
+  WORK="$(mktemp -d "$SUPPORT/build.XXXXXX")" || return 1
 }
 
 cached_zip_valid() {
@@ -247,7 +247,7 @@ prepare_pinned_zip() {
 
   local url
   url="${KEEPALIVE_DOWNLOAD_URL:-$PIN_URL}"
-  mkdir -p "$PIN_DOWNLOAD_DIR"
+  mkdir -p "$PIN_DOWNLOAD_DIR" || { PINNED_PROBLEM="the download temporary folder could not be created"; return 1; }
   say "Downloading the official Arc $PIN_VERSION build $PIN_BUILD release, about 440 MB."
   say 'The download can be resumed if it is interrupted.'
   if ! /usr/bin/curl --fail --location --continue-at - --progress-bar --output "$PIN_ZIP_PART" "$url"; then
@@ -260,7 +260,7 @@ prepare_pinned_zip() {
     PINNED_PROBLEM="the downloaded zip does not match the pinned release SHA-256"
     return 1
   fi
-  mv "$PIN_ZIP_PART" "$PIN_ZIP_CACHE"
+  mv "$PIN_ZIP_PART" "$PIN_ZIP_CACHE" || { PINNED_PROBLEM="the verified download could not be saved"; return 1; }
   rmdir "$PIN_DOWNLOAD_DIR" 2>/dev/null || true
   PIN_ZIP_PATH="$PIN_ZIP_CACHE"
   say 'Download verified.'
@@ -297,9 +297,9 @@ prepare_pinned_source() {
   fi
 
   prepare_pinned_zip || return 1
-  ensure_work
+  ensure_work || { PINNED_PROBLEM="the installer temporary folder could not be created"; return 1; }
   local extract_dir="$WORK/pinned-extract"
-  mkdir -p "$extract_dir"
+  mkdir -p "$extract_dir" || { PINNED_PROBLEM="the pinned extraction folder could not be created"; return 1; }
   say 'Extracting and checking the pinned Arc release.'
   if ! ditto -x -k "$PIN_ZIP_PATH" "$extract_dir"; then
     rm -rf "$extract_dir"
@@ -589,7 +589,7 @@ if [ "$DRY_RUN" = 1 ]; then
   printf 'DRY RUN: sign all nested binaries, sign the app and verify the signature\n'
   printf 'DRY RUN: write the default Arc Alive configuration if none exists\n'
 else
-  ensure_work
+  ensure_work || fail "the installer temporary folder could not be created. Arc was not changed."
   ARCCORE="$ENGINE" KEEPALIVE_SKIP_KEYCHAIN_GRANT=1 "$PAYLOAD/apply.sh" "$SOURCE" "$WORK/Arc.app" ||
     fail "building the patched copy failed. Arc in Applications was not changed."
 fi
