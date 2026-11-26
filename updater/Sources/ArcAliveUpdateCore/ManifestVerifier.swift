@@ -13,6 +13,7 @@ public enum ManifestVerificationError: Error, Equatable, CustomStringConvertible
     case delegationExpired
     case delegationVersionRollback(found: UInt64, minimum: UInt64)
     case manifestExpired
+    case channelMismatch(expected: String, found: String)
     case manifestSerialRollback(found: UInt64, minimum: UInt64)
     case unknownReleaseKey(String)
     case revokedReleaseKey(String)
@@ -32,6 +33,7 @@ public enum ManifestVerificationError: Error, Equatable, CustomStringConvertible
         case .delegationExpired: "delegation expired"
         case .delegationVersionRollback(let found, let minimum): "delegation version rollback from \(minimum) to \(found)"
         case .manifestExpired: "manifest expired"
+        case .channelMismatch(let expected, let found): "manifest channel \(found) does not match \(expected)"
         case .manifestSerialRollback(let found, let minimum): "manifest serial rollback from \(minimum) to \(found)"
         case .unknownReleaseKey(let keyID): "unknown release key \(keyID)"
         case .revokedReleaseKey(let keyID): "revoked release key \(keyID)"
@@ -43,15 +45,18 @@ public enum ManifestVerificationError: Error, Equatable, CustomStringConvertible
 
 public struct VerificationContext: Equatable, Sendable {
     public var now: Date
+    public var channel: String
     public var highestAcceptedManifestSerial: UInt64
     public var highestAcceptedDelegationVersion: UInt64
 
     public init(
         now: Date,
+        channel: String,
         highestAcceptedManifestSerial: UInt64 = 0,
         highestAcceptedDelegationVersion: UInt64 = 0
     ) {
         self.now = now
+        self.channel = channel
         self.highestAcceptedManifestSerial = highestAcceptedManifestSerial
         self.highestAcceptedDelegationVersion = highestAcceptedDelegationVersion
     }
@@ -93,6 +98,9 @@ public struct ManifestVerifier: Sendable {
         )
         let manifest = try decodeManifest(payloadData)
 
+        guard manifest.channel == context.channel else {
+            throw ManifestVerificationError.channelMismatch(expected: context.channel, found: manifest.channel)
+        }
         if manifest.expires <= context.now {
             throw ManifestVerificationError.manifestExpired
         }

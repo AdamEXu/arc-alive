@@ -9,7 +9,7 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys)
         let verified = try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
         )
 
         expectEqual(verified.manifest.channel, "stable")
@@ -26,7 +26,7 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys, delegationSigner: keys.root2)
         expectNoThrow(try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
         ))
     }
 
@@ -36,7 +36,7 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys, delegationSigner: keys.wrong)
         assertVerificationError(.delegationSignatureInvalid, try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
         ))
     }
 
@@ -52,7 +52,7 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys, delegationPayload: delegation)
         assertVerificationError(.delegationExpired, try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
         ))
     }
 
@@ -64,7 +64,7 @@ import Testing
             .delegationVersionRollback(found: 1, minimum: 2),
             try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
                 envelopeData: envelope,
-                context: VerificationContext(now: TestVectors.now(), highestAcceptedDelegationVersion: 2)
+                context: VerificationContext(now: TestVectors.now(), channel: "stable", highestAcceptedDelegationVersion: 2)
             )
         )
     }
@@ -79,7 +79,7 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys, manifestPayload: manifest)
         assertVerificationError(.manifestExpired, try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
         ))
     }
 
@@ -91,7 +91,7 @@ import Testing
             .manifestSerialRollback(found: 2_026_112_602, minimum: 2_026_112_603),
             try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
                 envelopeData: envelope,
-                context: VerificationContext(now: TestVectors.now(), highestAcceptedManifestSerial: 2_026_112_603)
+                context: VerificationContext(now: TestVectors.now(), channel: "stable", highestAcceptedManifestSerial: 2_026_112_603)
             )
         )
     }
@@ -105,7 +105,7 @@ import Testing
             .manifestSignatureInvalid(keys.releaseKeyID),
             try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
                 envelopeData: tampered,
-                context: VerificationContext(now: TestVectors.now())
+                context: VerificationContext(now: TestVectors.now(), channel: "stable")
             )
         )
     }
@@ -115,7 +115,7 @@ import Testing
         let malformed = Data("{ not json".utf8)
         expectThrowsError(try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: malformed,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
         )) { error in
             guard case .malformedEnvelope = error as? ManifestVerificationError else {
                 return recordFailure("expected malformed envelope, got \(error)")
@@ -139,7 +139,7 @@ import Testing
         )
         expectThrowsError(try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
         )) { error in
             guard case .malformedManifest = error as? ManifestVerificationError else {
                 return recordFailure("expected malformed manifest, got \(error)")
@@ -153,7 +153,7 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys, manifestKeyID: "00000000")
         assertVerificationError(.unknownReleaseKey("00000000"), try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
         ))
     }
 
@@ -168,7 +168,7 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys, delegationPayload: delegation)
         assertVerificationError(.revokedReleaseKey(keys.releaseKeyID), try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
         ))
     }
 
@@ -178,7 +178,7 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys, manifestSigner: keys.wrong)
         assertVerificationError(.manifestSignatureInvalid(keys.releaseKeyID), try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
         ))
     }
 
@@ -195,7 +195,7 @@ import Testing
             .invalidManifest(field: "engines.asset.sha256", reason: "must be 64 lowercase hex characters"),
             try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
                 envelopeData: envelope,
-                context: VerificationContext(now: TestVectors.now())
+                context: VerificationContext(now: TestVectors.now(), channel: "stable")
             )
         )
     }
@@ -207,7 +207,7 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys, manifestPayload: manifest)
         assertVerificationError(.unsupportedManifestSchema(2), try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
         ))
     }
 
@@ -219,6 +219,7 @@ import Testing
             envelopeData: envelope,
             context: VerificationContext(
                 now: TestVectors.now(),
+                channel: "stable",
                 highestAcceptedManifestSerial: 2_026_112_602,
                 highestAcceptedDelegationVersion: 1
             )
@@ -244,7 +245,7 @@ import Testing
         )
         expectNoThrow(try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
         ))
     }
 
@@ -259,7 +260,7 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys, delegationPayload: delegation)
         expectThrowsError(try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
         )) { error in
             guard case .malformedDelegation = error as? ManifestVerificationError else {
                 return recordFailure("expected malformed delegation, got \(error)")
@@ -282,7 +283,21 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys)
         assertVerificationError(.delegationSignatureInvalid, try ManifestVerifier(rootKeys: TrustAnchors.production).verify(
             envelopeData: envelope,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
         ))
+    }
+
+    @Test
+    func testOtherChannelIsRejectedBeforeItCanRaiseTheSerialHighWaterMark() throws {
+        let keys = try TestKeys.load()
+        let beta = TestVectors.manifestPayload(channel: "beta", serial: 2_026_120_901)
+        let envelope = try TestVectors.signedEnvelope(keys: keys, manifestPayload: beta)
+        assertVerificationError(
+            .channelMismatch(expected: "stable", found: "beta"),
+            try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
+                envelopeData: envelope,
+                context: VerificationContext(now: TestVectors.now(), channel: "stable")
+            )
+        )
     }
 }

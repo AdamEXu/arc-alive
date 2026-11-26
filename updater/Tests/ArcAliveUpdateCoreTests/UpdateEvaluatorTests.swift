@@ -216,7 +216,7 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys, manifestPayload: manifest)
         let verified = try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
-            context: VerificationContext(now: TestVectors.now())
+            context: VerificationContext(now: TestVectors.now(), channel: manifest["channel"] as? String ?? "stable")
         )
         return UpdateEvaluator.evaluate(
             manifest: verified.manifest,
