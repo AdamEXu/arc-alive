@@ -54,13 +54,22 @@ public enum FrameworkTreeHash {
             update(&sha, bytes: Array("link ".utf8))
             update(&sha, bytes: Array(link.path))
             update(&sha, bytes: Array(" -> ".utf8))
-            update(&sha, bytes: Array(link.target))
+            // Command substitution in the shell pipeline strips trailing LF bytes from readlink output.
+            var target = Array(link.target)
+            while target.last == 10 {
+                target.removeLast()
+            }
+            update(&sha, bytes: target)
             update(&sha, bytes: [10])
         }
         for file in files {
+            let escapedPath = escapeFilePathForShasum(Array(file.path))
+            if escapedPath.escaped {
+                update(&sha, bytes: [92])
+            }
             update(&sha, bytes: Array(Hex.encode(file.sha256).utf8))
             update(&sha, bytes: [32, 32])
-            update(&sha, bytes: Array(file.path))
+            update(&sha, bytes: escapedPath.bytes)
             update(&sha, bytes: [10])
         }
         return Hex.encode(sha.finalize())
@@ -118,6 +127,24 @@ public enum FrameworkTreeHash {
             }
         }
         return entries
+    }
+
+    // shasum prefixes the digest with a backslash and escapes LF and backslash in file paths.
+    private static func escapeFilePathForShasum(_ path: [UInt8]) -> (bytes: [UInt8], escaped: Bool) {
+        guard path.contains(92) || path.contains(10) else {
+            return (path, false)
+        }
+        var escaped: [UInt8] = []
+        for byte in path {
+            if byte == 92 {
+                escaped.append(contentsOf: [92, 92])
+            } else if byte == 10 {
+                escaped.append(contentsOf: [92, 110])
+            } else {
+                escaped.append(byte)
+            }
+        }
+        return (escaped, true)
     }
 
     private static func hashFile(absoluteBytes: [UInt8]) throws -> Data {

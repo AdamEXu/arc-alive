@@ -46,6 +46,8 @@ final class TreeHashTests: XCTestCase {
         try "alpha".write(to: root.appendingPathComponent("Versions/A/Resources/a.txt"), atomically: true, encoding: .utf8)
         try "beta\n".write(to: root.appendingPathComponent("Versions/A/Resources/B.txt"), atomically: true, encoding: .utf8)
         try "unicode".write(to: root.appendingPathComponent("Versions/A/Resources/é.txt"), atomically: true, encoding: .utf8)
+        try "newline".write(to: root.appendingPathComponent("Versions/A/Resources/with\nnewline.txt"), atomically: true, encoding: .utf8)
+        try "backslash".write(to: root.appendingPathComponent("Versions/A/Resources/back\\slash.txt"), atomically: true, encoding: .utf8)
         try FileManager.default.createSymbolicLink(
             at: root.appendingPathComponent("Current"),
             withDestinationURL: URL(fileURLWithPath: "A", relativeTo: root.appendingPathComponent("Versions"))
@@ -53,6 +55,10 @@ final class TreeHashTests: XCTestCase {
         try FileManager.default.createSymbolicLink(
             at: root.appendingPathComponent("Resources"),
             withDestinationURL: URL(fileURLWithPath: "Versions/Current/Resources", relativeTo: root)
+        )
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("TrailingNewlineLink"),
+            withDestinationURL: URL(fileURLWithPath: "target\n", relativeTo: root)
         )
         return root
     }
