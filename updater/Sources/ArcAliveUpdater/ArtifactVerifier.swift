@@ -25,12 +25,12 @@ public struct VerificationTools: Sendable {
 }
 
 public enum ArtifactVerifier {
-    public static func verifyExtractedEngine(root: URL, pin: AssetPin, tools: VerificationTools) throws -> URL {
+    public static func verifyExtractedEngine(root: URL, pin: AssetPin, serial: UInt64, tools: VerificationTools) throws -> URL {
         let framework = root.appendingPathComponent("ArcCore.framework", isDirectory: true)
         guard FileManager.default.fileExists(atPath: framework.path) else {
             throw UpdaterError.missingFile(framework.path)
         }
-        try verifyTree(root: root, pin: pin, kind: .engine, serial: 0)
+        try verifyTree(root: root, pin: pin, kind: .engine, serial: serial)
         if tools.verifyCodeSignatures {
             try verifyBundleSignature(framework, certificateSHA1: pin.signerCertificateSHA1)
         }
@@ -65,8 +65,8 @@ public enum ArtifactVerifier {
         return framework
     }
 
-    public static func verifyExtractedRuntime(root: URL, pin: AssetPin) throws {
-        try verifyTree(root: root, pin: pin, kind: .runtime, serial: 0)
+    public static func verifyExtractedRuntime(root: URL, pin: AssetPin, serial: UInt64) throws {
+        try verifyTree(root: root, pin: pin, kind: .runtime, serial: serial)
         for file in try FileUtilities.regularFiles(under: root) where FileUtilities.isMachO(at: file) {
             try verifyLooseMachOSignature(file, certificateSHA1: pin.signerCertificateSHA1)
         }

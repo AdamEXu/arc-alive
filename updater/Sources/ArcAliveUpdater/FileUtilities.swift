@@ -96,14 +96,23 @@ public enum ProcessRunner {
         if let environment {
             process.environment = environment
         }
-        let stdout = Pipe()
-        let stderr = Pipe()
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("arc-alive-process-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let stdoutURL = temporary.appendingPathComponent("stdout")
+        let stderrURL = temporary.appendingPathComponent("stderr")
+        FileManager.default.createFile(atPath: stdoutURL.path, contents: nil)
+        FileManager.default.createFile(atPath: stderrURL.path, contents: nil)
+        let stdout = try FileHandle(forWritingTo: stdoutURL)
+        let stderr = try FileHandle(forWritingTo: stderrURL)
         process.standardOutput = stdout
         process.standardError = stderr
         try process.run()
         process.waitUntilExit()
-        let outData = stdout.fileHandleForReading.readDataToEndOfFile()
-        let errData = stderr.fileHandleForReading.readDataToEndOfFile()
+        try? stdout.close()
+        try? stderr.close()
+        let outData = try Data(contentsOf: stdoutURL)
+        let errData = try Data(contentsOf: stderrURL)
         return ProcessResult(
             status: process.terminationStatus,
             stdout: String(decoding: outData, as: UTF8.self),

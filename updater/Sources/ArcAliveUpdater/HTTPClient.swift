@@ -166,9 +166,15 @@ public struct HTTPClient: Sendable {
                 if case .httpStatus(_, 416) = error, offset == expectedSize {
                     return offset
                 }
-                if case .httpStatus(let codeURL, let code) = error, code == 200, codeURL == url.absoluteString {
+                if case .httpStatus(_, 200) = error, offset > 0 {
                     try? FileManager.default.removeItem(at: partFile)
                     offset = 0
+                    do {
+                        return try await downloadRangeOnce(url: url, partFile: partFile, offset: 0, expectedSize: expectedSize, progress: progress)
+                    } catch {
+                        lastError = error
+                        break
+                    }
                 }
                 lastError = error
                 if !shouldRetry(error) { break }

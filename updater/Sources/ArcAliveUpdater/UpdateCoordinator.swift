@@ -178,6 +178,7 @@ public final class UpdateCoordinator {
     private func performCheck(manual: Bool) async throws -> CheckOutcome {
         var state = try StateStore.loadState(layout: layout)
         let metadata = try StateStore.loadMetadata(layout: layout)
+        try validateStoreOwnership(metadata: metadata)
         if !manual, let nextRetryAt = state.nextRetryAt, nextRetryAt > options.now() {
             return CheckOutcome(result: "backoff", state: state.phase, generation: state.stagedGeneration, reason: "retry not due")
         }
@@ -187,7 +188,9 @@ public final class UpdateCoordinator {
             return try await resumeTransaction(state: &state, metadata: metadata)
         }
 
-        state.phase = .checking
+        if state.phase != .staged {
+            state.phase = .checking
+        }
         state.transaction = nil
         state.lastCheckAt = options.now()
         state.lastError = nil
@@ -195,18 +198,36 @@ public final class UpdateCoordinator {
         options.logger?.log("check_started", details: ["kind": manual ? "manual" : "automatic", "channel": options.channel])
 
         let client = HTTPClient(options: options.http)
-        let fetched = try await client.fetchManifest(urls: options.resolvedManifestURLs(), cacheFile: layout.manifestCacheFile)
         let channelState = state.channels[options.channel] ?? ChannelTrustState()
         let verifier = ManifestVerifier(rootKeys: options.rootKeys)
-        let verified = try verifier.verify(
-            envelopeData: fetched.data,
-            context: VerificationContext(
-                now: options.now(),
-                channel: options.channel,
-                highestAcceptedManifestSerial: channelState.highestManifestSerial,
-                highestAcceptedDelegationVersion: channelState.highestDelegationVersion
-            )
-        )
+        var fetchedCandidate: FetchedData?
+        var verifiedCandidate: VerifiedManifest?
+        var manifestFailures: [String] = []
+        for manifestURL in options.resolvedManifestURLs() {
+            do {
+                let candidateFetch = try await client.fetchManifest(urls: [manifestURL], cacheFile: layout.manifestCacheFile)
+                let candidate = try verifier.verify(
+                    envelopeData: candidateFetch.data,
+                    context: VerificationContext(
+                        now: options.now(),
+                        channel: options.channel,
+                        highestAcceptedManifestSerial: channelState.highestManifestSerial,
+                        highestAcceptedDelegationVersion: channelState.highestDelegationVersion
+                    )
+                )
+                fetchedCandidate = candidateFetch
+                verifiedCandidate = candidate
+                break
+            } catch {
+                manifestFailures.append("\(manifestURL): \(error)")
+                options.logger?.log("manifest_rejected", details: ["url": manifestURL, "error": String(describing: error)])
+            }
+        }
+        guard let fetchedManifest = fetchedCandidate, let verifiedManifest = verifiedCandidate else {
+            throw UpdaterError.manifestUnavailable(manifestFailures.joined(separator: "; "))
+        }
+        let fetched = fetchedManifest
+        let verified = verifiedManifest
         var newChannelState = channelState
         newChannelState.highestManifestSerial = max(channelState.highestManifestSerial, verified.manifest.serial)
         newChannelState.highestDelegationVersion = max(channelState.highestDelegationVersion, verified.delegation.version)
@@ -222,7 +243,10 @@ public final class UpdateCoordinator {
         let clientContext = try makeClientContext(metadata: metadata, manual: manual)
         switch UpdateEvaluator.evaluate(manifest: verified.manifest, context: clientContext) {
         case .noUpdate(let reason):
-            state.phase = .idle
+            if case .held(let heldSerial) = reason {
+                discardHeldStagedGeneration(heldSerial: heldSerial, state: &state)
+            }
+            state.phase = state.stagedGeneration == nil ? .idle : .staged
             state.transaction = nil
             state.retryAttempt = 0
             state.nextRetryAt = nil
@@ -245,6 +269,32 @@ public final class UpdateCoordinator {
                 reason: "rollback target is already on disk; activation is U5"
             )
         case .update(let candidate):
+            if state.quarantinedEngineSerials.contains(candidate.engine.serial) {
+                state.phase = .idle
+                state.transaction = nil
+                state.lastResult = "no_update"
+                state.lastError = nil
+                try StateStore.saveState(state, layout: layout)
+                return CheckOutcome(result: "no_update", state: .idle, engineSerial: candidate.engine.serial, reason: "engine serial is quarantined")
+            }
+            if let stagedGeneration = state.stagedGeneration,
+               let staged = try? generationMetadata(number: stagedGeneration),
+               staged.engineSerial >= candidate.engine.serial,
+               staged.runtimeSerial >= candidate.runtime.serial {
+                state.lastResult = "already_staged"
+                state.lastError = nil
+                state.retryAttempt = 0
+                state.nextRetryAt = nil
+                try StateStore.saveState(state, layout: layout)
+                return CheckOutcome(
+                    result: "already_staged",
+                    state: .staged,
+                    releaseID: state.stagedReleaseID,
+                    engineSerial: staged.engineSerial,
+                    runtimeSerial: staged.runtimeSerial,
+                    generation: stagedGeneration
+                )
+            }
             return try await beginTransaction(candidate: candidate, envelope: fetched.data, state: &state)
         }
     }
@@ -387,10 +437,10 @@ public final class UpdateCoordinator {
                 let extractDirectory = URL(fileURLWithPath: asset.extractDirectory, isDirectory: true)
                 switch asset.kind {
                 case .engine:
-                    _ = try ArtifactVerifier.verifyExtractedEngine(root: extractDirectory, pin: asset.pin, tools: options.verificationTools)
+                    _ = try ArtifactVerifier.verifyExtractedEngine(root: extractDirectory, pin: asset.pin, serial: asset.serial, tools: options.verificationTools)
                 case .runtime:
                     if options.verificationTools.verifyCodeSignatures {
-                        try ArtifactVerifier.verifyExtractedRuntime(root: extractDirectory, pin: asset.pin)
+                        try ArtifactVerifier.verifyExtractedRuntime(root: extractDirectory, pin: asset.pin, serial: asset.serial)
                     } else {
                         try ArtifactVerifier.verifyTree(root: extractDirectory, pin: asset.pin, kind: .runtime, serial: asset.serial)
                     }
@@ -405,6 +455,7 @@ public final class UpdateCoordinator {
                 let extractDirectory = URL(fileURLWithPath: asset.extractDirectory, isDirectory: true)
                 if !FileManager.default.fileExists(atPath: finalDirectory.path) {
                     try FileManager.default.moveItem(at: extractDirectory, to: finalDirectory)
+                    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: finalDirectory.path)
                 }
                 asset.installedInStore = true
                 transaction.assets[index] = asset
@@ -431,6 +482,7 @@ public final class UpdateCoordinator {
               let runtime = verified.manifest.runtime(serial: transaction.targetRuntimeSerial) else {
             throw UpdaterError.verificationFailed("staged manifest no longer describes the target generation")
         }
+        try writeArtifactMetadataIfMissing(engine: engine, runtime: runtime)
         let transactionDirectory = URL(fileURLWithPath: transaction.manifestEnvelopeFile).deletingLastPathComponent()
         let stagingGeneration = transactionDirectory.appendingPathComponent("Generation", isDirectory: true)
         let finalGeneration = layout.generationDirectory(transaction.generation)
@@ -459,6 +511,7 @@ public final class UpdateCoordinator {
             try injectFault(.beforeGenerationRename)
             try FileManager.default.createDirectory(at: layout.generationsDirectory, withIntermediateDirectories: true)
             try FileManager.default.moveItem(at: stagingGeneration, to: finalGeneration)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: finalGeneration.path)
         }
         try injectFault(.afterGenerationRename)
 
@@ -485,6 +538,62 @@ public final class UpdateCoordinator {
             "runtime": String(transaction.targetRuntimeSerial)
         ])
         try? FileManager.default.removeItem(at: transactionDirectory)
+    }
+
+    private func validateStoreOwnership(metadata: StoreMetadata) throws {
+        let uid = getuid()
+        guard metadata.ownerUID == uid else {
+            throw UpdaterError.invalidStore("store is owned by uid \(metadata.ownerUID), current uid is \(uid)")
+        }
+        var status = stat()
+        guard lstat(layout.root.path, &status) == 0 else {
+            throw UpdaterError.storeNotInitialized(layout.root.path)
+        }
+        guard status.st_uid == uid else {
+            throw UpdaterError.invalidStore("store directory is owned by uid \(status.st_uid), current uid is \(uid)")
+        }
+    }
+
+    private func generationMetadata(number: Int) throws -> GenerationMetadata {
+        try StateStore.loadGenerationMetadata(at: layout.generationDirectory(number).appendingPathComponent("generation.json"))
+    }
+
+    private func discardHeldStagedGeneration(heldSerial: UInt64, state: inout UpdateState) {
+        guard let number = state.stagedGeneration,
+              let metadata = try? generationMetadata(number: number),
+              metadata.engineSerial == heldSerial || metadata.runtimeSerial == heldSerial else { return }
+        let active = try? FileManager.default.destinationOfSymbolicLink(atPath: layout.activeLink.path)
+        if active != "Generations/\(number)" {
+            try? FileManager.default.removeItem(at: layout.generationDirectory(number))
+        }
+        state.stagedGeneration = nil
+        state.stagedReleaseID = nil
+        options.logger?.log("held_staged_generation_discarded", details: ["generation": String(number), "serial": String(heldSerial)])
+    }
+
+    private func writeArtifactMetadataIfMissing(engine: EngineDescriptor, runtime: RuntimeDescriptor) throws {
+        let engineFile = layout.engineDirectory(serial: engine.serial).appendingPathComponent("engine.json")
+        if !FileManager.default.fileExists(atPath: engineFile.path) {
+            let object: [String: Any] = [
+                "serial": engine.serial,
+                "name": engine.name,
+                "chromium": engine.chromium,
+                "arch": engine.architectures,
+                "min_macos": engine.minimumMacOS,
+                "same_profile_as": engine.sameProfileAs
+            ]
+            let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+            try AtomicFileWriter.write(data, to: engineFile)
+        }
+        let runtimeFile = layout.runtimeDirectory(serial: runtime.serial).appendingPathComponent("runtime.json")
+        if !FileManager.default.fileExists(atPath: runtimeFile.path) {
+            let object: [String: Any] = [
+                "serial": runtime.serial,
+                "version": runtime.version
+            ]
+            let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+            try AtomicFileWriter.write(data, to: runtimeFile)
+        }
     }
 
     private func recordFailure(error: Error, state input: UpdateState) throws {
