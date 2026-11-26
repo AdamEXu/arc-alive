@@ -60,7 +60,7 @@ public struct VerificationContext: Equatable, Sendable {
 public struct ManifestVerifier: Sendable {
     private let rootKeys: [Ed25519PublicKey]
 
-    public init(rootKeys: [Ed25519PublicKey] = TestOnlyRootKeys.all) {
+    public init(rootKeys: [Ed25519PublicKey]) {
         self.rootKeys = rootKeys
     }
 

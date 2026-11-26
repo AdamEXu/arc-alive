@@ -32,18 +32,10 @@ public struct Ed25519PublicKey: Equatable, Sendable {
     }
 }
 
-public enum TestOnlyRootKeys {
-    public static let trustAnchorLabel = "TEST ONLY ROOT KEYS - NOT FOR PRODUCTION"
-
-    public static let primary = try! Ed25519PublicKey(
-        base64Encoded: "K2/1liyUA4cijjpgBgwSx49Tpo/MFJNNI6Gz+/8qlkQ="
-    )
-
-    public static let spare = try! Ed25519PublicKey(
-        base64Encoded: "5iIuWPmgvFiUpP9bGoaHNF39dU0isvRaIJhqmTsNs88="
-    )
-
-    public static let all = [primary, spare]
+public enum TrustAnchors {
+    // Release builds must replace this with the two offline root public keys. An empty list makes every
+    // manifest fail verification, so a build that ships without real anchors cannot accept any update.
+    public static let production: [Ed25519PublicKey] = []
 }
 
 enum Hex {

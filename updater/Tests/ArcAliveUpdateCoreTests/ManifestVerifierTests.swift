@@ -7,7 +7,7 @@ import Testing
     func testValidChainVerifies() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys)
-        let verified = try ManifestVerifier().verify(
+        let verified = try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         )
@@ -24,7 +24,7 @@ import Testing
     func testSpareRootAlsoVerifies() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys, delegationSigner: keys.root2)
-        expectNoThrow(try ManifestVerifier().verify(
+        expectNoThrow(try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         ))
@@ -34,7 +34,7 @@ import Testing
     func testWrongRootIsRejected() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys, delegationSigner: keys.wrong)
-        assertVerificationError(.delegationSignatureInvalid, try ManifestVerifier().verify(
+        assertVerificationError(.delegationSignatureInvalid, try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         ))
@@ -50,7 +50,7 @@ import Testing
             releasePublicKey: keys.release.publicKey
         )
         let envelope = try TestVectors.signedEnvelope(keys: keys, delegationPayload: delegation)
-        assertVerificationError(.delegationExpired, try ManifestVerifier().verify(
+        assertVerificationError(.delegationExpired, try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         ))
@@ -62,7 +62,7 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys)
         assertVerificationError(
             .delegationVersionRollback(found: 1, minimum: 2),
-            try ManifestVerifier().verify(
+            try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
                 envelopeData: envelope,
                 context: VerificationContext(now: TestVectors.now(), highestAcceptedDelegationVersion: 2)
             )
@@ -77,7 +77,7 @@ import Testing
             expires: "2026-02-01T00:00:00Z"
         )
         let envelope = try TestVectors.signedEnvelope(keys: keys, manifestPayload: manifest)
-        assertVerificationError(.manifestExpired, try ManifestVerifier().verify(
+        assertVerificationError(.manifestExpired, try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         ))
@@ -89,7 +89,7 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys)
         assertVerificationError(
             .manifestSerialRollback(found: 2_026_112_602, minimum: 2_026_112_603),
-            try ManifestVerifier().verify(
+            try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
                 envelopeData: envelope,
                 context: VerificationContext(now: TestVectors.now(), highestAcceptedManifestSerial: 2_026_112_603)
             )
@@ -103,7 +103,7 @@ import Testing
         let tampered = try TestVectors.tamperManifestAssetSHA256(in: envelope)
         assertVerificationError(
             .manifestSignatureInvalid(keys.releaseKeyID),
-            try ManifestVerifier().verify(
+            try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
                 envelopeData: tampered,
                 context: VerificationContext(now: TestVectors.now())
             )
@@ -113,7 +113,7 @@ import Testing
     @Test
     func testMalformedEnvelopeJSONIsRejected() throws {
         let malformed = Data("{ not json".utf8)
-        expectThrowsError(try ManifestVerifier().verify(
+        expectThrowsError(try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: malformed,
             context: VerificationContext(now: TestVectors.now())
         )) { error in
@@ -137,7 +137,7 @@ import Testing
             delegationData: delegationData,
             payloadData: badPayload
         )
-        expectThrowsError(try ManifestVerifier().verify(
+        expectThrowsError(try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         )) { error in
@@ -151,7 +151,7 @@ import Testing
     func testUnknownReleaseKeyIsRejected() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys, manifestKeyID: "00000000")
-        assertVerificationError(.unknownReleaseKey("00000000"), try ManifestVerifier().verify(
+        assertVerificationError(.unknownReleaseKey("00000000"), try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         ))
@@ -166,7 +166,7 @@ import Testing
             revoked: [keys.releaseKeyID]
         )
         let envelope = try TestVectors.signedEnvelope(keys: keys, delegationPayload: delegation)
-        assertVerificationError(.revokedReleaseKey(keys.releaseKeyID), try ManifestVerifier().verify(
+        assertVerificationError(.revokedReleaseKey(keys.releaseKeyID), try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         ))
@@ -176,7 +176,7 @@ import Testing
     func testManifestSignedByWrongKeyIsRejected() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys, manifestSigner: keys.wrong)
-        assertVerificationError(.manifestSignatureInvalid(keys.releaseKeyID), try ManifestVerifier().verify(
+        assertVerificationError(.manifestSignatureInvalid(keys.releaseKeyID), try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         ))
@@ -193,7 +193,7 @@ import Testing
         let envelope = try TestVectors.signedEnvelope(keys: keys, manifestPayload: manifest)
         assertVerificationError(
             .invalidManifest(field: "engines.asset.sha256", reason: "must be 64 lowercase hex characters"),
-            try ManifestVerifier().verify(
+            try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
                 envelopeData: envelope,
                 context: VerificationContext(now: TestVectors.now())
             )
@@ -205,7 +205,7 @@ import Testing
         let keys = try TestKeys.load()
         let manifest = TestVectors.manifestPayload(schema: 2)
         let envelope = try TestVectors.signedEnvelope(keys: keys, manifestPayload: manifest)
-        assertVerificationError(.unsupportedManifestSchema(2), try ManifestVerifier().verify(
+        assertVerificationError(.unsupportedManifestSchema(2), try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         ))
@@ -215,7 +215,7 @@ import Testing
     func testEqualHighWaterMarksAreAccepted() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys)
-        expectNoThrow(try ManifestVerifier().verify(
+        expectNoThrow(try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
             context: VerificationContext(
                 now: TestVectors.now(),
@@ -242,7 +242,7 @@ import Testing
             delegationData: delegationData,
             payloadData: prettyPayload
         )
-        expectNoThrow(try ManifestVerifier().verify(
+        expectNoThrow(try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         ))
@@ -257,7 +257,7 @@ import Testing
         )
         delegation.removeValue(forKey: "expires")
         let envelope = try TestVectors.signedEnvelope(keys: keys, delegationPayload: delegation)
-        expectThrowsError(try ManifestVerifier().verify(
+        expectThrowsError(try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         )) { error in
@@ -265,5 +265,24 @@ import Testing
                 return recordFailure("expected malformed delegation, got \(error)")
             }
         }
+    }
+
+    @Test
+    func testProductionAnchorsNeverIncludeTestKeys() throws {
+        let keys = try TestKeys.load()
+        let testPublicKeys = [keys.root1, keys.root2, keys.release, keys.wrong].map(\.publicKey.rawRepresentation)
+        for anchor in TrustAnchors.production {
+            expectEqual(testPublicKeys.contains(anchor.rawRepresentation), false, "test key in production anchors")
+        }
+    }
+
+    @Test
+    func testProductionAnchorsRejectTestSignedManifest() throws {
+        let keys = try TestKeys.load()
+        let envelope = try TestVectors.signedEnvelope(keys: keys)
+        assertVerificationError(.delegationSignatureInvalid, try ManifestVerifier(rootKeys: TrustAnchors.production).verify(
+            envelopeData: envelope,
+            context: VerificationContext(now: TestVectors.now())
+        ))
     }
 }

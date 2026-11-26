@@ -214,7 +214,7 @@ import Testing
     ) throws -> UpdateDecision {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys, manifestPayload: manifest)
-        let verified = try ManifestVerifier().verify(
+        let verified = try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         )
