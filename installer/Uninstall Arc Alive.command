@@ -184,4 +184,4 @@ say "  Profile backups made by the installer are in: $SUPPORT/Profile Backups"
 say '  Your current Arc profile was left in place.'
 say '  If Arc Alive used a newer Chromium engine, going back to the official engine can lose Web Data: form autocomplete entries, saved addresses and cards, and custom search engines or site-search shortcuts beyond the built-in list.'
 say '  The default search engine setting, extensions, cookies, saved passwords and history survive. Restore a profile backup before opening Arc if you need the Web Data exactly as it was.'
-say '  Keychain access entries created for Arc Alive were not removed. They do not affect the official Arc.'
+say '  Keychain access entries created for Arc Alive were not removed. The official Arc keeps its own access entries. If an older Arc Alive installer removed one, macOS can ask for the keychain password once; choose Always Allow there.'
