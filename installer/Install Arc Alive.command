@@ -554,6 +554,10 @@ elif [ -e "$DESTAPP" ]; then
   PRISTINE_CANDIDATE="$DESTAPP"
 else
   MODE="install-copy"
+  HOME_ARC="$HOME/Applications/Arc.app"
+  if [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$HOME_ARC/Contents/Info.plist" 2>/dev/null || true)" = "company.thebrowser.Browser" ]; then
+    fail "Arc is in the Applications folder inside your home folder, $HOME_ARC. The patched copy goes into $DESTDIR, and the official Arc left in your home folder could still be opened from the Dock; once Arc's servers shut down, opening it can sign you out of Arc for good. Quit Arc, drag Arc from $HOME/Applications into $DESTDIR, then rerun this installer. Nothing was changed."
+  fi
   if [ -n "$APP_OVERRIDE" ]; then
     USER_APP="$APP_OVERRIDE"
     PRISTINE_CANDIDATE="$APP_OVERRIDE"
@@ -930,6 +934,10 @@ else
   say 'Open Arc exactly as before, from the Dock or Spotlight. It is still called Arc.'
   say "Original Arc saved at: $ROLLBACK"
   if [ -n "$PREVIOUS_APP" ]; then say "Previous Arc saved at: $PREVIOUS_APP"; fi
+  if [ "$MODE" = "install-copy" ] && [ "$SOURCE_KIND" = "local" ]; then
+    say "The official Arc you chose is still at: $SOURCE"
+    say "Delete it and do not open it: once Arc's servers shut down, opening the official Arc can sign you out of Arc for good. A copy is saved at: $ROLLBACK"
+  fi
   if [ "$SOURCE_KIND" = "pinned" ] && [ "$PINNED_FROM_ROLLBACK" != 1 ]; then
     say "Pinned download kept for reruns at: $PIN_ZIP_CACHE"
   fi

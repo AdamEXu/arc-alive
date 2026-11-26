@@ -24,7 +24,7 @@ Read `READ ME FIRST.txt` first. In short: make sure Arc is signed in, quit Arc, 
 
 The installer:
 
-1. Compares any existing Arc build number with the pinned build. A newer known-good Arc is used instead of the download; a newer unknown Arc stops the run with no changes.
+1. Compares any existing Arc build number with the pinned build. A newer known-good Arc is used instead of the download; a newer unknown Arc stops the run with no changes. If `/Applications/Arc.app` is missing but `~/Applications/Arc.app` exists, the run stops and asks the user to move Arc to `/Applications` first, so no official Arc stays where the Dock can still open it.
 2. Checks that `StorableAuthState.json` contains a signed-in session before using the network.
 3. Downloads the pinned official zip, resuming an interrupted download where possible. The zip is kept at `~/Library/Application Support/Arc Alive/Arc-1.174.3-91540.zip` so reruns do not download it again.
 4. Verifies the zip SHA-256, extracts it with `ditto`, verifies the pinned `Contents/MacOS/Arc` SHA-256, and verifies the complete The Browser Company signature and team ID.
