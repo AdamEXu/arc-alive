@@ -660,6 +660,8 @@ if [ "$MODE" = "upgrade" ]; then
       else
         say "Engine replacement: the installed Chromium $installed_engine build (tree hash ${installed_engine_tree:0:12}) will be replaced with this package's build (tree hash ${new_engine_tree:0:12}). Both report the same version, so the installer cannot tell which build is newer."
       fi
+    elif [ -z "$installed_engine_tree" ] && [ -z "$new_engine_tree" ]; then
+      say "Engine check: the official Chromium $new_engine engine stays the same."
     else
       say "Engine replacement: the installed Chromium $installed_engine engine will be replaced, but its build hash cannot be compared with this package."
     fi
