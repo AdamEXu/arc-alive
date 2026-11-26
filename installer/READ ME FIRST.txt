@@ -13,14 +13,18 @@ The pinned build is Arc 1.174.3. Arc 1.170.0 through 1.174.3 are known-good fall
 
 Opening the installer the first time:
 
-This download is not notarized yet. Depending on your macOS version, do one of these:
+This download is not notarized yet. On macOS 15, right-click or Control-click > Open usually does not work. Do this instead:
 
-- Right-click or Control-click "Install Arc Alive.command", then choose Open.
-- Or open System Settings > Privacy & Security, scroll down, choose Open Anyway for the installer, then open it again.
+1. Open "Install Arc Alive.command" once. When macOS says it was not opened, choose Done. Do not choose "Move to Trash"; that button is highlighted.
+2. Open System Settings > Privacy & Security, scroll down toward the bottom, and choose "Open Anyway" for the installer.
+3. In the next dialog choose "Open Anyway". Do not choose "Move to Trash"; that button is highlighted again. Enter the administrator password if macOS asks.
+4. The installer then opens in Terminal. If macOS asks whether Terminal may access files in your Downloads folder, choose Allow. "Don't Allow" is highlighted, so read the buttons before clicking.
 
-Then double-click "Install Arc Alive.command". A Terminal window will open and explain each step.
+On older macOS versions, right-click or Control-click "Install Arc Alive.command" and choose Open if the steps above are not needed.
 
-If macOS asks whether Terminal may access files in your Downloads folder, choose Allow. If the installer later says macOS could not swap Arc into place with "Operation not permitted", open System Settings > Privacy & Security > App Management, turn on Terminal, and run the installer again.
+A Terminal window will open and explain each step.
+
+If the installer says macOS is not letting Terminal change Arc.app, open System Settings > Privacy & Security > App Management, turn on Terminal, choose Quit & Reopen when macOS asks, and run the installer again.
 
 What you will see:
 

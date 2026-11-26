@@ -2,7 +2,7 @@
 
 Arc Alive lets Arc start and run as a normal signed-in browser after The Browser Company's account services are gone. The release installer uses one pinned, tested build: Arc 1.174.3 (91540). It downloads the official zip, about 440 MB compressed, from releases.arc.net, verifies the zip hash, the executable hash and The Browser Company code signature, and patches that pristine copy. The repository and installer package contain no Arc application code or assets.
 
-If the download cannot be completed or verified, the installer can use the user's own Arc only when it exactly matches a known-good release. It never replaces Arc with an older build: a newer known-good Arc is used as the patch source, and a newer unknown Arc stops the installation so the installer can be updated. The official app is downloaded at install time rather than distributed in the installer.
+If the download cannot be completed or verified, the installer can use the user's own Arc only when it exactly matches a known-good release. This includes networks whose filtering DNS blocks or blackholes releases.arc.net. The installer never replaces Arc with an older build: a newer known-good Arc is used as the patch source, and a newer unknown Arc stops the installation so the installer can be updated. The official app is downloaded at install time rather than distributed in the installer.
 
 The patch is one small dylib (`src/`, original Objective-C, no third-party code). The installer copies the verified Arc, adds an `LC_LOAD_DYLIB` load command for the dylib, and re-signs the copy with a local self-signed certificate. The pristine pinned app is kept as the uninstaller's rollback copy.
 
@@ -20,7 +20,7 @@ Use a release zip, not a source checkout. The zip contains one folder named `Arc
 - the prebuilt patch payload
 - optionally a replacement `ArcCore.framework` engine
 
-Read `READ ME FIRST.txt` first. In short: make sure Arc is signed in, quit Arc, then open the installer. macOS may require a right-click and Open because the installer is not notarized yet.
+Read `READ ME FIRST.txt` first. In short: make sure Arc is signed in, quit Arc, then open the installer. On macOS 15, right-click and Open usually does not work for the unnotarized installer. Open it once, choose Done rather than the highlighted Move to Trash, then open System Settings > Privacy & Security, scroll down and choose Open Anyway. In the confirmation choose Open Anyway rather than Move to Trash. If Terminal asks for Downloads folder access, choose Allow rather than the highlighted Don't Allow. On older macOS versions, right-click and Open can still work.
 
 The installer:
 
