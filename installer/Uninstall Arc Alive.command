@@ -70,7 +70,7 @@ unique_previous_path() {
 # An interrupted run can leave a bundle under a hidden name in the
 # Applications folder; the original must be found again before anything else.
 recover_leftovers() {
-  local left version build previous
+  local left version previous
   for left in "$DESTDIR"/.Arc\ Alive\ new.*.app "$DESTDIR"/.Arc\ Alive\ original\ restoring.*.app; do
     [ -d "$left" ] || continue
     if [ -f "$left/Contents/Resources/keepalive-install.txt" ]; then
@@ -83,8 +83,7 @@ recover_leftovers() {
         run mv "$left" "$ROLLBACK"
       else
         version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$left/Contents/Info.plist" 2>/dev/null || echo unknown)"
-        build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$left/Contents/Info.plist" 2>/dev/null || echo unknown)"
-        previous="$(unique_previous_path "$version-$build")"
+        previous="$(unique_previous_path "$version")"
         say "Keeping the previous Arc left over from an interrupted run: $left"
         run mkdir -p "$SUPPORT"
         run mv "$left" "$previous"
