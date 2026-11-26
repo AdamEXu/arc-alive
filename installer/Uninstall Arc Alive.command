@@ -67,6 +67,67 @@ unique_previous_path() {
   printf '%s\n' "$candidate"
 }
 
+PIN_VERSION=""
+PIN_BUILD=""
+while read -r key value rest; do
+  case "$key" in
+    version) PIN_VERSION="$value" ;;
+    build) PIN_BUILD="$value" ;;
+  esac
+done < "$PAYLOAD/pinned-release.txt"
+PIN_ZIP=""
+[ -n "$PIN_VERSION" ] && [ -n "$PIN_BUILD" ] && PIN_ZIP="$SUPPORT/Arc-$PIN_VERSION-$PIN_BUILD.zip"
+
+collect_removable_extras() {
+  REMOVABLE_EXTRAS=()
+  local extra
+  for extra in "$SUPPORT"/Arc-previous\ *.app; do
+    [ -e "$extra" ] && REMOVABLE_EXTRAS+=("$extra")
+  done
+  [ -n "$PIN_ZIP" ] && [ -f "$PIN_ZIP" ] && REMOVABLE_EXTRAS+=("$PIN_ZIP")
+}
+
+trash_extra() {
+  local base target n
+  base="$(basename "$1")"
+  target="$HOME/.Trash/$base"
+  n=2
+  while [ -e "$target" ]; do
+    target="$HOME/.Trash/$base Arc Alive $STAMP-$n"
+    n=$((n + 1))
+  done
+  run mv "$1" "$target"
+}
+
+offer_removable_extras() {
+  collect_removable_extras
+  [ "${#REMOVABLE_EXTRAS[@]}" -gt 0 ] || return 0
+  say ''
+  say 'These installer files are no longer needed:'
+  local extra answer
+  for extra in "${REMOVABLE_EXTRAS[@]}"; do
+    say "  $extra"
+  done
+  printf 'Move them to the Trash? [y/N] '
+  IFS= read -r answer || answer=""
+  case "$answer" in
+    y|Y|yes|YES|Yes)
+      run mkdir -p "$HOME/.Trash"
+      for extra in "${REMOVABLE_EXTRAS[@]}"; do
+        trash_extra "$extra"
+      done
+      if [ "$DRY_RUN" = 1 ]; then
+        say 'Dry run: those files would be moved to the Trash.'
+      else
+        say 'Those files were moved to the Trash.'
+      fi
+      ;;
+    *)
+      say 'They were kept.'
+      ;;
+  esac
+}
+
 # An interrupted run can leave a bundle under a hidden name in the
 # Applications folder; the original must be found again before anything else.
 recover_leftovers() {
@@ -103,7 +164,7 @@ if [ "$DRY_RUN" = 1 ]; then say 'Dry run mode: checks run, but every change is o
 say ''
 
 [ "$DRY_RUN" = 1 ] || xattr -d com.apple.quarantine "$PAYLOAD/bin/app-swap" 2>/dev/null || true
-[ -x "$PAYLOAD/bin/app-swap" ] || fail "the installer folder is incomplete. Keep every file from the zip together."
+{ [ -x "$PAYLOAD/bin/app-swap" ] && [ -f "$PAYLOAD/pinned-release.txt" ]; } || fail "the installer folder is incomplete. Keep every file from the zip together."
 [ -d "$DESTDIR" ] || fail "$DESTDIR does not exist."
 if [ -d "$SUPPORT" ] && [ "$(stat -f %d "$DESTDIR")" != "$(stat -f %d "$SUPPORT")" ]; then
   fail "$DESTDIR and your home folder are on different disks. This uninstaller only supports the usual setup where both are on the same disk. Nothing was changed."
@@ -178,6 +239,8 @@ else
   say 'The untouched official Arc has been restored.'
   say 'Open Arc exactly as before, from the Dock or Spotlight.'
 fi
+offer_removable_extras
+
 say ''
 say 'About your Arc data:'
 say "  Profile backups made by the installer are in: $SUPPORT/Profile Backups"

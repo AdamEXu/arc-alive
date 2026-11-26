@@ -44,7 +44,7 @@ For a no-change rehearsal, run `"Arc Alive Installer/Install Arc Alive.command" 
 
 ## Uninstalling and profile data
 
-Open `Uninstall Arc Alive.command`. It restores the untouched official Arc as `/Applications/Arc.app`. It does not delete the Arc profile or profile backups.
+Open `Uninstall Arc Alive.command`. It restores the untouched official Arc as `/Applications/Arc.app`. It does not delete the Arc profile or profile backups. After the restore it lists any preserved `Arc-previous` copies and the cached pinned Arc zip and offers to move them to the Trash; the default is to keep them.
 
 A newer replacement engine can upgrade profile databases to a format the official engine does not read. After a Chromium 158 engine has run, the official Chromium 156 engine silently discards and recreates `Web Data`: form autocomplete entries, saved addresses and cards, and every search engine and site-search shortcut beyond the built-in list are lost. The default search engine setting, extensions, cookies, saved passwords and history survive. Restore a profile backup before opening the official engine if that data matters.
 
@@ -104,6 +104,12 @@ Every network hook is "redirect target, default disabled": a service whose `redi
 | `services.<name>.hosts` | Host names (`*.` prefix matches subdomains) belonging to the service. Blocked or redirected in the Arc process only. The most specific pattern decides which service a host belongs to. |
 | `services.<name>.engineHosts` | Hosts the engine backstop makes unresolvable while the service is blocked. Defaults to `hosts`. Chromium glob syntax (`*` anywhere). |
 | `services.<name>.redirect` | `null`: blocked. URL: requests are rewritten to this scheme, host, port and path prefix. For `firestore` the host and port become the gRPC endpoint (`http://` turns TLS off); for `sparkle` the value is the appcast URL; for `sentry` it is the DSN. For services fetched by the engine loader (`arcContent`, `blockLists`, `arcMax`) the original path is appended, e.g. `<redirect>/web_content_behavior.json`. |
+
+## Local Network
+
+macOS 15 gates outgoing TCP and UDP connections to local-network addresses. The untouched Arc 1.174.3 bundle has no `NSLocalNetworkUsageDescription` and no multicast entitlement, so `apply.sh` adds a Local Network usage description before re-signing. macOS does not require the multicast entitlement on macOS, and no Bonjour service list is added because Arc does not declare one. Direct LAN addresses, such as a router or NAS page, are the cases this is meant to repair.
+
+The patched copy has a different designated requirement from the official Arc, so macOS can treat it as a new app for this permission even if the official Arc was previously allowed. The first time Arc opens a local-network address, choose Allow if macOS asks. That first connection can fail before the answer is recorded; reload the page after allowing. If no prompt appears or the page still reports `ERR_ADDRESS_UNREACHABLE`, open System Settings > Privacy & Security > Local Network and turn on Arc. If Arc is not listed, quit Arc, open it again and load the local address once more; macOS adds an app there only after it attempts a local-network connection. Rebuilds signed with the same Arc Alive local certificate keep the same designated requirement, so the choice should survive them.
 
 ## Keychain
 
