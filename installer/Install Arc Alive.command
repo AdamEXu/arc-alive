@@ -531,6 +531,11 @@ fi
 
 recover_leftovers
 
+STANDALONE_COPIES=()
+for standalone in "$HOME/Applications/Arc Keep-Alive.app" "$HOME/Applications/Arc Alive.app" "$DESTDIR/Arc Keep-Alive.app" "$DESTDIR/Arc Alive.app"; do
+  if [ -f "$standalone/Contents/Frameworks/ArcKeepAlive.dylib" ]; then STANDALONE_COPIES+=("$standalone"); fi
+done
+
 MODE=""
 USER_APP=""
 USER_VERSION=""
@@ -758,6 +763,11 @@ else
 fi
 [ -z "$PARKED" ] || say "  An older saved copy of the original Arc will be renamed to: $PARKED"
 say "  Profile backups are kept in: $BACKUP_ROOT"
+if [ "${#STANDALONE_COPIES[@]}" -gt 0 ]; then
+  for standalone in "${STANDALONE_COPIES[@]}"; do
+    say "  An older separate keep-alive copy was found at $standalone. It is not deleted; the end of this window says what to do with it."
+  done
+fi
 say '  The first profile backup and the newest one are kept; backups in between are removed.'
 say 'Nothing outside your home folder is written except Arc.app in Applications.'
 printf '\nPress Return to continue, or close this window to stop: '
@@ -887,6 +897,9 @@ if [ "$DRY_RUN" != 1 ]; then
   [ -z "$PARKED" ] || lsregister -u "$PARKED"
   [ -z "$PREVIOUS_APP" ] || lsregister -u "$PREVIOUS_APP"
   lsregister -f "$DESTAPP"
+  if [ "${#STANDALONE_COPIES[@]}" -gt 0 ]; then
+    for standalone in "${STANDALONE_COPIES[@]}"; do lsregister -u "$standalone"; done
+  fi
 fi
 
 say ''
@@ -926,6 +939,11 @@ else
     say "Arc data backup saved at: $BACKUP"
   fi
   say "Profile backups are kept in: $BACKUP_ROOT"
+  if [ "${#STANDALONE_COPIES[@]}" -gt 0 ]; then
+    for standalone in "${STANDALONE_COPIES[@]}"; do
+      say "Delete the older separate copy at $standalone and do not open it: it shares your Arc data with this installation and may run an older engine."
+    done
+  fi
   if [ -n "$ENGINE" ]; then
     engine_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ENGINE/Versions/A/Resources/Info.plist" 2>/dev/null || echo unknown)"
     say "Replacement engine installed: Chromium $engine_version"
