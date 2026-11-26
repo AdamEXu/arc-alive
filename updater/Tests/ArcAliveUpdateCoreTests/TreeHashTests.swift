@@ -63,6 +63,19 @@ import Testing
             at: root.appendingPathComponent("TrailingNewlineLink"),
             withDestinationURL: URL(fileURLWithPath: "target\n", relativeTo: root)
         )
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("a/b", isDirectory: true), withIntermediateDirectories: true)
+        try "nested".write(to: root.appendingPathComponent("a/b/c"), atomically: true, encoding: .utf8)
+        try "dot".write(to: root.appendingPathComponent("a.b"), atomically: true, encoding: .utf8)
+        try Data().write(to: root.appendingPathComponent("-empty"))
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("a/link\nwith\\odd").path,
+            withDestinationPath: "../a.b"
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("a/b/dirlink").path,
+            withDestinationPath: ".."
+        )
+        expectEqual(mkfifo(root.appendingPathComponent("a/fifo").path, 0o600), 0)
         return root
     }
 
