@@ -13,6 +13,7 @@ SUPPORT="$HOME/Library/Application Support/Arc Alive"
 ROLLBACK="$SUPPORT/Arc-original.app"
 DESTAPP="${ARC_ALIVE_DEST:-/Applications/Arc.app}"
 DESTDIR="$(dirname "$DESTAPP")"
+STAMP="$(date +%Y-%m-%d-%H%M%S)"
 EXPLAINED=0
 WORK=""
 
@@ -49,19 +50,43 @@ is_stock_binary() {
   awk '{print $3}' "$PAYLOAD/known-releases.txt" 2>/dev/null | grep -qx "$sum"
 }
 
+unique_previous_path() {
+  local version="$1" candidate n
+  candidate="$SUPPORT/Arc-previous $version.app"
+  n=2
+  while [ -e "$candidate" ]; do
+    if [ "$n" = 2 ]; then
+      candidate="$SUPPORT/Arc-previous $version $STAMP.app"
+    else
+      candidate="$SUPPORT/Arc-previous $version $STAMP-$n.app"
+    fi
+    n=$((n + 1))
+  done
+  printf '%s\n' "$candidate"
+}
+
 # An interrupted run can leave a bundle under a hidden name in the
 # Applications folder; the original must be found again before anything else.
 recover_leftovers() {
-  local left
+  local left version build previous
   for left in "$DESTDIR"/.Arc\ Alive\ new.*.app "$DESTDIR"/.Arc\ Alive\ original\ restoring.*.app; do
     [ -d "$left" ] || continue
     if [ -f "$left/Contents/Resources/keepalive-install.txt" ]; then
       say "Removing a patched Arc left over from an interrupted run: $left"
       run rm -rf "$left"
-    elif [ ! -e "$ROLLBACK" ] && is_stock_binary "$left"; then
-      say "Recovering the original Arc left over from an interrupted run: $left"
-      run mkdir -p "$SUPPORT"
-      run mv "$left" "$ROLLBACK"
+    elif is_stock_binary "$left"; then
+      if [ ! -e "$ROLLBACK" ]; then
+        say "Recovering the original Arc left over from an interrupted run: $left"
+        run mkdir -p "$SUPPORT"
+        run mv "$left" "$ROLLBACK"
+      else
+        version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$left/Contents/Info.plist" 2>/dev/null || echo unknown)"
+        build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$left/Contents/Info.plist" 2>/dev/null || echo unknown)"
+        previous="$(unique_previous_path "$version-$build")"
+        say "Keeping the previous Arc left over from an interrupted run: $left"
+        run mkdir -p "$SUPPORT"
+        run mv "$left" "$previous"
+      fi
     else
       say "Note: $left was left over from an interrupted run. It was not changed."
     fi
@@ -89,7 +114,7 @@ if [ ! -d "$ROLLBACK" ] && [ -e "$DESTAPP" ] && [ ! -f "$DESTAPP/Contents/Resour
 fi
 [ -d "$ROLLBACK" ] || fail "no saved original Arc was found at $ROLLBACK."
 [ -f "$ROLLBACK/Contents/MacOS/Arc" ] || fail "the saved original Arc is incomplete."
-is_stock_binary "$ROLLBACK" || fail "the saved original Arc is damaged or is not the final official build."
+is_stock_binary "$ROLLBACK" || fail "the saved original Arc is damaged or is not a supported official build."
 
 arc_running=0
 while pgrep -x Arc >/dev/null 2>&1; do

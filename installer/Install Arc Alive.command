@@ -2,16 +2,21 @@
 set -Eeuo pipefail
 
 DRY_RUN=0
+OFFLINE=0
 APP_OVERRIDE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
+    --offline) OFFLINE=1 ;;
     --app)
       shift
       [ $# -gt 0 ] || { echo "--app needs a path" >&2; exit 2; }
       APP_OVERRIDE="$1"
       ;;
-    *) APP_OVERRIDE="$1" ;;
+    *)
+      [ -z "$APP_OVERRIDE" ] || { echo "usage: Install Arc Alive.command [--dry-run] [--offline] [--app /path/to/Arc.app]" >&2; exit 2; }
+      APP_OVERRIDE="$1"
+      ;;
   esac
   shift
 done
@@ -56,9 +61,53 @@ cleanup_and_pause() {
 }
 trap cleanup_and_pause EXIT
 
+for required in \
+  "$PAYLOAD/apply.sh" "$PAYLOAD/check-engine.sh" "$PAYLOAD/signing-identity.sh" \
+  "$PAYLOAD/config.default.json" "$PAYLOAD/known-releases.txt" "$PAYLOAD/pinned-release.txt" \
+  "$PAYLOAD/ArcKeepAlive.dylib" \
+  "$PAYLOAD/bin/inject" "$PAYLOAD/bin/macho-scan" "$PAYLOAD/bin/keychain-grant" "$PAYLOAD/bin/app-swap"; do
+  [ -e "$required" ] || fail "the installer folder is incomplete. Keep every file from the zip together."
+done
+
+PIN_VERSION=""
+PIN_BUILD=""
+PIN_ZIP_SHA256=""
+PIN_EXECUTABLE_SHA256=""
+PIN_URL=""
+while read -r key value rest; do
+  [ -n "$key" ] || continue
+  case "$key" in
+    version) PIN_VERSION="$value" ;;
+    build) PIN_BUILD="$value" ;;
+    zip-sha256) PIN_ZIP_SHA256="$value" ;;
+    executable-sha256) PIN_EXECUTABLE_SHA256="$value" ;;
+    url) PIN_URL="$value" ;;
+  esac
+done < "$PAYLOAD/pinned-release.txt"
+[ -n "$PIN_VERSION" ] && [ -n "$PIN_BUILD" ] && [ -n "$PIN_ZIP_SHA256" ] && [ -n "$PIN_EXECUTABLE_SHA256" ] && [ -n "$PIN_URL" ] ||
+  fail "the pinned release data in the installer is incomplete."
+case "$PIN_BUILD" in *[!0-9]*) fail "the pinned release data has a bad build number." ;; esac
+PIN_ZIP_NAME="Arc-$PIN_VERSION-$PIN_BUILD.zip"
+PIN_ZIP_CACHE="$SUPPORT/$PIN_ZIP_NAME"
+PIN_ZIP_PART="$PIN_ZIP_CACHE.part"
+
+app_meta() {
+  META_ID=""
+  META_VERSION=""
+  META_BUILD=""
+  local info="$1/Contents/Info.plist"
+  [ -f "$info" ] || return 1
+  META_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info" 2>/dev/null || true)"
+  META_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info" 2>/dev/null || true)"
+  META_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info" 2>/dev/null || true)"
+  [ -n "$META_ID" ] && [ -n "$META_VERSION" ] && [ -n "$META_BUILD" ]
+}
+
 validate_stock_app() {
   local app="$1"
   CHECK_REASON=""
+  CHECK_VERSION=""
+  CHECK_BUILD=""
   [ -d "$app/Contents" ] || { CHECK_REASON="that is not an Arc app bundle"; return 1; }
   local info="$app/Contents/Info.plist"
   [ -f "$info" ] || { CHECK_REASON="its Info.plist is missing"; return 1; }
@@ -66,6 +115,8 @@ validate_stock_app() {
   id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info" 2>/dev/null || true)"
   version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info" 2>/dev/null || true)"
   build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info" 2>/dev/null || true)"
+  CHECK_VERSION="$version"
+  CHECK_BUILD="$build"
   [ "$id" = "company.thebrowser.Browser" ] || { CHECK_REASON="that app is not Arc"; return 1; }
   expected=""
   while read -r v b h; do
@@ -80,9 +131,24 @@ validate_stock_app() {
   return 0
 }
 
+validate_pinned_app() {
+  local app="$1" sum
+  validate_stock_app "$app" || return 1
+  if [ "$CHECK_VERSION" != "$PIN_VERSION" ] || [ "$CHECK_BUILD" != "$PIN_BUILD" ]; then
+    CHECK_REASON="it is Arc $CHECK_VERSION build $CHECK_BUILD, not the pinned Arc $PIN_VERSION build $PIN_BUILD"
+    return 1
+  fi
+  sum="$(shasum -a 256 "$app/Contents/MacOS/Arc" 2>/dev/null | awk '{print $1}')"
+  if [ "$sum" != "$PIN_EXECUTABLE_SHA256" ]; then
+    CHECK_REASON="the extracted Arc executable does not match the pinned release"
+    return 1
+  fi
+  return 0
+}
+
 prompt_for_app() {
-  printf '\nI could not find Arc in Applications.\n' >&2
-  printf 'Drag Arc.app into this window, then press Return. Or just press Return to stop: ' >&2
+  printf '\nI could not use the pinned Arc download.\n' >&2
+  printf 'Drag an untouched Arc.app into this window, then press Return. Or just press Return to stop: ' >&2
   IFS= read -r input || input=""
   input="$(printf '%s' "$input" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
   if [ "${input#\'}" != "$input" ] && [ "${input%\'}" != "$input" ]; then
@@ -122,19 +188,153 @@ version_lt() {
   [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | head -n 1)" = "$1" ]
 }
 
+unique_previous_path() {
+  local version="$1" candidate n
+  candidate="$SUPPORT/Arc-previous $version.app"
+  n=2
+  while [ -e "$candidate" ]; do
+    if [ "$n" = 2 ]; then
+      candidate="$SUPPORT/Arc-previous $version $STAMP.app"
+    else
+      candidate="$SUPPORT/Arc-previous $version $STAMP-$n.app"
+    fi
+    n=$((n + 1))
+  done
+  printf '%s\n' "$candidate"
+}
+
+unique_parked_path() {
+  local candidate n
+  candidate="$SUPPORT/Arc-original saved $STAMP.app"
+  n=2
+  while [ -e "$candidate" ]; do
+    candidate="$SUPPORT/Arc-original saved $STAMP-$n.app"
+    n=$((n + 1))
+  done
+  printf '%s\n' "$candidate"
+}
+
+ensure_work() {
+  [ -z "$WORK" ] || return 0
+  mkdir -p "$SUPPORT"
+  WORK="$(mktemp -d "$SUPPORT/build.XXXXXX")"
+}
+
+cached_zip_valid() {
+  [ -f "$PIN_ZIP_CACHE" ] || return 1
+  [ "$(shasum -a 256 "$PIN_ZIP_CACHE" 2>/dev/null | awk '{print $1}')" = "$PIN_ZIP_SHA256" ]
+}
+
+PINNED_PROBLEM=""
+PIN_ZIP_PATH=""
+prepare_pinned_zip() {
+  PINNED_PROBLEM=""
+  PIN_ZIP_PATH=""
+  if cached_zip_valid; then
+    PIN_ZIP_PATH="$PIN_ZIP_CACHE"
+    say "Using the verified Arc download already saved at: $PIN_ZIP_CACHE"
+    return 0
+  fi
+  if [ -e "$PIN_ZIP_CACHE" ]; then
+    say 'The saved Arc download is damaged, so it will be downloaded again.'
+    rm -f "$PIN_ZIP_CACHE"
+  fi
+  if [ "$OFFLINE" = 1 ]; then
+    PINNED_PROBLEM="offline mode was selected and no verified download is cached"
+    return 1
+  fi
+
+  local url
+  url="${KEEPALIVE_DOWNLOAD_URL:-$PIN_URL}"
+  mkdir -p "$SUPPORT"
+  say "Downloading the official Arc $PIN_VERSION build $PIN_BUILD release, about 440 MB."
+  say 'The download can be resumed if it is interrupted.'
+  if ! /usr/bin/curl --fail --location --continue-at - --progress-bar --output "$PIN_ZIP_PART" "$url"; then
+    PINNED_PROBLEM="the download did not complete"
+    return 1
+  fi
+  if [ "$(shasum -a 256 "$PIN_ZIP_PART" 2>/dev/null | awk '{print $1}')" != "$PIN_ZIP_SHA256" ]; then
+    rm -f "$PIN_ZIP_PART"
+    PINNED_PROBLEM="the downloaded zip does not match the pinned release SHA-256"
+    return 1
+  fi
+  mv "$PIN_ZIP_PART" "$PIN_ZIP_CACHE"
+  PIN_ZIP_PATH="$PIN_ZIP_CACHE"
+  say 'Download verified.'
+  return 0
+}
+
+PINNED_APP=""
+PINNED_PLANNED=0
+PINNED_FROM_ROLLBACK=0
+prepare_pinned_source() {
+  PINNED_APP=""
+  PINNED_PLANNED=0
+  PINNED_FROM_ROLLBACK=0
+
+  if [ "$DRY_RUN" = 1 ]; then
+    if cached_zip_valid; then
+      say "A verified pinned download is already saved at: $PIN_ZIP_CACHE"
+    elif [ "$OFFLINE" = 1 ]; then
+      PINNED_PROBLEM="offline mode was selected and no verified download is cached"
+      return 1
+    else
+      say "Dry run note: a real run would download the official Arc $PIN_VERSION build $PIN_BUILD release, about 440 MB."
+    fi
+    PINNED_APP="<verified pinned Arc $PIN_VERSION build $PIN_BUILD>"
+    PINNED_PLANNED=1
+    return 0
+  fi
+
+  if [ -d "$ROLLBACK" ] && validate_pinned_app "$ROLLBACK"; then
+    PINNED_APP="$ROLLBACK"
+    PINNED_FROM_ROLLBACK=1
+    say "Using the saved pinned Arc $PIN_VERSION build $PIN_BUILD as the original copy."
+    return 0
+  fi
+
+  prepare_pinned_zip || return 1
+  ensure_work
+  local extract_dir="$WORK/pinned-extract"
+  mkdir -p "$extract_dir"
+  say 'Extracting and checking the pinned Arc release.'
+  if ! ditto -x -k "$PIN_ZIP_PATH" "$extract_dir"; then
+    rm -rf "$extract_dir"
+    PINNED_PROBLEM="the pinned zip could not be extracted"
+    return 1
+  fi
+  if ! validate_pinned_app "$extract_dir/Arc.app"; then
+    rm -rf "$extract_dir"
+    PINNED_PROBLEM="the extracted pinned Arc failed verification: $CHECK_REASON"
+    return 1
+  fi
+  PINNED_APP="$extract_dir/Arc.app"
+  say "Pinned Arc $PIN_VERSION build $PIN_BUILD verified."
+  return 0
+}
+
 # An interrupted swap or move can leave a bundle under a hidden name in the
 # Applications folder; the original must be found again before anything else.
 recover_leftovers() {
-  local left
+  local left version build previous
   for left in "$DESTDIR"/.Arc\ Alive\ new.*.app "$DESTDIR"/.Arc\ Alive\ original\ restoring.*.app; do
     [ -d "$left" ] || continue
     if [ -f "$left/Contents/Resources/keepalive-install.txt" ]; then
       say "Removing a patched Arc left over from an interrupted run: $left"
       run rm -rf "$left"
-    elif [ ! -e "$ROLLBACK" ] && validate_stock_app "$left"; then
-      say "Recovering the original Arc left over from an interrupted run: $left"
-      run mkdir -p "$SUPPORT"
-      run mv "$left" "$ROLLBACK"
+    elif validate_stock_app "$left"; then
+      if [ ! -e "$ROLLBACK" ]; then
+        say "Recovering the original Arc left over from an interrupted run: $left"
+        run mkdir -p "$SUPPORT"
+        run mv "$left" "$ROLLBACK"
+      else
+        version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$left/Contents/Info.plist" 2>/dev/null || echo unknown)"
+        build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$left/Contents/Info.plist" 2>/dev/null || echo unknown)"
+        previous="$(unique_previous_path "$version-$build")"
+        say "Keeping the previous Arc left over from an interrupted run: $left"
+        run mkdir -p "$SUPPORT"
+        run mv "$left" "$previous"
+      fi
     else
       say "Note: $left was left over from an interrupted run. It was not changed."
     fi
@@ -146,16 +346,11 @@ lsregister() { [ -x "$LSREGISTER" ] && "$LSREGISTER" "$@" >/dev/null 2>&1 || tru
 
 say 'Arc Alive installer'
 say '==================='
-say 'This will keep your own copy of Arc working after Arc account services shut down.'
+say "This installer uses one tested build: Arc $PIN_VERSION build $PIN_BUILD."
+say 'It downloads the official release, verifies it, and uses it as the patching source whenever possible.'
 if [ "$DRY_RUN" = 1 ]; then say 'Dry run mode: checks run, but every change is only printed.'; fi
+if [ "$OFFLINE" = 1 ]; then say 'Offline mode: no download will be attempted.'; fi
 say ''
-
-for required in \
-  "$PAYLOAD/apply.sh" "$PAYLOAD/check-engine.sh" "$PAYLOAD/signing-identity.sh" \
-  "$PAYLOAD/config.default.json" "$PAYLOAD/ArcKeepAlive.dylib" \
-  "$PAYLOAD/bin/inject" "$PAYLOAD/bin/macho-scan" "$PAYLOAD/bin/keychain-grant" "$PAYLOAD/bin/app-swap"; do
-  [ -e "$required" ] || fail "the installer folder is incomplete. Keep every file from the zip together."
-done
 
 if [ "$DRY_RUN" = 1 ]; then
   printf 'DRY RUN: %q %q %q %q\n' xattr -dr com.apple.quarantine "$ROOT"
@@ -168,59 +363,73 @@ if [ -n "$ENGINE" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" 
 fi
 
 [ -d "$DESTDIR" ] || fail "$DESTDIR does not exist."
-mkdir -p "$HOME/Library/Application Support"
-if [ "$(stat -f %d "$DESTDIR")" != "$(stat -f %d "$HOME/Library/Application Support")" ]; then
+HOME_VOLUME_PATH="$HOME/Library/Application Support"
+if [ "$DRY_RUN" = 1 ] && [ ! -d "$HOME_VOLUME_PATH" ]; then
+  HOME_VOLUME_PATH="$HOME"
+else
+  mkdir -p "$HOME_VOLUME_PATH"
+fi
+if [ "$(stat -f %d "$DESTDIR")" != "$(stat -f %d "$HOME_VOLUME_PATH")" ]; then
   fail "$DESTDIR and your home folder are on different disks. This installer only supports the usual setup where both are on the same disk. Nothing was changed."
 fi
 
 recover_leftovers
 
 MODE=""
-SOURCE=""
-PARKED=""
+USER_APP=""
+USER_VERSION=""
+USER_BUILD=""
+PRISTINE_CANDIDATE=""
 if [ -f "$DESTAPP/Contents/Resources/keepalive-install.txt" ]; then
   MODE="upgrade"
   [ -d "$ROLLBACK" ] || fail "Arc Alive is installed, but the saved original Arc is missing at $ROLLBACK."
   validate_stock_app "$ROLLBACK" || fail "the saved original Arc is damaged: $CHECK_REASON"
-  SOURCE="$ROLLBACK"
-  installed_engine="$(engine_version_of_app "$DESTAPP")"
-  if [ -n "$ENGINE" ]; then
-    new_engine="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ENGINE/Versions/A/Resources/Info.plist" 2>/dev/null || true)"
-  else
-    new_engine="$(engine_version_of_app "$SOURCE")"
-  fi
-  if [ -n "$installed_engine" ] && version_lt "$new_engine" "$installed_engine"; then
-    fail "Arc Alive is installed with Chromium engine $installed_engine, and this package would replace it with the older engine $new_engine. An older engine can discard saved form data, addresses, cards and custom search engines from your profile. Use the newer Arc Alive package instead. Nothing was changed."
-  fi
+  USER_APP="$DESTAPP"
+  PRISTINE_CANDIDATE="$ROLLBACK"
   say 'Found an existing Arc Alive installation. This run will update it in place.'
 elif [ -e "$DESTAPP" ]; then
-  validate_stock_app "$DESTAPP" || fail "Arc at $DESTAPP cannot be used because $CHECK_REASON. Install a supported official Arc first, or move that app away and rerun this installer."
   MODE="install"
-  SOURCE="$DESTAPP"
-  [ ! -e "$ROLLBACK" ] || PARKED="$SUPPORT/Arc-original saved $STAMP.app"
+  USER_APP="$DESTAPP"
+  PRISTINE_CANDIDATE="$DESTAPP"
 else
-  if [ -z "$APP_OVERRIDE" ]; then
-    APP_OVERRIDE="$(prompt_for_app)" || fail "no Arc app was provided. Nothing was changed."
-  fi
-  validate_stock_app "$APP_OVERRIDE" || fail "the dragged app cannot be used because $CHECK_REASON."
   MODE="install-copy"
-  SOURCE="$APP_OVERRIDE"
-  [ ! -e "$ROLLBACK" ] || PARKED="$SUPPORT/Arc-original saved $STAMP.app"
-fi
-say "Using Arc: $SOURCE"
-
-if [ -n "$ENGINE" ]; then
-  say 'Checking the replacement Chromium engine. No files are being changed yet.'
-  ENGINE_CHECK="$("$PAYLOAD/check-engine.sh" "$ENGINE" "$SOURCE/Contents/MacOS/Arc" 2>&1)" || {
-    ENGINE_CHECK_DETAIL="$(printf '%s\n' "$ENGINE_CHECK" | sed -n 's/^    FAIL  //p' | head -n 1)"
-    [ -n "$ENGINE_CHECK_DETAIL" ] || ENGINE_CHECK_DETAIL="$(printf '%s\n' "$ENGINE_CHECK" | tail -n 1)"
-    [ -n "$ENGINE_CHECK_DETAIL" ] || ENGINE_CHECK_DETAIL="no details were printed"
-    fail "the bundled replacement engine failed its safety checks: $ENGINE_CHECK_DETAIL"
-  }
-  say 'Engine check passed.'
+  if [ -n "$APP_OVERRIDE" ]; then
+    USER_APP="$APP_OVERRIDE"
+    PRISTINE_CANDIDATE="$APP_OVERRIDE"
+  fi
 fi
 
-wait_for_arc_quit
+if [ -n "$USER_APP" ]; then
+  if ! app_meta "$USER_APP"; then
+    fail "Arc at $USER_APP cannot be inspected, so I cannot tell whether it is newer than the pinned tested build. Nothing was changed."
+  fi
+  [ "$META_ID" = "company.thebrowser.Browser" ] ||
+    fail "the app at $USER_APP is not Arc, so it will not be replaced. Move it away and rerun this installer. Nothing was changed."
+  USER_VERSION="$META_VERSION"
+  USER_BUILD="$META_BUILD"
+  case "$USER_BUILD" in
+    *[!0-9]*|"")
+      fail "Arc at $USER_APP has an unreadable build number, so I cannot tell whether it is newer than the pinned tested build. Nothing was changed."
+      ;;
+  esac
+fi
+
+SOURCE=""
+SOURCE_KIND=""
+SOURCE_VERSION="$PIN_VERSION"
+SOURCE_BUILD="$PIN_BUILD"
+
+if [ -n "$USER_BUILD" ] && [ "$USER_BUILD" -gt "$PIN_BUILD" ]; then
+  if [ -n "$PRISTINE_CANDIDATE" ] && validate_stock_app "$PRISTINE_CANDIDATE" && [ "$CHECK_BUILD" = "$USER_BUILD" ]; then
+    SOURCE="$PRISTINE_CANDIDATE"
+    SOURCE_KIND="local"
+    SOURCE_VERSION="$CHECK_VERSION"
+    SOURCE_BUILD="$CHECK_BUILD"
+    say "Your Arc $USER_VERSION build $USER_BUILD is newer than the pinned build and is a known-good release, so it will be used instead of downloading."
+  else
+    fail "Arc $USER_VERSION build $USER_BUILD is newer than the pinned Arc $PIN_VERSION build $PIN_BUILD, but it is not a known-good untouched release. A newer Arc was released and this installer needs an update. Nothing was changed."
+  fi
+fi
 
 STATE="$PROFILE/StorableAuthState.json"
 if [ ! -f "$STATE" ]; then
@@ -228,30 +437,123 @@ if [ ! -f "$STATE" ]; then
 fi
 say 'Found your saved Arc sign-in.'
 
+if [ -z "$SOURCE" ]; then
+  if prepare_pinned_source; then
+    SOURCE="$PINNED_APP"
+    SOURCE_KIND="pinned"
+    SOURCE_VERSION="$PIN_VERSION"
+    SOURCE_BUILD="$PIN_BUILD"
+  else
+    FALLBACK_CANDIDATE="$PRISTINE_CANDIDATE"
+    if [ -z "$FALLBACK_CANDIDATE" ] && [ -z "$APP_OVERRIDE" ]; then
+      FALLBACK_CANDIDATE="$(prompt_for_app)" || FALLBACK_CANDIDATE=""
+    fi
+    if [ -n "$FALLBACK_CANDIDATE" ] && validate_stock_app "$FALLBACK_CANDIDATE"; then
+      SOURCE="$FALLBACK_CANDIDATE"
+      SOURCE_KIND="local"
+      SOURCE_VERSION="$CHECK_VERSION"
+      SOURCE_BUILD="$CHECK_BUILD"
+      say "The pinned Arc $PIN_VERSION build $PIN_BUILD could not be used: $PINNED_PROBLEM."
+      say "Using your untouched known-good Arc $SOURCE_VERSION build $SOURCE_BUILD instead."
+    else
+      FALLBACK_REASON="no usable Arc app was found"
+      if [ -n "$FALLBACK_CANDIDATE" ]; then FALLBACK_REASON="$CHECK_REASON"; fi
+      fail "the pinned Arc $PIN_VERSION build $PIN_BUILD could not be used: $PINNED_PROBLEM. Your existing Arc cannot be used instead because $FALLBACK_REASON. Nothing was changed."
+    fi
+  fi
+fi
+
+if [ "$SOURCE_KIND" = "pinned" ]; then
+  say "Using pinned Arc $SOURCE_VERSION build $SOURCE_BUILD as the patching source."
+else
+  say "Using Arc: $SOURCE"
+fi
+
+if [ "$MODE" = "upgrade" ]; then
+  installed_engine="$(engine_version_of_app "$DESTAPP")"
+  if [ -n "$ENGINE" ]; then
+    new_engine="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ENGINE/Versions/A/Resources/Info.plist" 2>/dev/null || true)"
+  elif [ "$PINNED_PLANNED" = 1 ]; then
+    new_engine=""
+  else
+    new_engine="$(engine_version_of_app "$SOURCE")"
+  fi
+  if [ -n "$installed_engine" ] && [ -n "$new_engine" ] && version_lt "$new_engine" "$installed_engine"; then
+    fail "Arc Alive is installed with Chromium engine $installed_engine, and this package would replace it with the older engine $new_engine. An older engine can discard saved form data, addresses, cards and custom search engines from your profile. Use the newer Arc Alive package instead. Nothing was changed."
+  fi
+fi
+
+if [ -n "$ENGINE" ]; then
+  if [ "$PINNED_PLANNED" = 1 ]; then
+    say 'Dry run note: the replacement Chromium engine would be checked against the verified pinned Arc build.'
+  else
+    say 'Checking the replacement Chromium engine. No files are being changed yet.'
+    ENGINE_CHECK="$("$PAYLOAD/check-engine.sh" "$ENGINE" "$SOURCE/Contents/MacOS/Arc" 2>&1)" || {
+      ENGINE_CHECK_DETAIL="$(printf '%s\n' "$ENGINE_CHECK" | sed -n 's/^    FAIL  //p' | head -n 1)"
+      [ -n "$ENGINE_CHECK_DETAIL" ] || ENGINE_CHECK_DETAIL="$(printf '%s\n' "$ENGINE_CHECK" | tail -n 1)"
+      [ -n "$ENGINE_CHECK_DETAIL" ] || ENGINE_CHECK_DETAIL="no details were printed"
+      fail "the bundled replacement engine failed its safety checks: $ENGINE_CHECK_DETAIL"
+    }
+    say 'Engine check passed.'
+  fi
+fi
+
+wait_for_arc_quit
+
 [ -w "$DESTDIR" ] || fail "this user cannot write to $DESTDIR. Run this installer from an administrator account."
 
 PROFILE_KB="$(du -sk "$PROFILE" 2>/dev/null | awk '{print $1}' || true)"
-APP_KB="$(du -sk "$SOURCE" 2>/dev/null | awk '{print $1}' || true)"
+if [ -d "$SOURCE" ]; then
+  APP_KB="$(du -sk "$SOURCE" 2>/dev/null | awk '{print $1}' || true)"
+else
+  APP_KB=1500000
+fi
 FREE_KB="$(df -kP "$HOME" 2>/dev/null | awk 'NR==2 {print $4}' || true)"
 PROFILE_KB="${PROFILE_KB:-0}"
-APP_KB="${APP_KB:-0}"
+APP_KB="${APP_KB:-1500000}"
 FREE_KB="${FREE_KB:-0}"
 EXTRA_APP=1
-[ "$MODE" = "install-copy" ] && EXTRA_APP=2
+if [ "$MODE" = "install-copy" ] && [ "$SOURCE_KIND" = "local" ]; then EXTRA_APP=2; fi
+if [ "$PINNED_PLANNED" = 1 ]; then EXTRA_APP=3; fi
 NEED_KB=$((PROFILE_KB + APP_KB * EXTRA_APP + 1048576))
-[ "$FREE_KB" -ge "$NEED_KB" ] || fail "not enough free disk space. About $((NEED_KB / 1024)) MB is needed for the safety backup and patched copy, but only $((FREE_KB / 1024)) MB is free."
+[ "$FREE_KB" -ge "$NEED_KB" ] || fail "not enough free disk space. About $((NEED_KB / 1024)) MB is needed for the download, safety backup and patched copy, but only $((FREE_KB / 1024)) MB is free."
 
 BACKUP_ROOT="$SUPPORT/Profile Backups"
 BACKUP="$BACKUP_ROOT/Arc profile backup $STAMP"
 HIDDEN="$DESTDIR/.Arc Alive new.$$.app"
+PARKED=""
+if [ -e "$ROLLBACK" ] && { [ "$SOURCE_KIND" != "pinned" ] || [ "$PINNED_FROM_ROLLBACK" != 1 ]; }; then
+  if [ "$MODE" != "upgrade" ]; then
+    PARKED="$(unique_parked_path)"
+  elif [ "$SOURCE_KIND" = "pinned" ]; then
+    PARKED="$(unique_parked_path)"
+  fi
+fi
+PREVIOUS_APP=""
+if [ "$MODE" = "install" ] && [ "$SOURCE_KIND" = "pinned" ]; then
+  PREVIOUS_APP="$(unique_previous_path "$USER_VERSION")"
+fi
 
 say ''
 say 'Ready to install. Here is what will happen:'
 say "  1. Your Arc data will be backed up to: $BACKUP"
-say '  2. A patched copy will be built and checked away from Applications.'
+if [ "$SOURCE_KIND" = "pinned" ]; then
+  say "  2. A patched copy of pinned Arc $SOURCE_VERSION build $SOURCE_BUILD will be built and checked away from Applications."
+else
+  say "  2. A patched copy of your Arc $SOURCE_VERSION build $SOURCE_BUILD will be built and checked away from Applications."
+fi
 say "  3. $DESTAPP will become the patched copy."
 if [ "$MODE" = "upgrade" ]; then
-  say '  4. Your saved original Arc will stay in place for uninstalling.'
+  if [ "$SOURCE_KIND" = "pinned" ] && [ "$PINNED_FROM_ROLLBACK" != 1 ]; then
+    say "  4. The pinned original Arc will replace the older saved original at: $ROLLBACK"
+  else
+    say '  4. Your saved original Arc will stay in place for uninstalling.'
+  fi
+elif [ "$SOURCE_KIND" = "pinned" ]; then
+  say "  4. The verified pinned original Arc will be saved for uninstalling at: $ROLLBACK"
+  if [ -n "$PREVIOUS_APP" ]; then
+    say "  5. Your previous Arc will be kept at: $PREVIOUS_APP"
+  fi
 elif [ "$MODE" = "install-copy" ]; then
   say "  4. A copy of the untouched official Arc will be saved at: $ROLLBACK"
 else
@@ -260,7 +562,7 @@ fi
 [ -z "$PARKED" ] || say "  An older saved copy of the original Arc will be renamed to: $PARKED"
 say 'Nothing outside your home folder is written except Arc.app in Applications.'
 printf '\nPress Return to continue, or close this window to stop: '
-IFS= read -r _ || fail "stopped before any change was made."
+IFS= read -r _ || fail "stopped before Arc was changed."
 
 say ''
 say 'Step 1 of 4: backing up your Arc data.'
@@ -272,7 +574,11 @@ say ''
 say 'Step 2 of 4: building and checking the patched copy.'
 if [ "$DRY_RUN" = 1 ]; then
   run mkdir -p "$SUPPORT"
-  printf 'DRY RUN: copy the official Arc to a temporary folder\n'
+  if [ "$SOURCE_KIND" = "pinned" ]; then
+    printf 'DRY RUN: verify and extract the pinned Arc download\n'
+  else
+    printf 'DRY RUN: copy the official Arc to a temporary folder\n'
+  fi
   [ -z "$ENGINE" ] || printf 'DRY RUN: replace its engine with %q\n' "$ENGINE"
   printf 'DRY RUN: copy ArcKeepAlive.dylib into the copy and add its load command\n'
   printf 'DRY RUN: remove quarantine attributes and the obsolete provisioning profile\n'
@@ -280,8 +586,7 @@ if [ "$DRY_RUN" = 1 ]; then
   printf 'DRY RUN: sign all nested binaries, sign the app and verify the signature\n'
   printf 'DRY RUN: write the default Arc Alive configuration if none exists\n'
 else
-  mkdir -p "$SUPPORT"
-  WORK="$(mktemp -d "$SUPPORT/build.XXXXXX")"
+  ensure_work
   ARCCORE="$ENGINE" KEEPALIVE_SKIP_KEYCHAIN_GRANT=1 "$PAYLOAD/apply.sh" "$SOURCE" "$WORK/Arc.app" ||
     fail "building the patched copy failed. Arc in Applications was not changed."
 fi
@@ -292,7 +597,9 @@ say ''
 say 'Step 3 of 4: putting the patched copy in Applications.'
 if [ "$DRY_RUN" = 1 ]; then
   [ -z "$PARKED" ] || run mv "$ROLLBACK" "$PARKED"
-  if [ "$MODE" = "install-copy" ]; then
+  if [ "$SOURCE_KIND" = "pinned" ] && [ "$PINNED_FROM_ROLLBACK" != 1 ]; then
+    run mv '<verified pinned Arc.app>' "$ROLLBACK"
+  elif [ "$MODE" = "install-copy" ]; then
     run ditto "$SOURCE" '<temporary copy of the original Arc>'
     run mv '<temporary copy of the original Arc>' "$ROLLBACK"
   fi
@@ -307,7 +614,10 @@ else
     mv "$ROLLBACK" "$PARKED" || fail "the older saved copy of the original Arc at $ROLLBACK could not be renamed. Arc was not changed."
     say "Older saved original renamed to: $PARKED"
   fi
-  if [ "$MODE" = "install-copy" ]; then
+  if [ "$SOURCE_KIND" = "pinned" ] && [ "$PINNED_FROM_ROLLBACK" != 1 ]; then
+    mv "$SOURCE" "$ROLLBACK" || fail "the verified pinned Arc could not be saved for uninstalling. Arc was not changed."
+    SOURCE="$ROLLBACK"
+  elif [ "$MODE" = "install-copy" ] && [ "$SOURCE_KIND" = "local" ]; then
     ditto "$SOURCE" "$WORK/original.app" || fail "the original Arc could not be copied, for example because the disk is full. Arc was not changed."
     mv "$WORK/original.app" "$ROLLBACK"
   fi
@@ -332,6 +642,21 @@ if [ "$MODE" = "upgrade" ]; then
   fi
 elif [ "$MODE" = "install-copy" ]; then
   say "Original Arc saved at: $ROLLBACK"
+elif [ "$SOURCE_KIND" = "pinned" ]; then
+  if [ "$DRY_RUN" = 1 ]; then
+    [ -z "$PREVIOUS_APP" ] || run mv "$HIDDEN" "$PREVIOUS_APP"
+  else
+    if ! mv "$HIDDEN" "$PREVIOUS_APP"; then
+      say 'Your previous Arc could not be moved to its safety copy. Restoring the unchanged Arc.'
+      if "$PAYLOAD/bin/app-swap" "$DESTAPP" "$HIDDEN"; then
+        mv "$HIDDEN" "$WORK/patched-not-installed.app" 2>/dev/null || true
+        fail "installation was not completed because your previous Arc could not be kept. The unchanged Arc was restored."
+      fi
+      fail "installation was not completed because your previous Arc could not be kept. The patched Arc is in Applications and your previous Arc is at $HIDDEN. Rerunning this installer moves it to its safety copy."
+    fi
+    say "Your previous Arc was kept at: $PREVIOUS_APP"
+  fi
+  say "Pinned original Arc saved at: $ROLLBACK"
 else
   if [ "$DRY_RUN" = 1 ]; then
     run mv "$HIDDEN" "$ROLLBACK"
@@ -349,6 +674,7 @@ fi
 if [ "$DRY_RUN" != 1 ]; then
   lsregister -u "$ROLLBACK"
   [ -z "$PARKED" ] || lsregister -u "$PARKED"
+  [ -z "$PREVIOUS_APP" ] || lsregister -u "$PREVIOUS_APP"
   lsregister -f "$DESTAPP"
 fi
 
@@ -379,6 +705,10 @@ else
   say 'Arc Alive is installed.'
   say 'Open Arc exactly as before, from the Dock or Spotlight. It is still called Arc.'
   say "Original Arc saved at: $ROLLBACK"
+  if [ -n "$PREVIOUS_APP" ]; then say "Previous Arc saved at: $PREVIOUS_APP"; fi
+  if [ "$SOURCE_KIND" = "pinned" ] && [ "$PINNED_FROM_ROLLBACK" != 1 ]; then
+    say "Pinned download kept for reruns at: $PIN_ZIP_CACHE"
+  fi
   say "Arc data backup saved at: $BACKUP"
   if [ -n "$ENGINE" ]; then
     engine_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ENGINE/Versions/A/Resources/Info.plist" 2>/dev/null || echo unknown)"
