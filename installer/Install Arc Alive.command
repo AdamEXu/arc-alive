@@ -376,15 +376,21 @@ prepare_pinned_zip() {
   local url
   url="${KEEPALIVE_DOWNLOAD_URL:-$PIN_URL}"
   mkdir -p "$PIN_DOWNLOAD_DIR" || { PINNED_PROBLEM="the download temporary folder could not be created"; return 1; }
-  say "Downloading the official Arc $PIN_VERSION build $PIN_BUILD release, about 440 MB."
-  say 'The download can be resumed if it is interrupted.'
-  if ! /usr/bin/curl --fail --location --continue-at - --progress-bar --output "$PIN_ZIP_PART" "$url"; then
-    if [ ! -s "$PIN_ZIP_PART" ]; then
-      rm -f "$PIN_ZIP_PART"
-      rmdir "$PIN_DOWNLOAD_DIR" 2>/dev/null || true
+  # A run stopped between the end of the download and the move leaves a
+  # complete part file; asking the server to resume past its end can fail.
+  if [ -s "$PIN_ZIP_PART" ] && [ "$(shasum -a 256 "$PIN_ZIP_PART" 2>/dev/null | awk '{print $1}')" = "$PIN_ZIP_SHA256" ]; then
+    say 'An earlier run had already finished the download.'
+  else
+    say "Downloading the official Arc $PIN_VERSION build $PIN_BUILD release, about 440 MB."
+    say 'The download can be resumed if it is interrupted.'
+    if ! /usr/bin/curl --fail --location --continue-at - --progress-bar --output "$PIN_ZIP_PART" "$url"; then
+      if [ ! -s "$PIN_ZIP_PART" ]; then
+        rm -f "$PIN_ZIP_PART"
+        rmdir "$PIN_DOWNLOAD_DIR" 2>/dev/null || true
+      fi
+      PINNED_PROBLEM="the download did not complete"
+      return 1
     fi
-    PINNED_PROBLEM="the download did not complete"
-    return 1
   fi
   if [ "$(shasum -a 256 "$PIN_ZIP_PART" 2>/dev/null | awk '{print $1}')" != "$PIN_ZIP_SHA256" ]; then
     rm -f "$PIN_ZIP_PART"
