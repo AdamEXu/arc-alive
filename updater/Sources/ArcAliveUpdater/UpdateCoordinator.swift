@@ -131,6 +131,7 @@ public final class UpdateCoordinator {
     public let layout: StoreLayout
     public var options: UpdaterOptions
     var crashFaultPoint: FaultPoint?
+    var availableCapacityOverride: UInt64?
 
     public init(storeRoot: URL, options: UpdaterOptions = UpdaterOptions()) {
         layout = StoreLayout(root: storeRoot)
@@ -280,7 +281,7 @@ public final class UpdateCoordinator {
                 extractDirectory: transactionDirectory.appendingPathComponent("extracted-runtime-\(candidate.runtime.serial)", isDirectory: true).path
             ))
         }
-        let available = FileUtilities.volumeAvailableCapacity(at: layout.root)
+        let available = availableCapacityOverride ?? FileUtilities.volumeAvailableCapacity(at: layout.root)
         guard available >= requiredSpace else {
             throw UpdaterError.notEnoughDiskSpace(required: requiredSpace, available: available)
         }

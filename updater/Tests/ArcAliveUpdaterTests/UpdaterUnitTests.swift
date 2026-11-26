@@ -1,0 +1,109 @@
+import Foundation
+import Testing
+import ArcAliveUpdateCore
+@testable import ArcAliveUpdater
+
+@Suite struct UpdaterUnitTests {
+    @Test
+    func httpsRequiredExceptExplicitLocalhostOverride() throws {
+        requireNoThrow(try HTTPClient.validatedURL("https://arc.axu.dev/v1/stable.json", allowInsecureLocalhost: false))
+        requireThrows(try HTTPClient.validatedURL("http://arc.axu.dev/v1/stable.json", allowInsecureLocalhost: false))
+        requireThrows(try HTTPClient.validatedURL("http://example.com/asset.zip", allowInsecureLocalhost: true))
+        requireNoThrow(try HTTPClient.validatedURL("http://127.0.0.1:8080/asset.zip", allowInsecureLocalhost: true))
+        requireNoThrow(try HTTPClient.validatedURL("http://localhost:8080/stable.json", allowInsecureLocalhost: true))
+        requireThrows(try HTTPClient.validatedURL("http://localhost:8080/stable.json", allowInsecureLocalhost: false))
+    }
+
+    @Test
+    func githubAPIHostIsAlwaysRejected() {
+        requireThrows(try HTTPClient.validatedURL("https://api.github.com/repos/example/example/releases", allowInsecureLocalhost: true)) { error in
+            requireEqual(String(describing: error), String(describing: UpdaterError.forbiddenHost("api.github.com")))
+        }
+    }
+
+    @Test
+    func stateRoundTripsPerChannelHighWaterMarks() throws {
+        let root = try makeTempDirectory("state-roundtrip")
+        let layout = StoreLayout(root: root)
+        var state = UpdateState()
+        state.phase = .staged
+        state.stagedGeneration = 7
+        state.channels["stable"] = ChannelTrustState(highestManifestSerial: 12, highestDelegationVersion: 3)
+        state.channels["beta"] = ChannelTrustState(highestManifestSerial: 30, highestDelegationVersion: 3)
+        try StateStore.saveState(state, layout: layout)
+        let loaded = try StateStore.loadState(layout: layout)
+        requireEqual(loaded.channels["stable"]?.highestManifestSerial, 12)
+        requireEqual(loaded.channels["beta"]?.highestManifestSerial, 30)
+        requireEqual(loaded.stagedGeneration, 7)
+    }
+
+    @Test
+    func statusIsMachineReadableWhenEncoded() throws {
+        let root = try makeTempDirectory("status-json")
+        try seedStore(root: root)
+        let coordinator = UpdateCoordinator(storeRoot: root)
+        let status = try coordinator.status()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let object = try JSONSerialization.jsonObject(with: encoder.encode(status)) as? [String: Any]
+        requireEqual(object?["schema"] as? Int, 1)
+        requireEqual(object?["state"] as? String, "idle")
+        requireEqual(object?["installed_engine_serial"] as? UInt64, 1_000)
+    }
+
+    @Test
+    func atomicWriteReplacesExistingState() throws {
+        let root = try makeTempDirectory("atomic")
+        let file = root.appendingPathComponent("value.json")
+        try AtomicFileWriter.write(Data("{\"one\":1}".utf8), to: file)
+        try AtomicFileWriter.write(Data("{\"two\":2}".utf8), to: file)
+        let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+        requireEqual(text, "{\"two\":2}")
+    }
+
+    @Test
+    func unsignedEngineFailsProductionSignatureVerification() async throws {
+        let fixture = try makeEndToEndFixture(name: "unsigned-reject")
+        defer { fixture.server.stop() }
+        let unsignedRoot = try makeTempDirectory("unsigned-engine")
+        let engineFixture = try FixtureFactory.createSignedEngineFixture(in: unsignedRoot)
+        try requireProcess("/usr/bin/codesign", ["--remove-signature", engineFixture.framework.path])
+        let payload = unsignedRoot.appendingPathComponent("unsigned-payload", isDirectory: true)
+        try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: engineFixture.framework, to: payload.appendingPathComponent("ArcCore.framework"))
+        let unsignedAsset = try FixtureFactory.packagePayload(payload: payload, into: fixture.serverRoot, name: "engine.zip", certificateSHA1: engineFixture.certificateSHA1)
+        _ = unsignedAsset
+        let runtimeAsset = fixture.runtimeAsset
+        let engineJSON = ManifestFactory.asset(
+            urls: [fixture.server.url("engine.zip")],
+            size: unsignedAsset.size,
+            sha256: unsignedAsset.sha256,
+            unpackedSize: unsignedAsset.unpackedSize,
+            treeSHA256: unsignedAsset.treeSHA256,
+            certificateSHA1: unsignedAsset.certificateSHA1
+        )
+        let runtimeJSON = ManifestFactory.asset(
+            urls: [fixture.server.url("runtime.zip")],
+            size: runtimeAsset.size,
+            sha256: runtimeAsset.sha256,
+            unpackedSize: runtimeAsset.unpackedSize,
+            treeSHA256: runtimeAsset.treeSHA256,
+            certificateSHA1: runtimeAsset.certificateSHA1
+        )
+        let manifest = ManifestFactory.manifest(
+            serial: 2_026_112_602,
+            engineSerial: 2_026_112_601,
+            runtimeSerial: 14,
+            engines: [ManifestFactory.engine(serial: 2_026_112_601, chromium: "159.0.8154.34", asset: engineJSON)],
+            runtimes: [ManifestFactory.runtime(serial: 14, asset: runtimeJSON)]
+        )
+        try fixture.writeManifest(ManifestFactory.signedEnvelope(keys: fixture.keys, manifest: manifest))
+        do {
+            _ = try await fixture.coordinator().check(manual: true)
+            Issue.record("unsigned engine should fail verification")
+        } catch {
+            requireTrue(String(describing: error).contains("codesign") || String(describing: error).contains("failed"), "unexpected error \(error)")
+        }
+    }
+}
