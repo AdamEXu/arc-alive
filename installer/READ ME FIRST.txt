@@ -1,43 +1,11 @@
-READ ME FIRST
+Arc Alive keeps Arc working after Arc's servers shut down.
 
-Arc Alive patches one pinned, tested copy of Arc so it can keep working after Arc's account services shut down. It does not include Arc itself. Unless a verified copy is already cached, the installer downloads the official Arc 1.174.3 release, about 440 MB compressed, and checks it before changing anything.
+Before you start: open Arc, make sure you are signed in, then quit Arc. Do this before December 22, 2026.
 
-Before you start:
+1. Double-click "Install Arc Alive.command". When macOS says it cannot be opened, click Done (not Move to Trash).
+2. Open System Settings > Privacy & Security, scroll down, click Open Anyway, then click Open Anyway again. Enter your Mac password if asked.
+3. In the Terminal window, press Return. If asked, type your Mac password and press Return (typing is hidden). If macOS asks about your Downloads folder, click Allow.
+4. When it says Done, open Arc as usual.
 
-The pinned build is Arc 1.174.3. Arc 1.170.0 through 1.174.3 are known-good fallback versions if the official download is unavailable. If your Arc is newer, check for a newer Arc Alive release instead of patching it.
-
-1. Open Arc normally and make sure you are signed in.
-2. Quit Arc with Arc > Quit Arc.
-3. Do this before December 22, 2026. Installing before that date is best: after Arc's servers shut down, an unsigned copy cannot gain a signed-in profile, and the official download server may no longer be available.
-4. Keep every file in this folder together.
-
-Opening the installer the first time:
-
-This download is not notarized yet. On macOS 15, right-click or Control-click > Open usually does not work. Do this instead:
-
-1. Open "Install Arc Alive.command" once. When macOS says it was not opened, choose Done. Do not choose "Move to Trash"; that button is highlighted.
-2. Open System Settings > Privacy & Security, scroll down toward the bottom, and choose "Open Anyway" for the installer.
-3. In the next dialog choose "Open Anyway". Do not choose "Move to Trash"; that button is highlighted again. Enter the administrator password if macOS asks.
-4. The installer then opens in Terminal. If macOS asks whether Terminal may access files in your Downloads folder, choose Allow. "Don't Allow" is highlighted, so read the buttons before clicking.
-
-On older macOS versions, right-click or Control-click "Install Arc Alive.command" and choose Open if the steps above are not needed.
-
-A Terminal window will open and explain each step.
-
-If the installer says macOS is not letting Terminal change Arc.app, open System Settings > Privacy & Security > App Management, turn on Terminal, choose Quit & Reopen when macOS asks, and run the installer again.
-
-What you will see:
-
-- The installer downloads and verifies about 440 MB from releases.arc.net unless a verified download is already cached. The download can resume if it is interrupted. If the download or its checks fail, the installer can use your existing Arc only when it exactly matches a known-good release; otherwise it stops without changing Arc. It also checks your saved sign-in, free disk space and the replacement engine if one is included.
-- It asks you to press Return before it changes Arc or your Arc data. The download cache may already have been written, but Arc itself is still untouched.
-- It backs up your Arc data first and tells you exactly where.
-- The Terminal window may ask for your login keychain password, normally your Mac login password, once or twice. Type it and press Return; nothing is shown while you type. These prompts let the installer sign the patched copy locally and let it keep reading your existing Arc cookies, passwords and protected settings. The password is never shown or saved by the installer.
-- The original used for the installation is kept for uninstalling. When the pinned download replaces your existing Arc, that previous Arc.app is also kept in the Arc Alive folder, so nothing of yours is lost.
-- At the end, open Arc exactly as before from the Dock or Spotlight. It is still called Arc.
-- If the window was closed or the Mac turned off in the middle, just run the installer again. It finds and puts back anything left over from the interrupted run.
-
-To undo the installation, double-click "Uninstall Arc Alive.command" in this same folder. The uninstaller restores the untouched official Arc. It does not delete your Arc profile or the backups made during installation.
-
-Important rollback note:
-
-If this package includes a newer Chromium engine and you later uninstall back to the official engine, Arc can lose form autocomplete entries, saved addresses and cards, and custom search engines because the newer engine upgrades a profile database. The installer backs up your profile first so that data can be restored if needed.
+To undo, open "Uninstall Arc Alive.command" the same way.
+Keep all files in this folder together.
