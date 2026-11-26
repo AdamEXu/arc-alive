@@ -125,11 +125,7 @@ validate_stock_app() {
   [ -n "$expected" ] || { CHECK_REASON="Arc $CHECK_VERSION ($CHECK_BUILD) is not a known-good release"; return 1; }
   CHECK_SUM="$(sha256_of "$app/Contents/MacOS/Arc")"
   [ "$CHECK_SUM" = "$expected" ] || { CHECK_REASON="executable SHA-256 $CHECK_SUM does not match $expected"; return 1; }
-  if ! codesign --verify --deep --strict -R="$TBC_REQUIREMENT" "$app"; then
-    # Finder metadata added after installation is outside the sealed bundle but
-    # makes --strict fail; the deep check still validates every sealed resource.
-    codesign --verify --deep -R="$TBC_REQUIREMENT" "$app" || { CHECK_REASON="The Browser Company signature is not intact"; return 1; }
-  fi
+  verify_signature -R="$TBC_REQUIREMENT" "$app" || { CHECK_REASON="The Browser Company signature is not intact"; return 1; }
   log "verified official Arc $CHECK_VERSION ($CHECK_BUILD) at $app, executable SHA-256 $CHECK_SUM"
 }
 
@@ -213,7 +209,7 @@ recover_leftovers() {
     elif [ "$(app_value "$left" CFBundleIdentifier)" = "company.thebrowser.Browser" ]; then
       if [ ! -e "$DESTAPP" ]; then
         log "moving leftover $left back to $DESTAPP"
-        mv "$left" "$DESTAPP"
+        mv "$left" "$DESTAPP" || log "could not move it back"
       else
         trash_app "$left" "Arc (replaced)" || true
       fi
@@ -419,6 +415,12 @@ engine_tree_of_app() {
 framework_tree_hash() {
   (cd "$1" && { find . -type l -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' l; do echo "link $l -> $(readlink "$l")"; done
     find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256; } | shasum -a 256 | awk '{print $1}')
+}
+
+# Finder metadata added after installation is outside the sealed bundle but
+# makes --strict fail; the deep check still validates every sealed resource.
+verify_signature() {
+  codesign --verify --deep --strict "$@" || codesign --verify --deep "$@"
 }
 
 version_lt() {
