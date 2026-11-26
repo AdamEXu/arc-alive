@@ -319,7 +319,11 @@ EOF_BACKUPS
 
 preflight_app_management() {
   [ -d "$DESTAPP/Contents" ] || return 0
-  local probe="$DESTAPP/Contents/.Arc Alive write test.$$.tmp"
+  local probe="$DESTAPP/Contents/.Arc Alive write test.$$.tmp" stale
+  # A probe left by a run killed in between would break the bundle's seal.
+  for stale in "$DESTAPP/Contents/.Arc Alive write test."*.tmp; do
+    [ ! -e "$stale" ] || rm -f "$stale" 2>/dev/null || true
+  done
   if touch "$probe" 2>/dev/null; then
     rm -f "$probe" 2>/dev/null || true
     return 0
