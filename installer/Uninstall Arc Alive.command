@@ -72,9 +72,6 @@ if [ -n "$OFFICIAL" ]; then
   lsregister -f "$DESTAPP"
   remove_support_files
   say "Done. Arc is back to the official version."
-  if [ "$HAD_ENGINE" = 1 ] && has_profile_backup; then
-    say "If Arc lost saved addresses or search shortcuts, a backup from before Arc Alive is in $(pretty_path "$BACKUP_ROOT")."
-  fi
 else
   trash_app "$DESTAPP" "Arc Alive" || fail "Arc Alive could not be moved to the Trash."
   remove_support_files

@@ -378,29 +378,6 @@ undo_place_app() {
   [ -n "$SWAPPED_OUT" ] && "$PAYLOAD/bin/app-swap" "$DESTAPP" "$SWAPPED_OUT"
 }
 
-has_profile_backup() {
-  local b
-  for b in "$BACKUP_ROOT"/Arc\ profile\ backup\ *; do
-    [ -d "$b" ] && { PROFILE_BACKUP="$b"; return 0; }
-  done
-  return 1
-}
-
-# One copy of the profile, cloned on APFS so it costs no time or space until
-# the profile changes.
-backup_profile() {
-  local tmp="$BACKUP_ROOT/.incomplete backup $STAMP"
-  PROFILE_BACKUP="$BACKUP_ROOT/Arc profile backup $STAMP"
-  mkdir -p "$BACKUP_ROOT" || return 1
-  rm -rf "$BACKUP_ROOT"/.incomplete\ backup\ *
-  if ditto --clone "$PROFILE" "$tmp" && mv "$tmp" "$PROFILE_BACKUP"; then
-    log "profile backed up to $PROFILE_BACKUP"
-    return 0
-  fi
-  rm -rf "$tmp"
-  return 1
-}
-
 engine_version_of_app() {
   local marker="$1/Contents/Resources/keepalive-engine.txt"
   if [ -f "$marker" ]; then

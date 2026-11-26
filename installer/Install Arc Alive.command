@@ -194,15 +194,7 @@ ARCCORE="$ENGINE" ARCCORE_TREE_SHA256="$NEW_TREE" KEEPALIVE_SOURCE_VERIFIED=1 KE
 
 wait_for_arc_quit
 
-# A new engine migrates the profile on first launch, and the official engine
-# cannot read it afterwards, so one backup is kept from before the first change.
-if [ -n "$ENGINE" ] && [ "$NEW_TREE" != "$INSTALLED_TREE" ]; then
-  if has_profile_backup; then
-    log "keeping the existing profile backup $PROFILE_BACKUP"
-  else
-    backup_profile || fail "Could not back up your Arc data. Arc was not changed."
-  fi
-fi
+rm -rf "$BACKUP_ROOT"
 
 place_app "$WORK/Arc.app" "$DESTDIR/.Arc Alive new.$$.app" ||
   fail "macOS did not allow replacing Arc. Arc was not changed."
