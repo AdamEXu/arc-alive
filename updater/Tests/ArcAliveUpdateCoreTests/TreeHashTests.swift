@@ -1,30 +1,33 @@
 import CryptoKit
 import Foundation
-import XCTest
+import Testing
 @testable import ArcAliveUpdateCore
 
-final class TreeHashTests: XCTestCase {
+@Suite struct TreeHashTests {
+    @Test
     func testControlledTreeMatchesShellImplementation() throws {
         let root = try makeControlledTree()
         defer { try? FileManager.default.removeItem(at: root) }
 
         let swiftHash = try FrameworkTreeHash.hash(rootAt: root)
         let shellHash = try shellTreeHash(at: root)
-        XCTAssertEqual(swiftHash, shellHash)
+        expectEqual(swiftHash, shellHash)
     }
 
+    @Test
     func testSampleArcCoreFrameworkMatchesShellImplementation() throws {
         let root = URL(fileURLWithPath: "/Volumes/T9/projects/arc-alive/out/dist/ArcCore.framework")
         guard FileManager.default.fileExists(atPath: root.path) else {
-            throw XCTSkip("sample ArcCore.framework is not present")
+            throw TestSupportError.missingValue("sample ArcCore.framework is not present")
         }
 
         let swiftHash = try FrameworkTreeHash.hash(rootAt: root)
         let shellHash = try shellTreeHash(at: root)
-        XCTAssertEqual(swiftHash, shellHash)
-        XCTAssertEqual(swiftHash.count, 64)
+        expectEqual(swiftHash, shellHash)
+        expectEqual(swiftHash.count, 64)
     }
 
+    @Test
     func testPureDigestUsesLinksBeforeFilesAndExactLineFormat() throws {
         let emptyHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         let entries: [TreeHashEntry] = [
@@ -33,7 +36,7 @@ final class TreeHashTests: XCTestCase {
         ]
         let digest = FrameworkTreeHash.digest(entries: entries)
         let expectedInput = "link ./a -> target\n\(emptyHash)  ./z\n"
-        XCTAssertEqual(digest, sha256Hex(StringData: expectedInput))
+        expectEqual(digest, sha256Hex(StringData: expectedInput))
     }
 
     private func makeControlledTree() throws -> URL {
@@ -81,7 +84,7 @@ final class TreeHashTests: XCTestCase {
         process.waitUntilExit()
         let output = String(data: stdout.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         let error = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        XCTAssertEqual(process.terminationStatus, 0, error)
+        expectEqual(process.terminationStatus, 0, error)
         return output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

@@ -1,7 +1,9 @@
-import XCTest
+import Foundation
+import Testing
 @testable import ArcAliveUpdateCore
 
-final class ManifestVerifierTests: XCTestCase {
+@Suite struct ManifestVerifierTests {
+    @Test
     func testValidChainVerifies() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys)
@@ -10,23 +12,25 @@ final class ManifestVerifierTests: XCTestCase {
             context: VerificationContext(now: TestVectors.now())
         )
 
-        XCTAssertEqual(verified.manifest.channel, "stable")
-        XCTAssertEqual(verified.manifest.serial, 2_026_112_602)
-        XCTAssertEqual(verified.signerKeyID, keys.releaseKeyID)
-        XCTAssertEqual(verified.delegation.version, 1)
-        XCTAssertEqual(verified.manifest.engines.count, 1)
-        XCTAssertEqual(verified.manifest.runtimes.count, 1)
+        expectEqual(verified.manifest.channel, "stable")
+        expectEqual(verified.manifest.serial, 2_026_112_602)
+        expectEqual(verified.signerKeyID, keys.releaseKeyID)
+        expectEqual(verified.delegation.version, 1)
+        expectEqual(verified.manifest.engines.count, 1)
+        expectEqual(verified.manifest.runtimes.count, 1)
     }
 
+    @Test
     func testSpareRootAlsoVerifies() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys, delegationSigner: keys.root2)
-        XCTAssertNoThrow(try ManifestVerifier().verify(
+        expectNoThrow(try ManifestVerifier().verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         ))
     }
 
+    @Test
     func testWrongRootIsRejected() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys, delegationSigner: keys.wrong)
@@ -36,6 +40,7 @@ final class ManifestVerifierTests: XCTestCase {
         ))
     }
 
+    @Test
     func testExpiredDelegationIsRejected() throws {
         let keys = try TestKeys.load()
         let delegation = TestVectors.delegationPayload(
@@ -51,6 +56,7 @@ final class ManifestVerifierTests: XCTestCase {
         ))
     }
 
+    @Test
     func testDelegationVersionRollbackIsRejected() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys)
@@ -63,6 +69,7 @@ final class ManifestVerifierTests: XCTestCase {
         )
     }
 
+    @Test
     func testExpiredManifestIsRejected() throws {
         let keys = try TestKeys.load()
         let manifest = TestVectors.manifestPayload(
@@ -76,6 +83,7 @@ final class ManifestVerifierTests: XCTestCase {
         ))
     }
 
+    @Test
     func testManifestSerialRollbackIsRejected() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys)
@@ -88,6 +96,7 @@ final class ManifestVerifierTests: XCTestCase {
         )
     }
 
+    @Test
     func testTamperedAssetFieldBreaksPayloadSignature() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys)
@@ -101,18 +110,20 @@ final class ManifestVerifierTests: XCTestCase {
         )
     }
 
+    @Test
     func testMalformedEnvelopeJSONIsRejected() throws {
         let malformed = Data("{ not json".utf8)
-        XCTAssertThrowsError(try ManifestVerifier().verify(
+        expectThrowsError(try ManifestVerifier().verify(
             envelopeData: malformed,
             context: VerificationContext(now: TestVectors.now())
         )) { error in
             guard case .malformedEnvelope = error as? ManifestVerificationError else {
-                return XCTFail("expected malformed envelope, got \(error)")
+                return recordFailure("expected malformed envelope, got \(error)")
             }
         }
     }
 
+    @Test
     func testMalformedManifestJSONIsRejected() throws {
         let keys = try TestKeys.load()
         let delegation = TestVectors.delegationPayload(
@@ -126,16 +137,17 @@ final class ManifestVerifierTests: XCTestCase {
             delegationData: delegationData,
             payloadData: badPayload
         )
-        XCTAssertThrowsError(try ManifestVerifier().verify(
+        expectThrowsError(try ManifestVerifier().verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         )) { error in
             guard case .malformedManifest = error as? ManifestVerificationError else {
-                return XCTFail("expected malformed manifest, got \(error)")
+                return recordFailure("expected malformed manifest, got \(error)")
             }
         }
     }
 
+    @Test
     func testUnknownReleaseKeyIsRejected() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys, manifestKeyID: "00000000")
@@ -145,6 +157,7 @@ final class ManifestVerifierTests: XCTestCase {
         ))
     }
 
+    @Test
     func testRevokedReleaseKeyIsRejected() throws {
         let keys = try TestKeys.load()
         let delegation = TestVectors.delegationPayload(
@@ -159,6 +172,7 @@ final class ManifestVerifierTests: XCTestCase {
         ))
     }
 
+    @Test
     func testManifestSignedByWrongKeyIsRejected() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys, manifestSigner: keys.wrong)
@@ -168,10 +182,11 @@ final class ManifestVerifierTests: XCTestCase {
         ))
     }
 
+    @Test
     func testInvalidAssetHashEncodingIsRejectedEvenWithValidSignature() throws {
         let keys = try TestKeys.load()
         var engine = TestVectors.engine()
-        var asset = try XCTUnwrap(engine["asset"] as? [String: Any])
+        var asset = try requireUnwrapped(engine["asset"] as? [String: Any])
         asset["sha256"] = String(repeating: "A", count: 64)
         engine["asset"] = asset
         let manifest = TestVectors.manifestPayload(engines: [engine])
@@ -185,6 +200,7 @@ final class ManifestVerifierTests: XCTestCase {
         )
     }
 
+    @Test
     func testUnsupportedManifestSchemaIsRejected() throws {
         let keys = try TestKeys.load()
         let manifest = TestVectors.manifestPayload(schema: 2)
@@ -195,10 +211,11 @@ final class ManifestVerifierTests: XCTestCase {
         ))
     }
 
+    @Test
     func testEqualHighWaterMarksAreAccepted() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys)
-        XCTAssertNoThrow(try ManifestVerifier().verify(
+        expectNoThrow(try ManifestVerifier().verify(
             envelopeData: envelope,
             context: VerificationContext(
                 now: TestVectors.now(),
@@ -208,6 +225,7 @@ final class ManifestVerifierTests: XCTestCase {
         ))
     }
 
+    @Test
     func testNonCanonicalPayloadBytesVerifyAsOpaqueSignedBytes() throws {
         let keys = try TestKeys.load()
         let delegation = TestVectors.delegationPayload(
@@ -218,18 +236,19 @@ final class ManifestVerifierTests: XCTestCase {
         let canonicalPayload = try CanonicalJSON.encode(TestVectors.manifestPayload())
         let object = try JSONSerialization.jsonObject(with: canonicalPayload)
         let prettyPayload = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted])
-        XCTAssertNotEqual(canonicalPayload, prettyPayload)
+        expectNotEqual(canonicalPayload, prettyPayload)
         let envelope = try TestVectors.envelope(
             keys: keys,
             delegationData: delegationData,
             payloadData: prettyPayload
         )
-        XCTAssertNoThrow(try ManifestVerifier().verify(
+        expectNoThrow(try ManifestVerifier().verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         ))
     }
 
+    @Test
     func testMissingDelegationExpiryIsRejected() throws {
         let keys = try TestKeys.load()
         var delegation = TestVectors.delegationPayload(
@@ -238,12 +257,12 @@ final class ManifestVerifierTests: XCTestCase {
         )
         delegation.removeValue(forKey: "expires")
         let envelope = try TestVectors.signedEnvelope(keys: keys, delegationPayload: delegation)
-        XCTAssertThrowsError(try ManifestVerifier().verify(
+        expectThrowsError(try ManifestVerifier().verify(
             envelopeData: envelope,
             context: VerificationContext(now: TestVectors.now())
         )) { error in
             guard case .malformedDelegation = error as? ManifestVerificationError else {
-                return XCTFail("expected malformed delegation, got \(error)")
+                return recordFailure("expected malformed delegation, got \(error)")
             }
         }
     }

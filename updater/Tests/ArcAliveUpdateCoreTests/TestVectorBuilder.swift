@@ -1,6 +1,6 @@
 import CryptoKit
 import Foundation
-import XCTest
+import Testing
 @testable import ArcAliveUpdateCore
 
 struct TestKeys {
@@ -11,21 +11,21 @@ struct TestKeys {
     let releaseKeyID: String
 
     static func load(file: StaticString = #filePath, line: UInt = #line) throws -> TestKeys {
-        let url = try XCTUnwrap(
+        let url = try requireUnwrapped(
             Bundle.module.url(forResource: "test-only-ed25519-keys", withExtension: "json", subdirectory: "Fixtures"),
             file: file,
             line: line
         )
         let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
-        let keys = try XCTUnwrap(object?["keys"] as? [String: Any], file: file, line: line)
+        let keys = try requireUnwrapped(object?["keys"] as? [String: Any], file: file, line: line)
 
         func privateKey(_ name: String) throws -> Curve25519.Signing.PrivateKey {
-            let entry = try XCTUnwrap(keys[name] as? [String: String], file: file, line: line)
-            let privateBase64 = try XCTUnwrap(entry["private"], file: file, line: line)
-            let publicBase64 = try XCTUnwrap(entry["public"], file: file, line: line)
-            let privateData = try XCTUnwrap(Data(base64Encoded: privateBase64), file: file, line: line)
+            let entry = try requireUnwrapped(keys[name] as? [String: String], file: file, line: line)
+            let privateBase64 = try requireUnwrapped(entry["private"], file: file, line: line)
+            let publicBase64 = try requireUnwrapped(entry["public"], file: file, line: line)
+            let privateData = try requireUnwrapped(Data(base64Encoded: privateBase64), file: file, line: line)
             let key = try Curve25519.Signing.PrivateKey(rawRepresentation: privateData)
-            XCTAssertEqual(key.publicKey.rawRepresentation.base64EncodedString(), publicBase64, file: file, line: line)
+            expectEqual(key.publicKey.rawRepresentation.base64EncodedString(), publicBase64, file: file, line: line)
             return key
         }
 
@@ -230,13 +230,13 @@ enum TestVectors {
     }
 
     static func tamperManifestAssetSHA256(in envelopeData: Data) throws -> Data {
-        var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: envelopeData) as? [String: Any])
-        let payloadBase64 = try XCTUnwrap(envelope["payload"] as? String)
-        let payloadData = try XCTUnwrap(Data(base64Encoded: payloadBase64))
-        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: payloadData) as? [String: Any])
-        var engines = try XCTUnwrap(payload["engines"] as? [[String: Any]])
-        var engine = try XCTUnwrap(engines.first)
-        var asset = try XCTUnwrap(engine["asset"] as? [String: Any])
+        var envelope = try requireUnwrapped(JSONSerialization.jsonObject(with: envelopeData) as? [String: Any])
+        let payloadBase64 = try requireUnwrapped(envelope["payload"] as? String)
+        let payloadData = try requireUnwrapped(Data(base64Encoded: payloadBase64))
+        var payload = try requireUnwrapped(JSONSerialization.jsonObject(with: payloadData) as? [String: Any])
+        var engines = try requireUnwrapped(payload["engines"] as? [[String: Any]])
+        var engine = try requireUnwrapped(engines.first)
+        var asset = try requireUnwrapped(engine["asset"] as? [String: Any])
         asset["sha256"] = String(repeating: "d", count: 64)
         engine["asset"] = asset
         engines[0] = engine
@@ -252,7 +252,7 @@ func assertVerificationError(
     file: StaticString = #filePath,
     line: UInt = #line
 ) {
-    XCTAssertThrowsError(try expression(), file: file, line: line) { error in
-        XCTAssertEqual(error as? ManifestVerificationError, expected, file: file, line: line)
+    expectThrowsError(try expression(), file: file, line: line) { error in
+        expectEqual(error as? ManifestVerificationError, expected, file: file, line: line)
     }
 }
