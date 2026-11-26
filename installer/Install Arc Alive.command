@@ -904,7 +904,7 @@ fi
 
 say ''
 if [ -z "${KEEPALIVE_SKIP_KEYCHAIN_GRANT:-}" ]; then
-  say 'One password prompt may appear next. It lets the patched Arc use your existing saved Arc cookies and passwords.'
+  say 'One password prompt may appear next. Type your Mac login password and press Return; nothing is shown while you type. It lets the patched Arc use your existing saved Arc cookies and passwords.'
   if [ "$DRY_RUN" = 1 ]; then
     run "$PAYLOAD/bin/keychain-grant" "Arc Safe Storage" "Arc" "$DESTAPP"
   else

@@ -132,7 +132,7 @@ IDENTITY="${KEEPALIVE_SIGNING_IDENTITY:-}"
 SIGNOPTS=()
 REQ=()
 if [ -z "$IDENTITY" ]; then
-  echo "    If a password prompt appears next, it lets macOS use the local signing certificate."
+  echo "    If a password prompt appears next, type your Mac login password and press Return; nothing is shown while you type. It lets macOS use the local signing certificate."
   if IDENTITY="$("$HERE/signing-identity.sh" --create)"; then
     IDENTITY="$(echo "$IDENTITY" | tr A-F a-f)"
     # A signing time would make every signature, and so every cdhash, unique;
@@ -167,7 +167,7 @@ codesign -d -r- "$DEST" 2>/dev/null | sed -n 's/^[# ]*designated => /    Designa
 
 if [ -z "${KEEPALIVE_SKIP_KEYCHAIN_GRANT:-}" ]; then
   echo "[*] Allowing the copy to read \"Arc Safe Storage\" from the login keychain"
-  echo "    If a password prompt appears next, it lets the patched Arc keep using your existing Arc data."
+  echo "    If a password prompt appears next, type your Mac login password and press Return; nothing is shown while you type. It lets the patched Arc keep using your existing Arc data."
   set +e
   "$GRANT" "Arc Safe Storage" "Arc" "$DEST"
   GRANT_STATUS=$?
