@@ -1,10 +1,12 @@
 # Arc Alive
 
-Arc Alive lets the final Arc release (1.170.0, build 89123) start and run as a normal signed-in browser after The Browser Company's account services are gone. It is applied by each user to their own copy of Arc. No Arc application code or assets are distributed here.
+Arc Alive lets known-good Arc releases from 1.170.0 through 1.174.3 start and run as a normal signed-in browser after The Browser Company's account services are gone. It is applied by each user to their own copy of Arc. No Arc application code or assets are distributed here.
 
 The patch is one small dylib (`src/`, original Objective-C, no third-party code). The installer copies the user's Arc, adds an `LC_LOAD_DYLIB` load command for the dylib, and re-signs the copy with a local self-signed certificate. The untouched official app is kept as the uninstaller's rollback copy.
 
 This project is not affiliated with or endorsed by The Browser Company.
+
+Supported releases are 1.170.0 (89123), 1.171.0 (89666), 1.172.0 (90280), 1.172.1 (90370), 1.172.2 (90755), 1.173.1 (90936), 1.174.0 (91305), 1.174.1 (91404), 1.174.2 (91442) and 1.174.3 (91540). The exact executable hashes are in `known-releases.txt`.
 
 ## Installing
 
@@ -20,7 +22,7 @@ Read `READ ME FIRST.txt` first. In short: make sure Arc is signed in, quit Arc, 
 
 The installer:
 
-1. Checks the exact official Arc build and executable hash.
+1. Checks the Arc version, build, executable hash and The Browser Company code signature against the known-good release list.
 2. Waits for Arc to quit.
 3. Checks that `StorableAuthState.json` exists in the Arc profile.
 4. Backs up `~/Library/Application Support/Arc` to a timestamped folder under `~/Library/Application Support/Arc Alive/Profile Backups`.

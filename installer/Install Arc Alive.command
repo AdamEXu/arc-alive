@@ -25,10 +25,6 @@ PROFILE="$HOME/Library/Application Support/Arc"
 DESTAPP="${ARC_ALIVE_DEST:-/Applications/Arc.app}"
 DESTDIR="$(dirname "$DESTAPP")"
 ROLLBACK="$SUPPORT/Arc-original.app"
-EXPECTED_VERSION="1.170.0"
-EXPECTED_BUILD="89123"
-EXPECTED_SHA256="25af5f4eaaae5aca25021f2737e90cc4d41fdf195c4a5c4012ea31a1bba4b86a"
-OFFICIAL_ENGINE_VERSION="156"
 STAMP="$(date +%Y-%m-%d-%H%M%S)"
 EXPLAINED=0
 WORK=""
@@ -66,16 +62,21 @@ validate_stock_app() {
   [ -d "$app/Contents" ] || { CHECK_REASON="that is not an Arc app bundle"; return 1; }
   local info="$app/Contents/Info.plist"
   [ -f "$info" ] || { CHECK_REASON="its Info.plist is missing"; return 1; }
-  local id version build sum
+  local id version build sum expected v b h
   id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info" 2>/dev/null || true)"
   version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info" 2>/dev/null || true)"
   build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info" 2>/dev/null || true)"
   [ "$id" = "company.thebrowser.Browser" ] || { CHECK_REASON="that app is not Arc"; return 1; }
-  [ "$version" = "$EXPECTED_VERSION" ] || { CHECK_REASON="it is Arc $version, but Arc $EXPECTED_VERSION is required"; return 1; }
-  [ "$build" = "$EXPECTED_BUILD" ] || { CHECK_REASON="it is build $build, but build $EXPECTED_BUILD is required"; return 1; }
+  expected=""
+  while read -r v b h; do
+    [ -n "$v" ] || continue
+    if [ "$version" = "$v" ] && [ "$build" = "$b" ]; then expected="$h"; break; fi
+  done < "$PAYLOAD/known-releases.txt"
+  [ -n "$expected" ] || { CHECK_REASON="it is Arc $version build $build, which is not a supported official release"; return 1; }
   [ -f "$app/Contents/MacOS/Arc" ] || { CHECK_REASON="its Arc executable is missing"; return 1; }
   sum="$(shasum -a 256 "$app/Contents/MacOS/Arc" 2>/dev/null | awk '{print $1}')"
-  [ "$sum" = "$EXPECTED_SHA256" ] || { CHECK_REASON="its Arc executable has been changed or is not the final official build"; return 1; }
+  [ "$sum" = "$expected" ] || { CHECK_REASON="its Arc executable has been changed or is not the untouched official build"; return 1; }
+  codesign --verify --deep --strict -R='anchor apple generic and identifier "company.thebrowser.Browser" and certificate leaf[subject.OU] = S6N382Y83G' "$app" >/dev/null 2>&1 || { CHECK_REASON="its The Browser Company code signature is not intact"; return 1; }
   return 0
 }
 
@@ -113,7 +114,7 @@ engine_version_of_app() {
   if [ -f "$marker" ]; then
     sed -n 's/^version: //p' "$marker" | head -n 1
   else
-    printf '%s\n' "$OFFICIAL_ENGINE_VERSION"
+    /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Contents/Frameworks/ArcCore.framework/Versions/A/Resources/Info.plist" 2>/dev/null || true
   fi
 }
 
@@ -186,14 +187,14 @@ if [ -f "$DESTAPP/Contents/Resources/keepalive-install.txt" ]; then
   if [ -n "$ENGINE" ]; then
     new_engine="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ENGINE/Versions/A/Resources/Info.plist" 2>/dev/null || true)"
   else
-    new_engine="$OFFICIAL_ENGINE_VERSION"
+    new_engine="$(engine_version_of_app "$SOURCE")"
   fi
   if [ -n "$installed_engine" ] && version_lt "$new_engine" "$installed_engine"; then
     fail "Arc Alive is installed with Chromium engine $installed_engine, and this package would replace it with the older engine $new_engine. An older engine can discard saved form data, addresses, cards and custom search engines from your profile. Use the newer Arc Alive package instead. Nothing was changed."
   fi
   say 'Found an existing Arc Alive installation. This run will update it in place.'
 elif [ -e "$DESTAPP" ]; then
-  validate_stock_app "$DESTAPP" || fail "Arc at $DESTAPP cannot be used because $CHECK_REASON. Install the final official Arc $EXPECTED_VERSION first, or move that app away and rerun this installer."
+  validate_stock_app "$DESTAPP" || fail "Arc at $DESTAPP cannot be used because $CHECK_REASON. Install a supported official Arc first, or move that app away and rerun this installer."
   MODE="install"
   SOURCE="$DESTAPP"
   [ ! -e "$ROLLBACK" ] || PARKED="$SUPPORT/Arc-original saved $STAMP.app"

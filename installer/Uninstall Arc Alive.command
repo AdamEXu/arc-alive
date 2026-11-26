@@ -13,7 +13,6 @@ SUPPORT="$HOME/Library/Application Support/Arc Alive"
 ROLLBACK="$SUPPORT/Arc-original.app"
 DESTAPP="${ARC_ALIVE_DEST:-/Applications/Arc.app}"
 DESTDIR="$(dirname "$DESTAPP")"
-EXPECTED_SHA256="25af5f4eaaae5aca25021f2737e90cc4d41fdf195c4a5c4012ea31a1bba4b86a"
 EXPLAINED=0
 WORK=""
 
@@ -45,7 +44,9 @@ cleanup_and_pause() {
 trap cleanup_and_pause EXIT
 
 is_stock_binary() {
-  [ "$(shasum -a 256 "$1/Contents/MacOS/Arc" 2>/dev/null | awk '{print $1}')" = "$EXPECTED_SHA256" ]
+  local sum
+  sum="$(shasum -a 256 "$1/Contents/MacOS/Arc" 2>/dev/null | awk '{print $1}')"
+  awk '{print $3}' "$PAYLOAD/known-releases.txt" 2>/dev/null | grep -qx "$sum"
 }
 
 # An interrupted run can leave a bundle under a hidden name in the

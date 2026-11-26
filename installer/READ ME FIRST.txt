@@ -4,6 +4,8 @@ Arc Alive patches your own copy of Arc so it can keep working after Arc's accoun
 
 Before you start:
 
+Arc 1.170.0 through 1.174.3 are supported. If Arc is newer, check for a newer Arc Alive release instead of patching it.
+
 1. Open Arc normally and make sure you are signed in.
 2. Quit Arc with Arc > Quit Arc.
 3. Do this before December 22, 2026. After Arc's servers shut down, an unsigned copy cannot gain a signed-in profile.

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build a keep-alive copy of Arc 1.170.0 from the user's own copy.
+# Build a keep-alive copy of a known-good Arc release from the user's own copy.
 #   apply.sh /path/to/Arc.app [destination.app]
 # The source is never modified. Binaries are expected in bin/ beside this
 # script in a release package, or in build/ in a source checkout.
@@ -8,14 +8,12 @@
 # ARCCORE: a replacement ArcCore.framework to install in the copy.
 set -euo pipefail
 
-EXPECTED_VERSION="1.170.0"
-EXPECTED_BUILD="89123"
-EXPECTED_SHA256="25af5f4eaaae5aca25021f2737e90cc4d41fdf195c4a5c4012ea31a1bba4b86a"
 DYLIB_NAME="ArcKeepAlive.dylib"
 INSTALL_NAME="@executable_path/../Frameworks/$DYLIB_NAME"
 CONFIG_DIR="$HOME/Library/Application Support/Arc Keep-Alive"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+KNOWN_RELEASES="$HERE/known-releases.txt"
 if [ -x "$HERE/bin/inject" ]; then
   BINDIR="$HERE/bin"
   DYLIB="$HERE/$DYLIB_NAME"
@@ -38,10 +36,20 @@ plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$SRC/Contents/Info.plist" 2>/d
 
 [ -d "$SRC/Contents" ] || die "$SRC is not an app bundle"
 [ "$(plist CFBundleIdentifier)" = "company.thebrowser.Browser" ] || die "not Arc"
-[ "$(plist CFBundleShortVersionString)" = "$EXPECTED_VERSION" ] || die "Arc $EXPECTED_VERSION required, found $(plist CFBundleShortVersionString)"
-[ "$(plist CFBundleVersion)" = "$EXPECTED_BUILD" ] || die "build $EXPECTED_BUILD required, found $(plist CFBundleVersion)"
+[ -f "$KNOWN_RELEASES" ] || die "$KNOWN_RELEASES missing"
+VERSION="$(plist CFBundleShortVersionString)"
+BUILD="$(plist CFBundleVersion)"
+EXPECTED_SHA256=""
+while read -r v b h; do
+  [ -n "$v" ] || continue
+  if [ "$VERSION" = "$v" ] && [ "$BUILD" = "$b" ]; then
+    EXPECTED_SHA256="$h"
+    break
+  fi
+done < "$KNOWN_RELEASES"
+[ -n "$EXPECTED_SHA256" ] || die "unsupported Arc $VERSION (build $BUILD); see $KNOWN_RELEASES"
 SUM="$(shasum -a 256 "$SRC/Contents/MacOS/Arc" | awk '{print $1}')"
-[ "$SUM" = "$EXPECTED_SHA256" ] || die "Contents/MacOS/Arc SHA-256 mismatch ($SUM)"
+[ "$SUM" = "$EXPECTED_SHA256" ] || die "Contents/MacOS/Arc SHA-256 mismatch for Arc $VERSION (build $BUILD): $SUM"
 [ "$(cd "$(dirname "$DEST")" 2>/dev/null && pwd)/$(basename "$DEST")" != "$(cd "$(dirname "$SRC")" && pwd)/$(basename "$SRC")" ] || die "destination must differ from source"
 [ ! -e "$DEST" ] || die "$DEST exists; move it away first"
 
@@ -49,7 +57,7 @@ ENGINE="${ARCCORE:-}"
 if [ -n "$ENGINE" ]; then
   ENGINE="$(cd "$ENGINE" 2>/dev/null && pwd -P)" || die "ARCCORE: $ARCCORE not found"
   echo "[*] Checking replacement engine $ENGINE"
-  "$HERE/check-engine.sh" "$ENGINE" "$SRC/Contents/MacOS/Arc" || die "$ENGINE is not a drop-in ArcCore.framework for Arc $EXPECTED_VERSION"
+  "$HERE/check-engine.sh" "$ENGINE" "$SRC/Contents/MacOS/Arc" || die "$ENGINE is not a drop-in ArcCore.framework for Arc $VERSION (build $BUILD)"
   ENGINE_VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$ENGINE/Versions/A/Resources/Info.plist")"
   ENGINE_SHA256="$(shasum -a 256 "$ENGINE/Versions/A/ArcCore" | awk '{print $1}')"
   ENGINE_TREE_SHA256="$(cd "$ENGINE" && { find . -type l -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' l; do echo "link $l -> $(readlink "$l")"; done

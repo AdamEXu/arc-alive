@@ -1,6 +1,6 @@
 #!/bin/bash
 # Checks that a replacement ArcCore.framework can stand in for the one in
-# Arc 1.170.0. Read only; prints one line per check.
+# a supported Arc build. Read only; prints one line per check.
 #   check-engine.sh /path/to/ArcCore.framework /path/to/official/Contents/MacOS/Arc
 set -euo pipefail
 
@@ -59,7 +59,7 @@ EXPORTS="$("$SCAN" exports "$BIN" "$ARCH" 2>/dev/null | sort -u || true)"
 CLASSES="$(printf '%s\n' "$IMPORTS" | grep -c '^_OBJC_CLASS_[$]_Arc' || true)"
 MISSING="$(comm -23 <(printf '%s\n' "$IMPORTS") <(printf '%s\n' "$EXPORTS") | sed '/^$/d')"
 IMPORT_COUNT="$(printf '%s\n' "$IMPORTS" | sed '/^$/d' | wc -l | tr -d ' ')"
-check "official app's $CLASSES Arc* classes found" test "$CLASSES" = 63
+check "official app imports Arc* classes ($CLASSES)" test "$CLASSES" -gt 0
 check "all $IMPORT_COUNT symbols the app imports from ArcCore exported${MISSING:+, missing: $(tr "\n" " " <<<"$MISSING")}" test -z "$MISSING"
 
 exit "$FAILED"
