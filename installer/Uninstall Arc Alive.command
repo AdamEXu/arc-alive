@@ -47,6 +47,7 @@ trap cleanup_and_pause EXIT
 is_stock_binary() {
   local sum
   sum="$(shasum -a 256 "$1/Contents/MacOS/Arc" 2>/dev/null | awk '{print $1}')"
+  [ -n "$sum" ] || return 1
   awk '{print $3}' "$PAYLOAD/known-releases.txt" 2>/dev/null | grep -qx "$sum"
 }
 
@@ -83,10 +84,10 @@ PIN_ZIP=""
 collect_removable_extras() {
   REMOVABLE_EXTRAS=()
   local extra
-  for extra in "$SUPPORT"/Arc-previous\ *.app; do
-    [ -e "$extra" ] && REMOVABLE_EXTRAS+=("$extra")
+  for extra in "$SUPPORT"/Arc-previous\ *.app "$SUPPORT"/Arc-original\ saved\ *.app; do
+    if [ -e "$extra" ]; then REMOVABLE_EXTRAS+=("$extra"); fi
   done
-  [ -n "$PIN_ZIP" ] && [ -f "$PIN_ZIP" ] && REMOVABLE_EXTRAS+=("$PIN_ZIP")
+  if [ -n "$PIN_ZIP" ] && [ -f "$PIN_ZIP" ]; then REMOVABLE_EXTRAS+=("$PIN_ZIP"); fi
 }
 
 trash_extra() {
@@ -98,7 +99,9 @@ trash_extra() {
     target="$HOME/.Trash/$base Arc Alive $STAMP-$n"
     n=$((n + 1))
   done
-  run mv "$1" "$target"
+  if ! run mv "$1" "$target"; then
+    say "Could not move $1 to the Trash. It was kept; you can delete it in Finder."
+  fi
 }
 
 offer_removable_extras() {
