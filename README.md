@@ -58,7 +58,7 @@ To include a replacement engine:
 ENGINE=/path/to/ArcCore.framework scripts/make-release.sh
 ```
 
-The zip is written to `dist/`. `ARC_APP=/path/to/Arc.app` can select the official Arc used for engine compatibility checks. The install path in the release package uses only base macOS tools plus the prebuilt helpers in the package. It does not use Python, clang, make, xxd, otool, lipo or nm.
+The zip is written to `dist/`. `ARC_APP=/path/to/Arc.app` can select the official Arc used for engine compatibility checks. The engine check reads the ArcCore compatibility version required by that Arc executable, so the replacement must be stamped at or above that version for the release being patched. The install path in the release package uses only base macOS tools plus the prebuilt helpers in the package. It does not use Python, clang, make, xxd, otool, lipo or nm.
 
 `apply.sh` remains available for advanced use after `make`:
 

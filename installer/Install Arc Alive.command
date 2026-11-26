@@ -211,7 +211,12 @@ say "Using Arc: $SOURCE"
 
 if [ -n "$ENGINE" ]; then
   say 'Checking the replacement Chromium engine. No files are being changed yet.'
-  "$PAYLOAD/check-engine.sh" "$ENGINE" "$SOURCE/Contents/MacOS/Arc" >/dev/null || fail "the bundled replacement engine failed its safety checks."
+  ENGINE_CHECK="$("$PAYLOAD/check-engine.sh" "$ENGINE" "$SOURCE/Contents/MacOS/Arc" 2>&1)" || {
+    ENGINE_CHECK_DETAIL="$(printf '%s\n' "$ENGINE_CHECK" | sed -n 's/^    FAIL  //p' | head -n 1)"
+    [ -n "$ENGINE_CHECK_DETAIL" ] || ENGINE_CHECK_DETAIL="$(printf '%s\n' "$ENGINE_CHECK" | tail -n 1)"
+    [ -n "$ENGINE_CHECK_DETAIL" ] || ENGINE_CHECK_DETAIL="no details were printed"
+    fail "the bundled replacement engine failed its safety checks: $ENGINE_CHECK_DETAIL"
+  }
   say 'Engine check passed.'
 fi
 

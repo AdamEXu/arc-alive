@@ -196,6 +196,29 @@ static int load_ordinals(filebuf *f, slice *sl, const char *want) {
     return 0;
 }
 
+static int load_compat_version(filebuf *f, slice *sl, const char *want, uint32_t *version) {
+    uint32_t ncmds = rd32(f->data + sl->off + 16);
+    size_t pos = sl->off + 32;
+    for (uint32_t i = 0; i < ncmds; i++) {
+        uint32_t cmd, size;
+        if (!valid_cmd(f, sl, pos, &cmd, &size)) break;
+        if ((cmd == LC_LOAD_DYLIB || cmd == LC_LOAD_WEAK_DYLIB || cmd == LC_REEXPORT_DYLIB ||
+             cmd == LC_LOAD_UPWARD_DYLIB || cmd == LC_LAZY_LOAD_DYLIB) && size >= 24) {
+            uint32_t noff = rd32(f->data + pos + 8);
+            if (noff < size) {
+                const char *name = (const char *)(f->data + pos + noff);
+                size_t max = size - noff;
+                if (memchr(name, 0, max) && strlen(name) < max && !strcmp(name, want)) {
+                    *version = rd32(f->data + pos + 20);
+                    return 0;
+                }
+            }
+        }
+        pos += size;
+    }
+    return 1;
+}
+
 static const char *symname(filebuf *f, slice *sl, uint32_t stroff, uint32_t strsize, uint32_t index) {
     if (index >= strsize) return NULL;
     const char *s = (const char *)(f->data + sl->off + stroff + index);
@@ -237,7 +260,9 @@ static void version_string(uint32_t v, char *out, size_t n) {
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: macho-scan archs|install-name|compat-version <binary>\n"
+        fprintf(stderr, "usage: macho-scan archs|install-name <binary>\n"
+                        "       macho-scan compat-version <binary> [arch]\n"
+                        "       macho-scan required-compat <binary> <arch> <install-name>\n"
                         "       macho-scan imports|exports <binary> <arch> [install-name]\n");
         return 2;
     }
@@ -256,14 +281,42 @@ int main(int argc, char **argv) {
             else printf("cpu-0x%x\n", sl[i].cputype);
         }
         rc = 0;
-    } else if ((!strcmp(op, "install-name") || !strcmp(op, "compat-version")) && argc == 3) {
+    } else if (!strcmp(op, "install-name") && argc == 3) {
         char name[4096];
-        uint32_t version = 0;
-        if (dylib_command(&f, &sl[0], LC_ID_DYLIB, name, sizeof(name), &version)) {
+        if (dylib_command(&f, &sl[0], LC_ID_DYLIB, name, sizeof(name), NULL)) {
             fprintf(stderr, "no dylib identification command\n");
-        } else if (!strcmp(op, "install-name")) {
+        } else {
             puts(name);
             rc = 0;
+        }
+    } else if (!strcmp(op, "compat-version") && (argc == 3 || argc == 4)) {
+        slice *one = &sl[0];
+        if (argc == 4) {
+            one = find_arch(sl, count, argv[3]);
+            if (!one) {
+                fprintf(stderr, "no %s slice\n", argv[3]);
+                goto done;
+            }
+        }
+        char name[4096];
+        uint32_t version = 0;
+        if (dylib_command(&f, one, LC_ID_DYLIB, name, sizeof(name), &version)) {
+            fprintf(stderr, "no dylib identification command\n");
+        } else {
+            char v[64];
+            version_string(version, v, sizeof(v));
+            puts(v);
+            rc = 0;
+        }
+    } else if (!strcmp(op, "required-compat") && argc == 5) {
+        slice *one = find_arch(sl, count, argv[3]);
+        if (!one) {
+            fprintf(stderr, "no %s slice\n", argv[3]);
+            goto done;
+        }
+        uint32_t version = 0;
+        if (load_compat_version(&f, one, argv[4], &version)) {
+            fprintf(stderr, "binary does not link %s\n", argv[4]);
         } else {
             char v[64];
             version_string(version, v, sizeof(v));

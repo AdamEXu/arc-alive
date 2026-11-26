@@ -10,7 +10,6 @@ APP_BIN="${2:?usage: check-engine.sh ArcCore.framework Arc-binary}"
 INSTALL_NAME="@executable_path/../Frameworks/ArcCore.framework/Versions/A/ArcCore"
 BUNDLE_ID="company.thebrowser.browser.framework"
 VERSION_RE="${ARCCORE_VERSION_RE:-^(15[6-9]|1[6-9][0-9])\.[0-9]+\.[0-9]+\.[0-9]+$}"
-MIN_COMPAT="8078.0.48"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 if [ -x "$HERE/bin/macho-scan" ]; then
   SCAN="$HERE/bin/macho-scan"
@@ -40,17 +39,25 @@ check "CFBundleIdentifier $BUNDLE_ID ($(key CFBundleIdentifier))" test "$(key CF
 check "CFBundleExecutable ArcCore ($(key CFBundleExecutable))" test "$(key CFBundleExecutable)" = ArcCore
 check "CFBundleShortVersionString is Chromium 156 or newer ($(key CFBundleShortVersionString))" grep -qE -- "$VERSION_RE" <<<"$(key CFBundleShortVersionString)"
 
-ID="$("$SCAN" install-name "$BIN" 2>/dev/null || true)"
-check "install name $INSTALL_NAME ($ID)" test "$ID" = "$INSTALL_NAME"
-COMPAT="$("$SCAN" compat-version "$BIN" 2>/dev/null || true)"
-version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$2" ]; }
-if version_ge "${COMPAT:-0}" "$MIN_COMPAT"; then ok "compatibility version >= $MIN_COMPAT (${COMPAT:-none})"; else fail "compatibility version >= $MIN_COMPAT (${COMPAT:-none})"; fi
-
 if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then
   ARCH=arm64
 else
   ARCH=x86_64
 fi
+
+ID="$("$SCAN" install-name "$BIN" 2>/dev/null || true)"
+check "install name $INSTALL_NAME ($ID)" test "$ID" = "$INSTALL_NAME"
+COMPAT="$("$SCAN" compat-version "$BIN" "$ARCH" 2>/dev/null || true)"
+REQ_COMPAT="$("$SCAN" required-compat "$APP_BIN" "$ARCH" "$INSTALL_NAME" 2>/dev/null || true)"
+version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$2" ]; }
+if [ -z "$REQ_COMPAT" ]; then
+  fail "ArcCore load command in the $ARCH slice of the Arc binary"
+elif version_ge "${COMPAT:-0}" "$REQ_COMPAT"; then
+  ok "compatibility version $COMPAT satisfies Arc requirement $REQ_COMPAT"
+else
+  fail "compatibility version too low: Arc requires $REQ_COMPAT, engine provides ${COMPAT:-none}"
+fi
+
 ARCHS="$("$SCAN" archs "$BIN" 2>/dev/null | tr '\n' ' ' || true)"
 check "$ARCH slice for this Mac ($ARCHS)" grep -qw "$ARCH" <<<"$ARCHS"
 
