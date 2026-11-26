@@ -120,11 +120,16 @@ public struct ManifestVerifier: Sendable {
     }
 
     private func decodeEnvelope(_ data: Data) throws -> RawEnvelope {
+        let raw: RawEnvelope
         do {
-            return try JSONDecoder().decode(RawEnvelope.self, from: data)
+            raw = try JSONDecoder().decode(RawEnvelope.self, from: data)
         } catch {
             throw ManifestVerificationError.malformedEnvelope(String(describing: error))
         }
+        if let problem = StrictJSON.problem(in: data) {
+            throw ManifestVerificationError.malformedEnvelope(problem)
+        }
+        return raw
     }
 
     private func decodeDelegation(_ data: Data) throws -> DelegationPayload {
@@ -133,6 +138,9 @@ public struct ManifestVerifier: Sendable {
             raw = try JSONDecoder().decode(RawDelegation.self, from: data)
         } catch {
             throw ManifestVerificationError.malformedDelegation(String(describing: error))
+        }
+        if let problem = StrictJSON.problem(in: data) {
+            throw ManifestVerificationError.malformedDelegation(problem)
         }
         guard let issued = RFC3339.parse(raw.issued) else {
             throw ManifestVerificationError.malformedDelegation("issued is not strict RFC 3339 UTC")
@@ -193,6 +201,9 @@ public struct ManifestVerifier: Sendable {
             raw = try JSONDecoder().decode(RawManifest.self, from: data)
         } catch {
             throw ManifestVerificationError.malformedManifest(String(describing: error))
+        }
+        if let problem = StrictJSON.problem(in: data) {
+            throw ManifestVerificationError.malformedManifest(problem)
         }
         guard raw.schema == 1 else {
             throw ManifestVerificationError.unsupportedManifestSchema(raw.schema)
