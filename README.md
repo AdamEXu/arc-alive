@@ -88,7 +88,7 @@ TODO: the project owner has not chosen a public license yet. Until then, the sou
 
 ## Configuration
 
-`~/Library/Application Support/Arc Keep-Alive/config.json` (written by `apply.sh` from `config.default.json`, which is also compiled into the dylib as the fallback). `ARC_KEEPALIVE_CONFIG` overrides the path. Values in the file are merged over the defaults.
+`~/Library/Application Support/Arc Alive/config.json` (written by `apply.sh` from `config.default.json`, which is also compiled into the dylib as the fallback). For migration, when the older `~/Library/Application Support/Arc Keep-Alive` folder exists and no new config exists, both `apply.sh` and the dylib keep using the old folder. `ARC_KEEPALIVE_CONFIG` overrides the path. Values in the file are merged over the defaults.
 
 Every network hook is "redirect target, default disabled": a service whose `redirect` is `null` is cut off inside the Arc process; setting `redirect` to a base URL sends that service's requests to a self-hosted backend instead.
 
@@ -121,7 +121,7 @@ The item's access list, as created by the official app, allows decryption only b
 
 The partition ID is what makes rebuilds ask again. securityd assigns `teamid:<team>` only to code signed with an Apple-issued Developer ID or Development certificate; for anything else, including the local certificate, it is `cdhash:<hash>`, which changes with every rebuild that changes any signed file (a new dylib or engine). The decrypt ACL entry stays valid across such rebuilds when the copy is signed with the local certificate, but the partition list needs the new cdhash, so `apply.sh` asks for the password once per changed build. Without the grant the copy's first launch shows the macOS dialog described below.
 
-What the user sees: one Terminal prompt `Login keychain password (to let the keep-alive copy read "Arc Safe Storage"):` during `apply.sh`, then no Keychain dialogs. If the grant was skipped or failed, the first launch shows macOS's dialog "Arc wants to use your confidential information stored in "Arc Safe Storage" in your keychain" with a password field; entering the login password and choosing **Always Allow** has the same effect. If the key cannot be read (dialog denied, item missing while a profile exists), the copy shows "Arc Keep-Alive cannot start" and quits without touching the profile.
+What the user sees: one Terminal prompt `Login keychain password (to let the keep-alive copy read "Arc Safe Storage"):` during `apply.sh`, then no Keychain dialogs. If the grant was skipped or failed, the first launch shows macOS's dialog "Arc wants to use your confidential information stored in "Arc Safe Storage" in your keychain" with a password field; entering the login password and choosing **Always Allow** has the same effect. If the key cannot be read (dialog denied, item missing while a profile exists), the copy shows "Arc Alive cannot start" and quits without touching the profile.
 
 Profiles that already ran under an earlier version of this patch (which used the mock keychain) have their protected preferences re-signed with the mock key. The first launch on the real key resets them once more, so anything reconfigured since (reinstalled extensions, search engine) is lost again; restoring `Secure Preferences` and `Extensions/` from a backup made while the official app was in use avoids that. Cookies and passwords saved under the mock key do not decrypt; those saved by the official app do again.
 
@@ -129,7 +129,7 @@ Profiles that already ran under an earlier version of this patch (which used the
 
 ## Signing
 
-`apply.sh` signs every nested binary and the app with the identity "Arc Keep-Alive Local Signing" from the login keychain (`signing-identity.sh`), and pins the app's designated requirement to that certificate:
+`apply.sh` signs every nested binary and the app with the identity "Arc Alive Local Signing" from the login keychain (`signing-identity.sh`), and pins the app's designated requirement to that certificate:
 
 ```
 identifier "company.thebrowser.Browser" and certificate leaf = H"<certificate SHA-1>"
@@ -149,7 +149,7 @@ Prompts the owner sees:
 
 1Password: after the first build signed with the certificate, open the copy, unlock 1Password once in its browser extension, and if 1Password still does not connect, add the copy in 1Password > Settings > Browser. Later rebuilds keep the same requirement and should not ask again. This was not verified with 1Password itself.
 
-The certificate is in Keychain Access under the login keychain, My Certificates, as "Arc Keep-Alive Local Signing", marked "not trusted". That is expected: code signing does not need it trusted, and its trust settings should be left alone. To remove it, delete it there together with its private key, or run `security delete-identity -c "Arc Keep-Alive Local Signing"`. The next `apply.sh` run then creates a new certificate, so the copy gets a new requirement and 1Password and the Keychain ask once more.
+The certificate is in Keychain Access under the login keychain, My Certificates, as "Arc Alive Local Signing", marked "not trusted". An existing legacy certificate named "Arc Keep-Alive Local Signing" is still reused rather than replaced. Either way, "not trusted" is expected: code signing does not need it trusted, and its trust settings should be left alone. To remove it, delete it there together with its private key, or run `security delete-identity` with the certificate name. The next `apply.sh` run then creates a new certificate, so the copy gets a new requirement and 1Password and the Keychain ask once more.
 
 `KEEPALIVE_SIGNING_IDENTITY` selects another identity, or `-` for ad hoc. With an Apple Development certificate (free with an Apple ID in Xcode) the partition ID is `teamid:<team>`, so rebuilds would need no Keychain password at all; this is untested.
 

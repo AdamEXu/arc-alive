@@ -27,7 +27,14 @@ static NSString *KAConfigPath(void) {
     const char *env = getenv("ARC_KEEPALIVE_CONFIG");
     if (env && *env) return @(env);
     NSString *base = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
-    return [base stringByAppendingPathComponent:@"Arc Keep-Alive/config.json"];
+    NSString *current = [base stringByAppendingPathComponent:@"Arc Alive/config.json"];
+    NSString *legacyDir = [base stringByAppendingPathComponent:@"Arc Keep-Alive"];
+    NSString *legacy = [legacyDir stringByAppendingPathComponent:@"config.json"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL legacyIsDir = NO;
+    if ([fm fileExistsAtPath:current]) return current;
+    if ([fm fileExistsAtPath:legacyDir isDirectory:&legacyIsDir] && legacyIsDir) return legacy;
+    return current;
 }
 
 NSDictionary *KAConfig(void) {

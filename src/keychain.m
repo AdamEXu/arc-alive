@@ -42,7 +42,7 @@ static BOOL KAProfileHasProtectedPrefs(void) {
 static void KARefuse(NSString *message) {
     KALog(@"refusing to start: %@", message);
     CFUserNotificationDisplayAlert(0, kCFUserNotificationStopAlertLevel, NULL, NULL, NULL,
-                                   CFSTR("Arc Keep-Alive cannot start"), (__bridge CFStringRef)message,
+                                   CFSTR("Arc Alive cannot start"), (__bridge CFStringRef)message,
                                    CFSTR("Quit"), NULL, NULL, NULL);
     exit(1);
 }
@@ -69,13 +69,13 @@ void KACheckKeychain(void) {
         }
         KARefuse(@"The \"Arc Safe Storage\" key is missing from the login keychain, but an existing Arc profile "
                  @"needs it. Starting without it would reset Arc's protected settings and remove your extensions.\n\n"
-                 @"Restore the login keychain, or see the keep-alive README for keychain.mode.");
+                 @"Restore the login keychain, or see the Arc Alive README for keychain.mode.");
     }
     KALog(@"\"%@\" not readable without a prompt (%d); asking", kService, (int)st);
     st = KAReadKey(YES);
     if (st == errSecSuccess) return;
     KARefuse([NSString stringWithFormat:
-        @"Arc Keep-Alive could not read \"Arc Safe Storage\" from the login keychain (error %d). Without that key "
+        @"Arc Alive could not read \"Arc Safe Storage\" from the login keychain (error %d). Without that key "
         @"Arc would reset its protected settings, remove your extensions and lose saved cookies and passwords.\n\n"
         @"Re-run the Arc Alive installer, or open Arc again and choose \"Always Allow\" when macOS asks.", (int)st]);
 }

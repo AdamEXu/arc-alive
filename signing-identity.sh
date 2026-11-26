@@ -5,7 +5,8 @@
 #   signing-identity.sh [--create]
 set -euo pipefail
 
-NAME="${KEEPALIVE_SIGNING_NAME:-Arc Keep-Alive Local Signing}"
+NAME="${KEEPALIVE_SIGNING_NAME:-Arc Alive Local Signing}"
+LEGACY_NAME="Arc Keep-Alive Local Signing"
 KC="$HOME/Library/Keychains/login.keychain-db"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 if [ -x "$HERE/bin/keychain-grant" ]; then
@@ -14,9 +15,18 @@ else
   GRANT="$HERE/build/keychain-grant"
 fi
 
-find_identity() {
+find_named_identity() {
   security find-identity -p codesigning "$KC" 2>/dev/null |
-    awk -v n="\"$NAME\"" '/Valid identities only/{exit} index($0, n){print $2; exit}'
+    awk -v n="\"$1\"" '/Valid identities only/{exit} index($0, n){print $2; exit}'
+}
+
+find_identity() {
+  local sha
+  sha="$(find_named_identity "$NAME")"
+  if [ -z "$sha" ] && [ -z "${KEEPALIVE_SIGNING_NAME:-}" ]; then
+    sha="$(find_named_identity "$LEGACY_NAME")"
+  fi
+  printf '%s\n' "$sha"
 }
 
 usable() {

@@ -10,7 +10,11 @@ set -euo pipefail
 
 DYLIB_NAME="ArcKeepAlive.dylib"
 INSTALL_NAME="@executable_path/../Frameworks/$DYLIB_NAME"
-CONFIG_DIR="$HOME/Library/Application Support/Arc Keep-Alive"
+CONFIG_DIR="$HOME/Library/Application Support/Arc Alive"
+LEGACY_CONFIG_DIR="$HOME/Library/Application Support/Arc Keep-Alive"
+if [ ! -f "$CONFIG_DIR/config.json" ] && [ -d "$LEGACY_CONFIG_DIR" ]; then
+  CONFIG_DIR="$LEGACY_CONFIG_DIR"
+fi
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 KNOWN_RELEASES="$HERE/known-releases.txt"
@@ -28,7 +32,7 @@ GRANT="$BINDIR/keychain-grant"
 
 SRC="${1:?usage: apply.sh /path/to/Arc.app [destination.app]}"
 SRC="${SRC%/}"
-DEST="${2:-$HOME/Applications/Arc Keep-Alive.app}"
+DEST="${2:-$HOME/Applications/Arc Alive.app}"
 DEST="${DEST%/}"
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -67,6 +71,10 @@ fi
 echo "[*] Copying $SRC -> $DEST"
 mkdir -p "$(dirname "$DEST")"
 ditto "$SRC" "$DEST"
+LOCAL_NETWORK_DESCRIPTION='Arc opens websites and services on your local network when you enter their addresses.'
+if ! /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$DEST/Contents/Info.plist" >/dev/null 2>&1; then
+  /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string $LOCAL_NETWORK_DESCRIPTION" "$DEST/Contents/Info.plist"
+fi
 if [ -n "$ENGINE" ]; then
   echo "[*] Replacing ArcCore.framework"
   rm -rf "$DEST/Contents/Frameworks/ArcCore.framework"
