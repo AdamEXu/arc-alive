@@ -1031,6 +1031,31 @@ static void TestFollowingBusyHelper(void) {
     ExpectLog(@[ @"D mayPerformUpdateCheck 1", @"HELPER check --kind automatic --channel stable --events", @"D didFindValidUpdate 2026.48.1", @"D willInstallUpdateOnQuit 2026.48.1" ]);
 }
 
+static void TestChecksWaitForProbation(void) {
+    Begin(@"D4 automatic checks wait for the probation commit, then run at once");
+    Rig rig = MakeRig(@"probation");
+    rig.host.fakeDefaults.values[@"SUEnableAutomaticChecks"] = @YES;
+    NSString *statePath = [rig.host.root stringByAppendingPathComponent:@"state.json"];
+    WriteJSON(@{ @"version" : @1, @"phase" : @"probation", @"last_check_at" : @"2026-11-27T08:00:00Z" }, statePath);
+    [rig.host.scripts addObject:@[ Result(@"error", @"busy") ]];
+    [rig.host.scripts addObject:@[ Event(@"checking", nil), Result(@"no_update", @"already_current") ]];
+    Start(rig);
+    Spin(0.1);
+    Check(![gLog containsObject:@"HELPER check --kind automatic --channel stable --events"], @"no scheduled check during probation");
+    Call(rig.updater, @"checkForUpdatesInBackground");
+    Spin(0.05);
+    Check(CanCheck(rig), @"a busy answer during probation is not followed");
+    [gLog removeAllObjects];
+    Spin(0.1);
+    ExpectLog(@[]);
+    WriteJSON(@{ @"version" : @1, @"phase" : @"idle", @"last_check_at" : @"2026-11-27T08:00:00Z" }, statePath);
+    Spin(0.02);
+    ExpectLog(@[
+        @"D mayPerformUpdateCheck 1", @"KVO canCheckForUpdates 0", @"HELPER check --kind automatic --channel stable --events", @"KVO canCheckForUpdates 1",
+        @"D updaterDidNotFindUpdate:", @"D didAbortWithError SUSparkleErrorDomain 1001 user 0"
+    ]);
+}
+
 static void TestHelperExitWithoutResultAndUnknownEvents(void) {
     Begin(@"R9 unknown events ignored; helper exit without a result");
     Rig rig = MakeRig(@"exit");
@@ -1147,6 +1172,7 @@ int main(int argc, char **argv) {
         TestInstallOnQuitAndRelaunchShowNothing();
         TestStagedAtLaunch();
         TestCanCheckWhileStaged();
+        TestChecksWaitForProbation();
         TestInstallFailureRecordedSilently();
         TestManualErrors();
         TestManualDownloadErrors();

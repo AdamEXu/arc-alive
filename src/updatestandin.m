@@ -856,6 +856,13 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     return remaining > kOverdueCheckDelay ? remaining : kOverdueCheckDelay;
 }
 
+// The helper answers every check with busy while an activation is in
+// probation (until the commit about 45 s after launch) or rolling back.
+- (BOOL)lifecycleBusy {
+    NSString *phase = KAJSONValue([self storeState][@"phase"], [NSString class]);
+    return [phase isEqualToString:@"activating"] || [phase isEqualToString:@"probation"] || [phase isEqualToString:@"rolling_back"];
+}
+
 - (void)scheduleAutomaticCheckAfter:(NSTimeInterval)delay {
     NSUInteger token = ++self.scheduleToken;
     __weak KAUpdateSession *weakSelf = self;
@@ -869,6 +876,10 @@ typedef NS_ENUM(NSInteger, KARunKind) {
             }
             if (session.phase != KAPhaseIdle) {
                 [session scheduleAutomaticCheckAfter:kRetryWhileBusyDelay];
+                return;
+            }
+            if (session.lifecycleBusy) {
+                [session scheduleAutomaticCheckAfter:kFollowPollInterval];
                 return;
             }
             [session runAutomaticCheck:NO];
@@ -1216,7 +1227,8 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     }
     if ([reason isEqualToString:@"cancelled"]) return;
     if ([reason isEqualToString:@"busy"]) {
-        [self startFollowing];
+        if (self.lifecycleBusy) [self scheduleAutomaticCheckAfter:kFollowPollInterval];
+        else [self startFollowing];
         return;
     }
     if (self.announcedFound) {
