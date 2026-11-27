@@ -120,6 +120,16 @@ enum FixtureFactory {
         <key>ArcAliveExternalFramework</key><true/>
         </dict></plist>
         """.write(to: framework.appendingPathComponent("Versions/A/Resources/Info.plist"), atomically: true, encoding: .utf8)
+        let licenses = framework.appendingPathComponent("Versions/A/Resources/licenses", isDirectory: true)
+        try FileManager.default.createDirectory(at: licenses, withIntermediateDirectories: true)
+        for (name, text) in [
+            ("LICENSE", "engine license\n"),
+            ("NOTICE", "engine notice\n"),
+            ("LICENSE.chromium", "chromium license\n"),
+            ("about_credits.html", "<html><body>generated credits</body></html>\n")
+        ] {
+            try Data(text.utf8).write(to: licenses.appendingPathComponent(name))
+        }
 
         let repository = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

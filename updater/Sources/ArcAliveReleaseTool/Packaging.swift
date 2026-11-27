@@ -131,6 +131,7 @@ public struct AssetPackager {
         guard ArtifactVerifier.supportsExternalFrameworks(framework) else {
             throw ReleaseToolError.refusal("ArcCore.framework does not declare ArcAliveExternalFramework = 1 in Versions/A/Resources/Info.plist")
         }
+        try validateEngineLicenseFiles(framework)
         if signatureVerification == .process {
             let leaf = try CodeSigning.extractLeafSHA1(from: framework)
             guard leaf == options.certificateSHA1 else {
@@ -291,6 +292,24 @@ public struct AssetPackager {
             metadata: metadata,
             checks: [options.checkReleaseBinaryScript.path]
         )
+    }
+
+    private func validateEngineLicenseFiles(_ framework: URL) throws {
+        var invalid: [String] = []
+        for relative in ArtifactVerifier.requiredEngineLicenseFiles {
+            let file = framework.appendingPathComponent(relative)
+            guard FileManager.default.fileExists(atPath: file.path), try ReleaseFileUtilities.fileSize(at: file) > 0 else {
+                invalid.append(relative)
+                continue
+            }
+        }
+        guard invalid.isEmpty else {
+            throw ReleaseToolError.refusal("ArcCore.framework is missing required license files: \(invalid.joined(separator: ", "))")
+        }
+        let credits = framework.appendingPathComponent("Versions/A/Resources/licenses/about_credits.html")
+        if let text = try? String(contentsOf: credits, encoding: .utf8), text.contains("This is sample credits page") {
+            throw ReleaseToolError.refusal("ArcCore.framework carries Chromium's sample credits page, not the generated third-party credits")
+        }
     }
 
     private func validateEngineOptions(_ options: EnginePackageOptions) throws {

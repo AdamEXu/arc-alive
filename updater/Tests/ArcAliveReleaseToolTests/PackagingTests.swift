@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import ArcAliveUpdateCore
+import ArcAliveUpdater
 @testable import ArcAliveReleaseTool
 
 @Test func enginePackageUsesWrapperZipAndWritesManifestMetadata() throws {
@@ -52,6 +53,9 @@ import ArcAliveUpdateCore
     let extractedTreeHash = try FrameworkTreeHash.hash(rootAt: extractedFramework)
     releaseExpectEqual(extractedTreeHash, result.treeSHA256)
     releaseExpectTrue(FileManager.default.fileExists(atPath: extractedFramework.appendingPathComponent("Versions/A/Resources/Info.plist").path))
+    for licenseFile in ArtifactVerifier.requiredEngineLicenseFiles {
+        releaseExpectTrue(FileManager.default.fileExists(atPath: extractedFramework.appendingPathComponent(licenseFile).path))
+    }
 
     let secondOutput = root.appendingPathComponent("out-second", isDirectory: true)
     let second = try packager.packageEngine(EnginePackageOptions(
@@ -91,6 +95,29 @@ import ArcAliveUpdateCore
         certificateSHA1: String(repeating: "c", count: 40)
     ))) { error in
         releaseExpectTrue(String(describing: error).contains("ArcAliveExternalFramework"))
+    }
+}
+
+@Test func enginePackageRefusesFrameworksWithoutRequiredLicenseFiles() throws {
+    let root = try releaseTemporaryDirectory("engine-licenses")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let framework = try makeFakeFramework(root: root)
+    try FileManager.default.removeItem(at: framework.appendingPathComponent("Versions/A/Resources/licenses/LICENSE.chromium"))
+    releaseExpectThrows(try AssetPackager(signatureVerification: .disabledForTests).packageEngine(EnginePackageOptions(
+        framework: framework,
+        outputDirectory: root.appendingPathComponent("out", isDirectory: true),
+        serial: 2_026_112_601,
+        name: "159.0.8154.34-r2",
+        chromium: "159.0.8154.34",
+        architectures: ["arm64"],
+        minimumMacOS: "12.0",
+        runtimeMinimum: 12,
+        shellFormats: [2],
+        arcBuilds: [91540],
+        sameProfileAs: [],
+        certificateSHA1: String(repeating: "c", count: 40)
+    ))) { error in
+        releaseExpectTrue(String(describing: error).contains("LICENSE.chromium"))
     }
 }
 
@@ -231,6 +258,16 @@ func makeFakeFramework(root: URL) throws -> URL {
     <key>ArcAliveExternalFramework</key><true/>
     </dict></plist>
     """.write(to: version.appendingPathComponent("Resources/Info.plist"), atomically: true, encoding: .utf8)
+    let licenses = version.appendingPathComponent("Resources/licenses", isDirectory: true)
+    try FileManager.default.createDirectory(at: licenses, withIntermediateDirectories: true)
+    for (name, text) in [
+        ("LICENSE", "engine license\n"),
+        ("NOTICE", "engine notice\n"),
+        ("LICENSE.chromium", "chromium license\n"),
+        ("about_credits.html", "<html><body>generated credits</body></html>\n")
+    ] {
+        try Data(text.utf8).write(to: licenses.appendingPathComponent(name))
+    }
     try FileManager.default.createSymbolicLink(atPath: framework.appendingPathComponent("Versions/Current").path, withDestinationPath: "A")
     try FileManager.default.createSymbolicLink(atPath: framework.appendingPathComponent("ArcCore").path, withDestinationPath: "Versions/Current/ArcCore")
     try FileManager.default.createSymbolicLink(atPath: framework.appendingPathComponent("Resources").path, withDestinationPath: "Versions/Current/Resources")

@@ -107,7 +107,7 @@ A new delegation reaches clients only inside a signed manifest. Immediately afte
 
 ## 3. Package an engine asset
 
-The input must be the final signed `ArcCore.framework`. The packager verifies the certificate leaf and signature, runs `check-engine.sh` against each given Arc binary, creates a deterministic zip whose only top-level entry is `ArcCore.framework`, extracts it again with the helper's own code, and checks the tree hash, unpacked size, symlinks and signature of the extracted copy before writing `engine.json`.
+The input must be the final signed `ArcCore.framework`. It must carry `LICENSE`, `NOTICE`, `LICENSE.chromium` and `about_credits.html` in `Versions/A/Resources/licenses/`; arc-alive-engine's `scripts/package.sh` puts them there. The packager verifies the certificate leaf and signature, runs `check-engine.sh` against each given Arc binary, creates a deterministic zip whose only top-level entry is `ArcCore.framework`, extracts it again with the helper's own code, and checks the license files, tree hash, unpacked size, symlinks and signature of the extracted copy before writing `engine.json`.
 
 ```sh
 scripts/make-engine-asset.sh \

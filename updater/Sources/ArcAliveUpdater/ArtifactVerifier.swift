@@ -29,10 +29,17 @@ public struct VerificationTools: Sendable {
 public enum ArtifactVerifier {
     public static let engineLoadCheckCommand = "__engine-load-check"
     public static let engineLoadCheckTimeout: TimeInterval = 10
+    public static let requiredEngineLicenseFiles = [
+        "Versions/A/Resources/licenses/LICENSE",
+        "Versions/A/Resources/licenses/NOTICE",
+        "Versions/A/Resources/licenses/LICENSE.chromium",
+        "Versions/A/Resources/licenses/about_credits.html"
+    ]
 
     public static func verifyExtractedEngine(root: URL, pin: AssetPin, serial: UInt64, tools: VerificationTools) throws -> URL {
         let framework = try locateEngineFramework(root: root)
         try verifyTree(root: framework, pin: pin, kind: .engine, serial: serial)
+        try verifyEngineLicenseFiles(framework)
         if tools.verifyCodeSignatures {
             try verifyBundleSignature(framework, certificateSHA1: pin.signerCertificateSHA1)
         }
@@ -92,6 +99,20 @@ public enum ArtifactVerifier {
         if let number = value as? NSNumber { return number.intValue == 1 }
         if let string = value as? String { return string == "1" }
         return false
+    }
+
+    public static func verifyEngineLicenseFiles(_ framework: URL) throws {
+        var invalid: [String] = []
+        for relative in requiredEngineLicenseFiles {
+            let file = framework.appendingPathComponent(relative)
+            guard FileManager.default.fileExists(atPath: file.path), try FileUtilities.fileSize(at: file) > 0 else {
+                invalid.append(relative)
+                continue
+            }
+        }
+        guard invalid.isEmpty else {
+            throw UpdaterError.verificationFailed("engine is missing required license files: \(invalid.joined(separator: ", "))")
+        }
     }
 
     public static func locateEngineFramework(root: URL) throws -> URL {
