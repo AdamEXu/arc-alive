@@ -73,10 +73,10 @@ Arc Alive keeps no profile backups. A newer replacement engine can upgrade profi
 The installer zip is built from a published runtime asset and the signed manifest that names it (see `scripts/RELEASING.md`, section 10):
 
 ```sh
-SEED_MANIFEST=docs/update/v1/stable.json RUNTIME_ZIP=/path/to/ArcAliveRuntime-V-N.zip scripts/make-release.sh
+SEED_MANIFEST=docs/update/v1/stable.json RUNTIME_ZIP=/path/to/ArcAliveRuntime-V-N.zip scripts/make-installer.sh
 ```
 
-`RUNTIME_ZIP` must be byte for byte the runtime asset that the seed manifest's release targets, and its helper and dylib must be release builds; the script refuses anything else. `Payload/` is that runtime unchanged. The engine is not in the zip: the installer downloads it from the GitHub release named by the manifest and verifies it. The zip is written to `dist/`. The install path in the release package uses only base macOS tools plus the prebuilt helpers in the package. It does not use Python, clang, make, xxd, otool, lipo or nm.
+`RUNTIME_ZIP` must be byte for byte the runtime asset that the seed manifest's release targets, and its helper and dylib must be release builds; the script refuses anything else. `Payload/` is that runtime unchanged. The visible installer folder contains only the two `.command` files and `READ ME FIRST.txt`; support files live inside `Payload/`. The engine is not in the zip: the installer downloads it from the GitHub release named by the manifest and verifies it. The zip is written to `dist/`. The install path in the release package uses only base macOS tools plus the prebuilt helpers in the package. It does not use Python, clang, make, xxd, otool, lipo or nm.
 
 `apply.sh` remains available for advanced use after `make`:
 
@@ -118,6 +118,8 @@ Every network hook is "redirect target, default disabled": a service whose `redi
 | `featureFlags.overrides` | LaunchDarkly flag values pinned in the local flag cache. |
 | `services.<name>.hosts` | Host names (`*.` prefix matches subdomains) belonging to the service. Blocked or redirected in the Arc process only. The most specific pattern decides which service a host belongs to. |
 | `services.<name>.engineHosts` | Hosts the engine backstop makes unresolvable while the service is blocked. Defaults to `hosts`. Chromium glob syntax (`*` anywhere). |
+| `updates.channel` | `stable` (default) or `beta`. Write `{"updates":{"channel":"beta"}}` into `~/Library/Application Support/Arc Alive/config.json` to put a client on beta. |
+| `updates.ui` | Update user-interface settings object; normally left at the default. |
 | `services.<name>.redirect` | `null`: blocked. URL: requests are rewritten to this scheme, host, port and path prefix. For `firestore` the host and port become the gRPC endpoint (`http://` turns TLS off); `sparkle` ignores its redirect and stays blocked; for `sentry` it is the DSN. For services fetched by the engine loader (`arcContent`, `blockLists`, `arcMax`) the original path is appended, e.g. `<redirect>/web_content_behavior.json`. |
 
 ## Local Network

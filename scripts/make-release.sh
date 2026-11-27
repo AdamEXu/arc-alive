@@ -2,14 +2,14 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="${OUT:-$ROOT/dist/Arc Alive Installer.zip}"
+OUT="${OUT:-$ROOT/dist/Arc-Alive-Installer.zip}"
 SEED_MANIFEST="${SEED_MANIFEST:-}"
 RUNTIME_ZIP="${RUNTIME_ZIP:-}"
 STAGE="$ROOT/build/release-stage"
 FOLDER="$STAGE/Arc Alive Installer"
 
 usage() {
-  echo "usage: SEED_MANIFEST=/path/to/stable.json RUNTIME_ZIP=/path/to/ArcAliveRuntime-V-N.zip scripts/make-release.sh" >&2
+  echo "usage: SEED_MANIFEST=/path/to/stable.json RUNTIME_ZIP=/path/to/ArcAliveRuntime-V-N.zip scripts/make-installer.sh" >&2
   echo "       RUNTIME_ZIP is the runtime asset the seed manifest names; it becomes Payload/ unchanged." >&2
   exit 2
 }
@@ -45,9 +45,9 @@ cp "$ROOT/installer/Install Arc Alive.command" "$FOLDER/"
 cp "$ROOT/installer/Uninstall Arc Alive.command" "$FOLDER/"
 cp "$ROOT/installer/READ ME FIRST.txt" "$FOLDER/"
 chmod 755 "$FOLDER/Install Arc Alive.command" "$FOLDER/Uninstall Arc Alive.command"
-cp "$ROOT/installer/common.sh" "$FOLDER/"
-cp "$SEED_MANIFEST" "$FOLDER/seed-manifest.json"
 ditto -x -k --noqtn "$RUNTIME_ZIP" "$FOLDER/Payload"
+cp "$ROOT/installer/common.sh" "$FOLDER/Payload/common.sh"
+cp "$SEED_MANIFEST" "$FOLDER/Payload/seed-manifest.json"
 for required in apply.sh check-engine.sh signing-identity.sh config.default.json known-releases.txt pinned-release.txt \
   ArcKeepAlive.dylib runtime.json bin/arc-alive-update store-root.txt bin/inject bin/macho-scan bin/keychain-grant bin/app-swap; do
   [ -e "$FOLDER/Payload/$required" ] || { echo "error: $RUNTIME_ZIP has no $required" >&2; exit 1; }

@@ -298,7 +298,9 @@ import ArcAliveUpdateCore
     releaseExpectTrue(html.contains("<strong>159.0.8154.34</strong>"))
     releaseExpectTrue(html.contains("<code>update</code>"))
     releaseExpectTrue(html.contains("href=\"https://arc.axu.dev/release-notes/2026.48.1.html\""))
-    _ = try ReleaseNotesHTML(validating: html)
+    releaseExpectTrue(html.contains("<meta charset=\"utf-8\">"))
+    releaseExpectTrue(html.contains("<title>Arc Alive 2026.48.1</title>"))
+    _ = try ReleaseNotesHTML(validating: try PublishPlanningReleaseNotesFragmentForTest(output))
 }
 
 struct ManifestFixture {
@@ -419,4 +421,8 @@ func assetObject() -> [String: Any] {
 func writeJSONObject(_ object: [String: Any], to url: URL) throws {
     let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
     try data.write(to: url)
+}
+
+func PublishPlanningReleaseNotesFragmentForTest(_ output: URL) throws -> String {
+    try ReleaseNotesRendering.fragmentFromNotesFile(output)
 }

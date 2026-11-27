@@ -305,7 +305,9 @@ def check_notes(docs, payload):
     path = notes_file_for(docs, notes_url, release_id)
     if not path.is_file():
         fail(f"release notes page is missing for {release_id}: {path}")
-    if path.read_bytes() != notes_html.encode("utf-8"):
+    expected = ("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n" +
+                f"<title>Arc Alive {release_id}</title>\n</head>\n<body>\n{notes_html}\n</body>\n</html>\n")
+    if path.read_bytes() != expected.encode("utf-8"):
         fail(f"release notes page {path} does not match signed notes_html for {release_id}")
     return str(path)
 

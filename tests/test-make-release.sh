@@ -39,7 +39,7 @@ make_runtime "$TMPBASE/testing" "$ROOT/build/ArcKeepAlive-testing.dylib"
 zip_dir "$TMPBASE/testing" "$TMPBASE/testing.zip"
 seed_for "$TMPBASE/testing.zip" "$TMPBASE/testing-seed.json"
 
-run() { SEED_MANIFEST="$1" RUNTIME_ZIP="$2" OUT="$TMPBASE/out.zip" STAGE_ONLY=1 "$ROOT/scripts/make-release.sh" >"$TMPBASE/run.log" 2>&1; }
+run() { SEED_MANIFEST="$1" RUNTIME_ZIP="$2" OUT="$TMPBASE/out.zip" STAGE_ONLY=1 "$ROOT/scripts/make-installer.sh" >"$TMPBASE/run.log" 2>&1; }
 
 run "$TMPBASE/good-seed.json" "$TMPBASE/good.zip" || { cat "$TMPBASE/run.log" >&2; echo "matching runtime was refused" >&2; exit 1; }
 if run "$TMPBASE/good-seed.json" "$TMPBASE/testing.zip"; then echo "runtime not named by the seed manifest was accepted" >&2; exit 1; fi

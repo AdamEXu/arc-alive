@@ -34,7 +34,7 @@ say "Arc Alive installer"
 for required in \
   "$PAYLOAD/apply.sh" "$PAYLOAD/check-engine.sh" "$PAYLOAD/signing-identity.sh" \
   "$PAYLOAD/config.default.json" "$PAYLOAD/known-releases.txt" "$PAYLOAD/pinned-release.txt" \
-  "$PAYLOAD/ArcKeepAlive.dylib" "$ROOT/seed-manifest.json" \
+  "$PAYLOAD/ArcKeepAlive.dylib" "$PAYLOAD/seed-manifest.json" \
   "$PAYLOAD/bin/arc-alive-update" "$PAYLOAD/bin/inject" "$PAYLOAD/bin/macho-scan" "$PAYLOAD/bin/keychain-grant" "$PAYLOAD/bin/app-swap"; do
   [ -e "$required" ] || fail "The installer folder is incomplete. Unzip it again and keep all its files together."
 done
@@ -114,7 +114,7 @@ grant_keychain() {
 }
 
 install_store() {
-  local args=(install --store "$STORE_ROOT" --runtime "$PAYLOAD" --seed-manifest "$ROOT/seed-manifest.json" --arc-build "$1" \
+  local args=(install --store "$STORE_ROOT" --runtime "$PAYLOAD" --seed-manifest "$PAYLOAD/seed-manifest.json" --arc-build "$1" \
     --check-engine-script "$PAYLOAD/check-engine.sh" --arc-binary "$2" --log-file "$LOG")
   if [ -n "${KEEPALIVE_UPDATE_TEST_ROOT_KEYS:-}" ]; then
     args+=(--allow-insecure-localhost --test-root-keys "$KEEPALIVE_UPDATE_TEST_ROOT_KEYS")

@@ -119,7 +119,7 @@ RUNTIME_TREE="$(tree_hash "$PAYLOAD")"
 RUNTIME_UNPACKED="$(dir_size "$PAYLOAD")"
 
 cp "$ROOT/updater/Tests/ArcAliveUpdaterTests/Fixtures/test-only-ed25519-keys.json" "$WORK/test-keys.json"
-python3 - "$WORK/test-keys.json" "$PKG/seed-manifest.json" "$ENGINE_ZIP" "$ENGINE_SIZE" "$ENGINE_SHA" "$ENGINE_UNPACKED" "$ENGINE_TREE" "$RUNTIME_UNPACKED" "$RUNTIME_TREE" <<'PY'
+python3 - "$WORK/test-keys.json" "$PKG/Payload/seed-manifest.json" "$ENGINE_ZIP" "$ENGINE_SIZE" "$ENGINE_SHA" "$ENGINE_UNPACKED" "$ENGINE_TREE" "$RUNTIME_UNPACKED" "$RUNTIME_TREE" <<'PY'
 import base64, hashlib, json, pathlib, sys
 from datetime import datetime, timedelta, timezone
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey

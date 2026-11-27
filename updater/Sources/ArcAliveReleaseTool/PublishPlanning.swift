@@ -14,7 +14,8 @@ public struct PublishPlanResult {
 public enum PublishPlanning {
     public static func renderNotes(input: URL, output: URL, releaseID: String, dryRun: Bool) throws -> PublishPlanResult {
         try validateReleaseID(releaseID)
-        let html = try ReleaseNotesRendering.htmlFragment(from: input)
+        let fragment = try ReleaseNotesRendering.htmlFragment(from: input)
+        let html = ReleaseNotesRendering.pageDocument(fragment: fragment, releaseID: releaseID)
         if !dryRun {
             try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
             try ReleaseFileUtilities.atomicWrite(Data(html.utf8), to: output)
@@ -39,11 +40,11 @@ public enum PublishPlanning {
         )
         let releaseID = verified.manifest.release.id
         try validateReleaseID(releaseID)
-        let html = try ReleaseNotesRendering.htmlFragment(from: notesHTML)
+        let html = try ReleaseNotesRendering.fragmentFromNotesFile(notesHTML)
         guard html == verified.manifest.release.notesHTML?.html else {
             throw ReleaseToolError.refusal("release notes in \(notesHTML.path) differ from release.notes_html in the signed manifest")
         }
-        let htmlData = Data(html.utf8)
+        let htmlData = Data(ReleaseNotesRendering.pageDocument(fragment: html, releaseID: releaseID).utf8)
         let readablePayload = try payload.map { try Data(contentsOf: $0) } ?? payloadData
         guard readablePayload == payloadData else {
             throw ReleaseToolError.refusal("readable payload does not match the signed envelope payload")
@@ -116,6 +117,24 @@ public enum PublishPlanning {
 }
 
 public enum ReleaseNotesRendering {
+    public static func pageDocument(fragment: String, releaseID: String) -> String {
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Arc Alive \(releaseID)</title>\n</head>\n<body>\n\(fragment)\n</body>\n</html>\n"
+    }
+
+    public static func fragmentFromNotesFile(_ input: URL) throws -> String {
+        let source = String(decoding: try Data(contentsOf: input), as: UTF8.self)
+        guard source.hasPrefix("<!doctype html>") else {
+            return try htmlFragment(from: input)
+        }
+        guard let bodyStart = source.range(of: "<body>\n"),
+              let bodyEnd = source.range(of: "\n</body>") else {
+            throw ReleaseToolError.invalidInput("rendered release notes page is missing its body")
+        }
+        let fragment = String(source[bodyStart.upperBound..<bodyEnd.lowerBound])
+        _ = try ReleaseNotesHTML(validating: fragment)
+        return fragment
+    }
+
     public static func htmlFragment(from input: URL) throws -> String {
         let source = String(decoding: try Data(contentsOf: input), as: UTF8.self)
         let html: String
