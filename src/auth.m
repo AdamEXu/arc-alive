@@ -218,6 +218,18 @@ static BOOL KACompleteExistingSession(NSString *path) {
     return YES;
 }
 
+// A file that is not a JSON object may still hold a uid by hand; it is about
+// to be replaced, so a copy stays beside it.
+static void KAKeepUnreadableAuthState(NSString *path) {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data.length || KAReadJSON(path)) return;
+    NSString *aside = [path stringByAppendingString:@".arc-alive-unreadable"];
+    [[NSFileManager defaultManager] removeItemAtPath:aside error:nil];
+    NSError *err = nil;
+    if ([[NSFileManager defaultManager] copyItemAtPath:path toPath:aside error:&err]) KALog(@"auth: kept unreadable %@ as %@", path, aside);
+    else KALog(@"auth: could not keep unreadable %@ (%@)", path, err.localizedDescription);
+}
+
 static BOOL KALoadStoredUser(void);
 
 static BOOL KAEnsureLocalSession(void) {
@@ -231,6 +243,7 @@ static BOOL KAEnsureLocalSession(void) {
         return repaired;
     }
     KALog(@"auth: no usable session in %@; local bypass is needed", path);
+    KAKeepUnreadableAuthState(path);
     KALoadOrCreateLocalUser();
 
     NSDictionary *sessionUser = @{
