@@ -75,13 +75,13 @@ func makeEndToEndFixture(name: String, interruptBytes: Int = 0) throws -> EndToE
     let server = TestHTTPServer(root: serverRoot, interruptBytes: interruptBytes)
     try server.start()
     let keys = try UpdaterTestKeys.load()
-    let engine = try FixtureFactory.createSignedEngineFixture(in: root)
+    let engine = try FixtureFactory.createEngineFixture(in: root)
     let engineAsset = try FixtureFactory.packageEngine(fixture: engine, into: serverRoot)
     let runtimeAsset = try FixtureFactory.createRuntimeAsset(into: serverRoot, certificateSHA1: engine.certificateSHA1)
     let tools = VerificationTools(
         checkEngineScript: engine.checkEngineScript,
         arcBinary: engine.arcBinary,
-        verifyCodeSignatures: true,
+        verifyCodeSignatures: engine.isCodeSigned,
         verifyEngineCompatibility: true,
         performDLCheck: true
     )

@@ -10,6 +10,7 @@ struct EngineBuildFixture {
     let arcBinary: URL
     let checkEngineScript: URL
     let certificateSHA1: String
+    let isCodeSigned: Bool
 }
 
 struct AssetFixture {
@@ -25,7 +26,6 @@ final class KeychainSerialization {
     private let descriptor: Int32
 
     init() throws {
-        // The user keychain search list is global, so every test run must share one lock whatever its TMPDIR.
         let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches", isDirectory: true)
         let path = base.appendingPathComponent("arc-alive-u4-keychain.lock").path
         descriptor = open(path, O_RDWR | O_CREAT, 0o600)
@@ -43,7 +43,13 @@ final class KeychainSerialization {
 }
 
 enum FixtureFactory {
-    static func createSignedEngineFixture(in root: URL) throws -> EngineBuildFixture {
+    static let unsignedCertificateSHA1 = String(repeating: "0", count: 40)
+
+    static var keychainSearchListOptIn: Bool {
+        ProcessInfo.processInfo.environment["ARC_ALIVE_UPDATE_TEST_ALLOW_KEYCHAIN_SEARCH_LIST"] == "1"
+    }
+
+    static func createEngineFixture(in root: URL) throws -> EngineBuildFixture {
         let directory = root.appendingPathComponent("signed-engine", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let framework = directory.appendingPathComponent("ArcCore.framework", isDirectory: true)
@@ -127,7 +133,12 @@ enum FixtureFactory {
         try FileManager.default.copyItem(at: repository.appendingPathComponent("check-engine.sh"), to: checkScript)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: checkScript.path)
 
-        let certificateSHA1 = try signFramework(framework, in: directory)
+        var certificateSHA1 = unsignedCertificateSHA1
+        var isCodeSigned = false
+        if keychainSearchListOptIn {
+            certificateSHA1 = try signFramework(framework, in: directory)
+            isCodeSigned = true
+        }
         let result = try runProcess(checkScript.path, [framework.path, arcBinary.path])
         guard result.status == 0 else {
             throw TestFailure(description: "fixture engine does not pass check-engine.sh: \(result.stderr)")
@@ -137,7 +148,8 @@ enum FixtureFactory {
             framework: framework,
             arcBinary: arcBinary,
             checkEngineScript: checkScript,
-            certificateSHA1: certificateSHA1
+            certificateSHA1: certificateSHA1,
+            isCodeSigned: isCodeSigned
         )
     }
 
@@ -209,12 +221,19 @@ enum FixtureFactory {
         try requireProcess("/usr/bin/security", ["import", p12.path, "-k", keychain.path, "-f", "pkcs12", "-P", password, "-T", "/usr/bin/codesign"])
         _ = try? runProcess("/usr/bin/security", ["set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-k", password, keychain.path])
 
+        // codesign only resolves identities in keychains on the user search list; --keychain only narrows the match.
         let list = try runProcess("/usr/bin/security", ["list-keychains", "-d", "user"])
+        guard list.status == 0 else {
+            throw TestFailure(description: "cannot read user keychain search list: \(list.stderr)")
+        }
         let existing = list.stdout.split(separator: "\n").map { line in
             line.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
         }.filter { !$0.isEmpty }
         try requireProcess("/usr/bin/security", ["list-keychains", "-d", "user", "-s", keychain.path] + existing)
-        defer { _ = try? runProcess("/usr/bin/security", ["delete-keychain", keychain.path]) }
+        defer {
+            _ = try? runProcess("/usr/bin/security", ["list-keychains", "-d", "user", "-s"] + existing)
+            _ = try? runProcess("/usr/bin/security", ["delete-keychain", keychain.path])
+        }
 
         let der = directory.appendingPathComponent("signing-cert.der")
         try requireProcess("/usr/bin/openssl", ["x509", "-in", certificate.path, "-outform", "der", "-out", der.path])

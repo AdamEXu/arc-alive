@@ -76,13 +76,24 @@ import ArcAliveUpdateCore
         requireEqual(text, "{\"two\":2}")
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ARC_ALIVE_UPDATE_TEST_ALLOW_KEYCHAIN_SEARCH_LIST"] == "1"))
+    func signedEnginePassesProductionSignatureVerification() async throws {
+        let fixture = try makeEndToEndFixture(name: "signed-accept")
+        defer { fixture.server.stop() }
+        requireTrue(fixture.engine.isCodeSigned)
+        let outcome = try await fixture.coordinator().check(manual: true)
+        requireEqual(outcome.result, "staged")
+    }
+
     @Test
     func unsignedEngineFailsProductionSignatureVerification() async throws {
         let fixture = try makeEndToEndFixture(name: "unsigned-reject")
         defer { fixture.server.stop() }
         let unsignedRoot = try makeTempDirectory("unsigned-engine")
-        let engineFixture = try FixtureFactory.createSignedEngineFixture(in: unsignedRoot)
-        try requireProcess("/usr/bin/codesign", ["--remove-signature", engineFixture.framework.path])
+        let engineFixture = try FixtureFactory.createEngineFixture(in: unsignedRoot)
+        if engineFixture.isCodeSigned {
+            try requireProcess("/usr/bin/codesign", ["--remove-signature", engineFixture.framework.path])
+        }
         let payload = unsignedRoot.appendingPathComponent("unsigned-payload", isDirectory: true)
         try FileManager.default.copyItem(at: engineFixture.framework, to: payload)
         let unsignedAsset = try FixtureFactory.packagePayload(payload: payload, into: fixture.serverRoot, name: "engine.zip", certificateSHA1: engineFixture.certificateSHA1)
@@ -118,6 +129,28 @@ import ArcAliveUpdateCore
         } catch {
             requireTrue(String(describing: error).contains("codesign") || String(describing: error).contains("failed"), "unexpected error \(error)")
         }
+    }
+
+    @Test
+    func cliTestBuildAcceptsExplicitTestTrustAnchorsAndValidationOverrides() throws {
+        let root = try makeTempDirectory("cli-test-options")
+        try seedStore(root: root)
+        let executable = Bundle.module.bundleURL.deletingLastPathComponent().appendingPathComponent("arc-alive-update")
+        guard let keys = Bundle.module.url(forResource: "test-only-ed25519-keys", withExtension: "json", subdirectory: "Fixtures") else {
+            Issue.record("missing test key fixture")
+            return
+        }
+        let result = try runProcess(executable.path, [
+            "status", "--json", "--store", root.path,
+            "--allow-insecure-localhost",
+            "--test-root-keys", keys.path,
+            "--test-skip-dlopen",
+            "--test-skip-signature-verification",
+            "--test-skip-engine-compatibility"
+        ])
+        requireEqual(result.status, 0)
+        let object = try JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any]
+        requireEqual(object?["schema"] as? Int, 1)
     }
 
     @Test
