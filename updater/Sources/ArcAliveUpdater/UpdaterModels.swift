@@ -226,6 +226,75 @@ public struct UpdateTransaction: Codable, Equatable, Sendable {
     }
 }
 
+public struct ActivationState: Codable, Equatable, Sendable {
+    public var id: String
+    public var fromGeneration: Int
+    public var toGeneration: Int
+    public var fromEngineSerial: UInt64
+    public var toEngineSerial: UInt64
+    public var fromRuntimeSerial: UInt64
+    public var toRuntimeSerial: UInt64
+    public var releaseID: String?
+    public var startedAt: Date
+    public var activatedAt: Date?
+    public var launchCrashes: Int
+
+    public init(id: String, fromGeneration: Int, toGeneration: Int, fromEngineSerial: UInt64, toEngineSerial: UInt64, fromRuntimeSerial: UInt64, toRuntimeSerial: UInt64, releaseID: String?, startedAt: Date, activatedAt: Date? = nil, launchCrashes: Int = 0) {
+        self.id = id
+        self.fromGeneration = fromGeneration
+        self.toGeneration = toGeneration
+        self.fromEngineSerial = fromEngineSerial
+        self.toEngineSerial = toEngineSerial
+        self.fromRuntimeSerial = fromRuntimeSerial
+        self.toRuntimeSerial = toRuntimeSerial
+        self.releaseID = releaseID
+        self.startedAt = startedAt
+        self.activatedAt = activatedAt
+        self.launchCrashes = launchCrashes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case fromGeneration = "from_generation"
+        case toGeneration = "to_generation"
+        case fromEngineSerial = "from_engine_serial"
+        case toEngineSerial = "to_engine_serial"
+        case fromRuntimeSerial = "from_runtime_serial"
+        case toRuntimeSerial = "to_runtime_serial"
+        case releaseID = "release_id"
+        case startedAt = "started_at"
+        case activatedAt = "activated_at"
+        case launchCrashes = "launch_crashes"
+    }
+}
+
+public struct RollbackState: Codable, Equatable, Sendable {
+    public var id: String
+    public var fromGeneration: Int
+    public var toGeneration: Int
+    public var releaseID: String?
+    public var reason: String
+    public var startedAt: Date
+
+    public init(id: String, fromGeneration: Int, toGeneration: Int, releaseID: String?, reason: String, startedAt: Date) {
+        self.id = id
+        self.fromGeneration = fromGeneration
+        self.toGeneration = toGeneration
+        self.releaseID = releaseID
+        self.reason = reason
+        self.startedAt = startedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case fromGeneration = "from_generation"
+        case toGeneration = "to_generation"
+        case releaseID = "release_id"
+        case reason
+        case startedAt = "started_at"
+    }
+}
+
 public struct UpdateState: Codable, Equatable, Sendable {
     public var version: Int
     public var phase: HelperPhase
@@ -241,7 +310,11 @@ public struct UpdateState: Codable, Equatable, Sendable {
     public var stagedReleaseID: String?
     public var availableUpdate: AvailableUpdate?
     public var quarantinedEngineSerials: [UInt64]
+    public var quarantinedRuntimeSerials: [UInt64]
     public var engineLoadCrashAttempts: [String: Int]
+    public var previousGeneration: Int?
+    public var activation: ActivationState?
+    public var rollback: RollbackState?
 
     public init() {
         version = 1
@@ -258,7 +331,11 @@ public struct UpdateState: Codable, Equatable, Sendable {
         stagedReleaseID = nil
         availableUpdate = nil
         quarantinedEngineSerials = []
+        quarantinedRuntimeSerials = []
         engineLoadCrashAttempts = [:]
+        previousGeneration = nil
+        activation = nil
+        rollback = nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -277,7 +354,11 @@ public struct UpdateState: Codable, Equatable, Sendable {
         stagedReleaseID = try container.decodeIfPresent(String.self, forKey: .stagedReleaseID)
         availableUpdate = try container.decodeIfPresent(AvailableUpdate.self, forKey: .availableUpdate)
         quarantinedEngineSerials = try container.decodeIfPresent([UInt64].self, forKey: .quarantinedEngineSerials) ?? []
+        quarantinedRuntimeSerials = try container.decodeIfPresent([UInt64].self, forKey: .quarantinedRuntimeSerials) ?? []
         engineLoadCrashAttempts = try container.decodeIfPresent([String: Int].self, forKey: .engineLoadCrashAttempts) ?? [:]
+        previousGeneration = try container.decodeIfPresent(Int.self, forKey: .previousGeneration)
+        activation = try container.decodeIfPresent(ActivationState.self, forKey: .activation)
+        rollback = try container.decodeIfPresent(RollbackState.self, forKey: .rollback)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -295,7 +376,11 @@ public struct UpdateState: Codable, Equatable, Sendable {
         case stagedReleaseID = "staged_release_id"
         case availableUpdate = "available"
         case quarantinedEngineSerials = "quarantined_engine_serials"
+        case quarantinedRuntimeSerials = "quarantined_runtime_serials"
         case engineLoadCrashAttempts = "engine_load_crash_attempts"
+        case previousGeneration = "previous_generation"
+        case activation
+        case rollback
     }
 }
 

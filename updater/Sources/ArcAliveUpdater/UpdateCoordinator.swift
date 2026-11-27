@@ -56,6 +56,13 @@ public enum FaultPoint: String, Equatable, Sendable {
     case afterExtraction
     case beforeGenerationRename
     case afterGenerationRename
+    case beforeActivationRename
+    case afterActivationRename
+    case afterBackupCopy
+    case beforeRollbackRename
+    case afterRollbackRename
+    case afterProfileMovedAside
+    case beforeCommitState
 }
 
 struct SimulatedCrash: Error, Equatable {

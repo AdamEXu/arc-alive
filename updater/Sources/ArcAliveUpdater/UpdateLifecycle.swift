@@ -1,0 +1,1060 @@
+import Darwin
+import Foundation
+
+public struct LifecycleOptions {
+    public var logger: UpdateLogger?
+    public var now: () -> Date
+    public var profileDirectory: URL
+    public var userStateFile: URL
+    public var backupRoot: URL
+    public var arcApplication: URL
+    public var openExecutable: URL
+    public var relaunchTimeout: TimeInterval
+    public var pollInterval: TimeInterval
+    public var openArc: (() throws -> Void)?
+    public var processExists: ((Int32) -> Bool)?
+
+    public init(
+        logger: UpdateLogger? = nil,
+        now: @escaping () -> Date = Date.init,
+        profileDirectory: URL = UserStateStore.defaultProfileDirectory(),
+        userStateFile: URL = UserStateStore.defaultUserStateFile(),
+        backupRoot: URL = UserStateStore.defaultBackupRoot(),
+        arcApplication: URL = URL(fileURLWithPath: "/Applications/Arc.app"),
+        openExecutable: URL = URL(fileURLWithPath: "/usr/bin/open"),
+        relaunchTimeout: TimeInterval = 600,
+        pollInterval: TimeInterval = 0.25,
+        openArc: (() throws -> Void)? = nil,
+        processExists: ((Int32) -> Bool)? = nil
+    ) {
+        self.logger = logger
+        self.now = now
+        self.profileDirectory = profileDirectory
+        self.userStateFile = userStateFile
+        self.backupRoot = backupRoot
+        self.arcApplication = arcApplication
+        self.openExecutable = openExecutable
+        self.relaunchTimeout = relaunchTimeout
+        self.pollInterval = pollInterval
+        self.openArc = openArc
+        self.processExists = processExists
+    }
+}
+
+public struct LifecycleOutput: Codable, Equatable, Sendable {
+    public var schema: Int
+    public var command: String
+    public var ok: Bool
+    public var result: String
+    public var state: String?
+    public var generation: Int?
+    public var fromGeneration: Int?
+    public var toGeneration: Int?
+    public var releaseID: String?
+    public var reason: String?
+    public var backupPath: String?
+    public var removedGenerations: Int?
+    public var removedEngines: Int?
+    public var removedRuntimes: Int?
+
+    public init(command: String, result: String, state: HelperPhase? = nil, generation: Int? = nil, fromGeneration: Int? = nil, toGeneration: Int? = nil, releaseID: String? = nil, reason: String? = nil, backupPath: String? = nil, removedGenerations: Int? = nil, removedEngines: Int? = nil, removedRuntimes: Int? = nil, ok: Bool = true) {
+        schema = 1
+        self.command = command
+        self.ok = ok
+        self.result = result
+        self.state = state?.rawValue
+        self.generation = generation
+        self.fromGeneration = fromGeneration
+        self.toGeneration = toGeneration
+        self.releaseID = releaseID
+        self.reason = reason
+        self.backupPath = backupPath
+        self.removedGenerations = removedGenerations
+        self.removedEngines = removedEngines
+        self.removedRuntimes = removedRuntimes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case schema
+        case command
+        case ok
+        case result
+        case state
+        case generation
+        case fromGeneration = "from_generation"
+        case toGeneration = "to_generation"
+        case releaseID = "release_id"
+        case reason
+        case backupPath = "backup_path"
+        case removedGenerations = "removed_generations"
+        case removedEngines = "removed_engines"
+        case removedRuntimes = "removed_runtimes"
+    }
+}
+
+public enum RunLockMode {
+    case shared
+    case exclusive
+}
+
+public final class RunLock {
+    private let descriptor: Int32
+
+    public init(layout: StoreLayout, mode: RunLockMode, blocking: Bool = false) throws {
+        let path = layout.runLockFile.path
+        descriptor = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        guard descriptor >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0 else {
+            let number = errno
+            close(descriptor)
+            throw POSIXError(POSIXErrorCode(rawValue: number) ?? .EIO)
+        }
+        guard status.st_mode & S_IFMT == S_IFREG else {
+            close(descriptor)
+            throw UpdaterError.invalidStore("run.lock is not a regular file")
+        }
+        guard status.st_uid == getuid() else {
+            close(descriptor)
+            throw UpdaterError.notOwner("run.lock is owned by uid \(status.st_uid)")
+        }
+        guard status.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
+            close(descriptor)
+            throw UpdaterError.invalidStore("run.lock is writable by other users")
+        }
+        var operation = mode == .shared ? LOCK_SH : LOCK_EX
+        if !blocking { operation |= LOCK_NB }
+        if flock(descriptor, operation) != 0 {
+            let number = errno
+            close(descriptor)
+            if number == EWOULDBLOCK || number == EAGAIN {
+                throw UpdaterError.lockBusy
+            }
+            throw POSIXError(POSIXErrorCode(rawValue: number) ?? .EIO)
+        }
+    }
+
+    deinit {
+        flock(descriptor, LOCK_UN)
+        close(descriptor)
+    }
+}
+
+private final class BlockingFileLock {
+    private let descriptor: Int32
+
+    init(url: URL) throws {
+        descriptor = open(url.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        if flock(descriptor, LOCK_EX) != 0 {
+            let number = errno
+            close(descriptor)
+            throw POSIXError(POSIXErrorCode(rawValue: number) ?? .EIO)
+        }
+    }
+
+    deinit {
+        flock(descriptor, LOCK_UN)
+        close(descriptor)
+    }
+}
+
+private struct RelaunchRequest: Codable {
+    var id: String
+    var waitPID: Int32
+    var startedAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case waitPID = "wait_pid"
+        case startedAt = "started_at"
+    }
+}
+
+public final class UpdateLifecycle {
+    public let layout: StoreLayout
+    public var options: LifecycleOptions
+    var crashFaultPoint: FaultPoint?
+
+    public init(storeRoot: URL, options: LifecycleOptions = LifecycleOptions()) {
+        layout = StoreLayout(root: storeRoot)
+        self.options = options
+    }
+
+    public func activate() throws -> LifecycleOutput {
+        _ = try validatedStoreMetadata()
+        let updateLock = try UpdateLock(layout: layout)
+        defer { _ = updateLock }
+        var state = try StateStore.loadState(layout: layout)
+        try recoverActivating(state: &state)
+        if state.phase == .probation, let activation = state.activation {
+            return LifecycleOutput(command: "activate", result: "activated", state: state.phase, generation: activation.toGeneration, fromGeneration: activation.fromGeneration, toGeneration: activation.toGeneration, releaseID: activation.releaseID, reason: "recovered")
+        }
+        if state.phase == .rollingBack, let rollback = state.rollback {
+            try performRollbackLocked(state: &state, rollback: rollback)
+            return LifecycleOutput(command: "activate", result: "rolled_back", state: .idle, generation: rollback.toGeneration, fromGeneration: rollback.fromGeneration, toGeneration: rollback.toGeneration, releaseID: rollback.releaseID)
+        }
+        guard state.phase == .staged, let stagedGeneration = state.stagedGeneration else {
+            return LifecycleOutput(command: "activate", result: "no_staged_update", state: state.phase)
+        }
+        let activeGeneration = try requiredActiveGenerationNumber()
+        guard activeGeneration != stagedGeneration else {
+            throw UpdaterError.invalidStore("staged generation \(stagedGeneration) is already active")
+        }
+        let target = try validateGeneration(stagedGeneration, requireExternalCapability: true)
+        let current = try validateGeneration(activeGeneration, requireExternalCapability: false)
+        let runLock: RunLock
+        do {
+            runLock = try RunLock(layout: layout, mode: .exclusive)
+        } catch UpdaterError.lockBusy {
+            options.logger?.log("activation_deferred", details: ["reason": "run lock busy", "generation": String(stagedGeneration)])
+            return LifecycleOutput(command: "activate", result: "deferred", state: state.phase, generation: stagedGeneration, reason: "run_lock_busy")
+        }
+        defer { _ = runLock }
+        waitForLeftoverEngineProcesses(generation: activeGeneration)
+
+        var activation = ActivationState(
+            id: UUID().uuidString.lowercased(),
+            fromGeneration: activeGeneration,
+            toGeneration: stagedGeneration,
+            fromEngineSerial: current.engineSerial,
+            toEngineSerial: target.engineSerial,
+            fromRuntimeSerial: current.runtimeSerial,
+            toRuntimeSerial: target.runtimeSerial,
+            releaseID: state.stagedReleaseID ?? target.releaseID,
+            startedAt: options.now()
+        )
+        state.phase = .activating
+        state.activation = activation
+        try StateStore.saveState(state, layout: layout)
+        options.logger?.log("activation_started", details: ["from": String(activeGeneration), "to": String(stagedGeneration)])
+        try injectFault(.beforeActivationRename)
+        try switchActive(to: stagedGeneration)
+        try injectFault(.afterActivationRename)
+        activation.activatedAt = options.now()
+        state.activation = activation
+        state.phase = .probation
+        state.stagedGeneration = nil
+        state.stagedReleaseID = nil
+        state.previousGeneration = activeGeneration
+        state.availableUpdate = nil
+        state.lastResult = "probation"
+        state.lastError = nil
+        try StateStore.saveState(state, layout: layout)
+        options.logger?.log("activation_completed", details: ["from": String(activeGeneration), "to": String(stagedGeneration)])
+        return LifecycleOutput(command: "activate", result: "activated", state: .probation, generation: stagedGeneration, fromGeneration: activeGeneration, toGeneration: stagedGeneration, releaseID: activation.releaseID)
+    }
+
+    public func backupProfile() throws -> LifecycleOutput {
+        _ = try validatedStoreMetadata()
+        let updateLock = try UpdateLock(layout: layout)
+        defer { _ = updateLock }
+        var state = try StateStore.loadState(layout: layout)
+        try recoverActivating(state: &state)
+        guard state.phase == .probation || state.phase == .idle else {
+            throw UpdaterError.invalidStore("profile backup is not allowed while state is \(state.phase.rawValue)")
+        }
+        let activeGeneration = try requiredActiveGenerationNumber()
+        let active = try validateGeneration(activeGeneration, requireExternalCapability: false)
+        var userState = try UserStateStore.load(from: options.userStateFile)
+        if userState.lastEngineSerial == active.engineSerial {
+            return LifecycleOutput(command: "backup-profile", result: "not_needed", state: state.phase, generation: activeGeneration, reason: "engine_already_ran")
+        }
+        if let existing = userState.profileBackup,
+           existing.generation == activeGeneration,
+           existing.engineSerial == active.engineSerial,
+           managedBackupURL(path: existing.path) != nil,
+           FileManager.default.fileExists(atPath: existing.path) {
+            userState.lastEngineSerial = active.engineSerial
+            try UserStateStore.save(userState, to: options.userStateFile)
+            return LifecycleOutput(command: "backup-profile", result: "present", state: state.phase, generation: activeGeneration, backupPath: existing.path)
+        }
+
+        let runLock = try RunLock(layout: layout, mode: .exclusive)
+        defer { _ = runLock }
+        let profile = try resolvedProfileDirectory()
+        try prepareBackupRoot()
+        try removeUnmanagedBackups(referencedPath: nil)
+        let fingerprint = try ProfileFingerprinter.capture(profileRoot: profile)
+        try preflightProfileCopy(profile: profile)
+        let finalURL = try uniqueBackupDestination(engineName: active.engineName)
+        let temporary = options.backupRoot.appendingPathComponent(".arc-alive-profile-backup-\(UUID().uuidString).tmp", isDirectory: true)
+        try copyTree(from: profile, to: temporary)
+        try injectFault(.afterBackupCopy)
+        do {
+            try FileManager.default.moveItem(at: temporary, to: finalURL)
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
+        }
+        fsyncDirectory(options.backupRoot)
+        let backup = ProfileBackupState(
+            id: UUID().uuidString.lowercased(),
+            path: finalURL.path,
+            profilePath: profile.path,
+            engineSerial: active.engineSerial,
+            generation: activeGeneration,
+            engineName: active.engineName,
+            createdAt: options.now(),
+            fingerprint: fingerprint
+        )
+        userState.profileBackup = backup
+        userState.profileRestore = nil
+        userState.lastEngineSerial = active.engineSerial
+        try UserStateStore.save(userState, to: options.userStateFile)
+        options.logger?.log("profile_backup_created", details: ["generation": String(activeGeneration), "engine": String(active.engineSerial)])
+        return LifecycleOutput(command: "backup-profile", result: "created", state: state.phase, generation: activeGeneration, backupPath: finalURL.path)
+    }
+
+    public func commit() throws -> LifecycleOutput {
+        _ = try validatedStoreMetadata()
+        let updateLock = try UpdateLock(layout: layout)
+        defer { _ = updateLock }
+        var state = try StateStore.loadState(layout: layout)
+        try recoverActivating(state: &state)
+        guard state.phase == .probation, let activation = state.activation else {
+            return LifecycleOutput(command: "commit", result: "not_probation", state: state.phase)
+        }
+        guard try requiredActiveGenerationNumber() == activation.toGeneration else {
+            throw UpdaterError.invalidStore("probation generation is not active")
+        }
+        try deleteBackupAfterCommit(activation: activation)
+        try injectFault(.beforeCommitState)
+        state.phase = .idle
+        state.activation = nil
+        state.previousGeneration = activation.fromGeneration
+        state.lastResult = "committed"
+        state.lastError = nil
+        try StateStore.saveState(state, layout: layout)
+        options.logger?.log("probation_committed", details: ["generation": String(activation.toGeneration)])
+        let pruned = try pruneStoreLocked(state: state)
+        return LifecycleOutput(command: "commit", result: "committed", state: .idle, generation: activation.toGeneration, fromGeneration: activation.fromGeneration, toGeneration: activation.toGeneration, releaseID: activation.releaseID, removedGenerations: pruned.generations.count, removedEngines: pruned.engines.count, removedRuntimes: pruned.runtimes.count)
+    }
+
+    public func supervise(pid: Int32) throws -> LifecycleOutput {
+        _ = try validatedStoreMetadata()
+        guard pid > 0 else {
+            throw UpdaterError.verificationFailed("supervise requires a positive pid")
+        }
+        while processExists(pid) {
+            let state = try StateStore.loadState(layout: layout)
+            guard state.phase == .probation, state.activation != nil else {
+                return LifecycleOutput(command: "supervise", result: "not_probation", state: state.phase)
+            }
+            usleep(useconds_t(max(0.01, options.pollInterval) * 1_000_000))
+        }
+
+        var userState = try UserStateStore.load(from: options.userStateFile)
+        if userState.cleanExit {
+            userState.cleanExit = false
+            try UserStateStore.save(userState, to: options.userStateFile)
+            return LifecycleOutput(command: "supervise", result: "clean_exit", state: .probation)
+        }
+
+        let updateLock = try UpdateLock(layout: layout)
+        defer { _ = updateLock }
+        var state = try StateStore.loadState(layout: layout)
+        guard state.phase == .probation, var activation = state.activation else {
+            return LifecycleOutput(command: "supervise", result: "not_probation", state: state.phase)
+        }
+        activation.launchCrashes += 1
+        state.activation = activation
+        if activation.launchCrashes < 2 {
+            try StateStore.saveState(state, layout: layout)
+            options.logger?.log("probation_launch_died", details: ["generation": String(activation.toGeneration), "attempt": String(activation.launchCrashes)])
+            try openArcApplication()
+            return LifecycleOutput(command: "supervise", result: "relaunched", state: .probation, generation: activation.toGeneration, fromGeneration: activation.fromGeneration, toGeneration: activation.toGeneration, releaseID: activation.releaseID, reason: "launch_died")
+        }
+
+        try StateStore.saveState(state, layout: layout)
+        let rollback = RollbackState(
+            id: UUID().uuidString.lowercased(),
+            fromGeneration: activation.toGeneration,
+            toGeneration: activation.fromGeneration,
+            releaseID: activation.releaseID,
+            reason: "two_launches_died",
+            startedAt: options.now()
+        )
+        state.phase = .rollingBack
+        state.rollback = rollback
+        try StateStore.saveState(state, layout: layout)
+        try performRollbackLocked(state: &state, rollback: rollback)
+        try openArcApplication()
+        return LifecycleOutput(command: "supervise", result: "rolled_back", state: .idle, generation: rollback.toGeneration, fromGeneration: rollback.fromGeneration, toGeneration: rollback.toGeneration, releaseID: rollback.releaseID, reason: rollback.reason)
+    }
+
+    public func rollback(reopen: Bool = false) throws -> LifecycleOutput {
+        _ = try validatedStoreMetadata()
+        let updateLock = try UpdateLock(layout: layout)
+        defer { _ = updateLock }
+        var state = try StateStore.loadState(layout: layout)
+        let rollback: RollbackState
+        if state.phase == .rollingBack, let existing = state.rollback {
+            rollback = existing
+        } else {
+            let activeGeneration = try requiredActiveGenerationNumber()
+            let previousGeneration: Int?
+            let releaseID: String?
+            if let activation = state.activation {
+                previousGeneration = activation.fromGeneration
+                releaseID = activation.releaseID
+            } else {
+                previousGeneration = state.previousGeneration
+                releaseID = try? validateGeneration(activeGeneration, requireExternalCapability: false).releaseID
+            }
+            guard let targetGeneration = previousGeneration, targetGeneration != activeGeneration else {
+                return LifecycleOutput(command: "rollback", result: "no_rollback_generation", state: state.phase, generation: activeGeneration)
+            }
+            _ = try validateGeneration(targetGeneration, requireExternalCapability: false)
+            rollback = RollbackState(
+                id: UUID().uuidString.lowercased(),
+                fromGeneration: activeGeneration,
+                toGeneration: targetGeneration,
+                releaseID: releaseID,
+                reason: "manual",
+                startedAt: options.now()
+            )
+            state.phase = .rollingBack
+            state.rollback = rollback
+            try StateStore.saveState(state, layout: layout)
+        }
+        try performRollbackLocked(state: &state, rollback: rollback)
+        if reopen {
+            try openArcApplication()
+        }
+        return LifecycleOutput(command: "rollback", result: "rolled_back", state: .idle, generation: rollback.toGeneration, fromGeneration: rollback.fromGeneration, toGeneration: rollback.toGeneration, releaseID: rollback.releaseID, reason: rollback.reason)
+    }
+
+    public func relaunch(waitPID: Int32) throws -> LifecycleOutput {
+        _ = try validatedStoreMetadata()
+        guard waitPID > 0 else {
+            throw UpdaterError.verificationFailed("relaunch requires a positive pid")
+        }
+        try StoreValidator.createDirectory(layout.stagingDirectory, mode: 0o700)
+        let requestURL = layout.stagingDirectory.appendingPathComponent("relaunch-request.json")
+        let lockURL = layout.stagingDirectory.appendingPathComponent("relaunch.lock")
+        let request = RelaunchRequest(id: UUID().uuidString.lowercased(), waitPID: waitPID, startedAt: options.now())
+        try writeRelaunchRequest(request, to: requestURL)
+        let lock = try BlockingFileLock(url: lockURL)
+        defer { _ = lock }
+        guard (try? readRelaunchRequest(from: requestURL))??.id == request.id else {
+            return LifecycleOutput(command: "relaunch", result: "superseded", reason: "replaced")
+        }
+        let deadline = options.now().addingTimeInterval(options.relaunchTimeout)
+        while processExists(waitPID) {
+            if (try? readRelaunchRequest(from: requestURL))??.id != request.id {
+                return LifecycleOutput(command: "relaunch", result: "superseded", reason: "replaced")
+            }
+            if options.now() >= deadline {
+                return LifecycleOutput(command: "relaunch", result: "timed_out", reason: "wait_pid_still_running", ok: false)
+            }
+            usleep(useconds_t(max(0.01, options.pollInterval) * 1_000_000))
+        }
+        if (try? readRelaunchRequest(from: requestURL))??.id != request.id {
+            return LifecycleOutput(command: "relaunch", result: "superseded", reason: "replaced")
+        }
+        var userState = try UserStateStore.load(from: options.userStateFile)
+        userState.relaunchRequestedAt = options.now()
+        try UserStateStore.save(userState, to: options.userStateFile)
+        try openArcApplication()
+        return LifecycleOutput(command: "relaunch", result: "relaunched")
+    }
+
+    public func cleanup() throws -> LifecycleOutput {
+        _ = try validatedStoreMetadata()
+        let updateLock = try UpdateLock(layout: layout)
+        defer { _ = updateLock }
+        let state = try StateStore.loadState(layout: layout)
+        guard state.phase != .activating && state.phase != .rollingBack else {
+            throw UpdaterError.invalidStore("cleanup is not safe while state is \(state.phase.rawValue)")
+        }
+        let pruned = try pruneStoreLocked(state: state)
+        options.logger?.log("cleanup_completed", details: [
+            "generations": String(pruned.generations.count),
+            "engines": String(pruned.engines.count),
+            "runtimes": String(pruned.runtimes.count)
+        ])
+        return LifecycleOutput(command: "cleanup", result: "cleaned", state: state.phase, removedGenerations: pruned.generations.count, removedEngines: pruned.engines.count, removedRuntimes: pruned.runtimes.count)
+    }
+
+    private func validatedStoreMetadata() throws -> StoreMetadata {
+        let uid = getuid()
+        try StoreValidator.validate(layout: layout, uid: uid)
+        let metadata = try StateStore.loadMetadata(layout: layout)
+        guard metadata.ownerUID == uid else {
+            throw UpdaterError.notOwner("store.json names uid \(metadata.ownerUID), current uid is \(uid)")
+        }
+        return metadata
+    }
+
+    private func recoverActivating(state: inout UpdateState) throws {
+        guard state.phase == .activating else { return }
+        guard let activation = state.activation else {
+            throw UpdaterError.corruptState("activating state is missing its activation record")
+        }
+        if (try? requiredActiveGenerationNumber()) == activation.toGeneration {
+            var recovered = activation
+            recovered.activatedAt = recovered.activatedAt ?? options.now()
+            state.activation = recovered
+            state.phase = .probation
+            state.stagedGeneration = nil
+            state.stagedReleaseID = nil
+            state.previousGeneration = activation.fromGeneration
+            try StateStore.saveState(state, layout: layout)
+            options.logger?.log("activation_recovered", details: ["result": "probation", "generation": String(activation.toGeneration)])
+        } else {
+            state.phase = .staged
+            state.stagedGeneration = activation.toGeneration
+            state.stagedReleaseID = activation.releaseID
+            state.activation = nil
+            try StateStore.saveState(state, layout: layout)
+            options.logger?.log("activation_recovered", details: ["result": "staged", "generation": String(activation.toGeneration)])
+        }
+    }
+
+    private func performRollbackLocked(state: inout UpdateState, rollback: RollbackState) throws {
+        let runLock = try RunLock(layout: layout, mode: .exclusive)
+        defer { _ = runLock }
+        let targetMetadata = try validateGeneration(rollback.toGeneration, requireExternalCapability: false)
+        let activeGeneration = try requiredActiveGenerationNumber()
+        if activeGeneration != rollback.toGeneration {
+            try injectFault(.beforeRollbackRename)
+            try switchActive(to: rollback.toGeneration)
+            try injectFault(.afterRollbackRename)
+        }
+        let activation = state.activation
+        try restoreOrDiscardProfileBackup(activation: activation, targetMetadata: targetMetadata)
+        quarantineFailedSerials(state: &state, activation: activation, rollback: rollback)
+        var userState = try UserStateStore.load(from: options.userStateFile)
+        userState.pendingNotice = PendingNotice(kind: "rollback", releaseID: rollback.releaseID, at: options.now())
+        userState.cleanExit = false
+        try UserStateStore.save(userState, to: options.userStateFile)
+        state.phase = .idle
+        state.activation = nil
+        state.rollback = nil
+        state.previousGeneration = nil
+        state.stagedGeneration = nil
+        state.stagedReleaseID = nil
+        state.availableUpdate = nil
+        state.retryAttempt = 0
+        state.nextRetryAt = nil
+        state.lastResult = "rollback"
+        state.lastError = nil
+        try StateStore.saveState(state, layout: layout)
+        try removeUnmanagedBackups(referencedPath: nil)
+        options.logger?.log("rollback_completed", details: ["from": String(rollback.fromGeneration), "to": String(rollback.toGeneration), "reason": rollback.reason])
+    }
+
+    private func restoreOrDiscardProfileBackup(activation: ActivationState?, targetMetadata: GenerationMetadata) throws {
+        var userState = try UserStateStore.load(from: options.userStateFile)
+        if let backup = userState.profileBackup,
+           let activation,
+           backup.generation == activation.toGeneration,
+           backup.engineSerial == activation.toEngineSerial {
+            let backupURL = managedBackupURL(path: backup.path)
+            let backupExists = backupURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            if backupExists, let backupURL {
+                let profile = URL(fileURLWithPath: backup.profilePath, isDirectory: true).standardizedFileURL
+                let currentFingerprint = FileManager.default.fileExists(atPath: profile.path) ? try? ProfileFingerprinter.capture(profileRoot: profile) : nil
+                if currentFingerprint == backup.fingerprint {
+                    try removeBackupDirectory(at: backupURL)
+                    userState.profileBackup = nil
+                } else {
+                    try restoreProfileBackup(backup, backupURL: backupURL, userState: &userState)
+                }
+            } else {
+                userState.profileBackup = nil
+                userState.profileRestore = nil
+            }
+        }
+        userState.lastEngineSerial = targetMetadata.engineSerial
+        userState.cleanExit = false
+        try UserStateStore.save(userState, to: options.userStateFile)
+    }
+
+    private func restoreProfileBackup(_ backup: ProfileBackupState, backupURL: URL, userState: inout UserState) throws {
+        let profile = URL(fileURLWithPath: backup.profilePath, isDirectory: true).standardizedFileURL
+        let parent = profile.deletingLastPathComponent()
+        var restore = userState.profileRestore ?? ProfileRestoreState(
+            backupPath: backupURL.path,
+            profilePath: profile.path,
+            temporaryPath: parent.appendingPathComponent(".arc-alive-profile-restore-\(UUID().uuidString).tmp", isDirectory: true).path,
+            asidePath: uniqueFailedProfileDestination(parent: parent).path
+        )
+        userState.profileRestore = restore
+        try UserStateStore.save(userState, to: options.userStateFile)
+        let backupURL = URL(fileURLWithPath: restore.backupPath, isDirectory: true)
+        let profileURL = URL(fileURLWithPath: restore.profilePath, isDirectory: true)
+        let temporaryURL = URL(fileURLWithPath: restore.temporaryPath, isDirectory: true)
+        let asideURL = URL(fileURLWithPath: restore.asidePath, isDirectory: true)
+        try validateRestorePath(temporaryURL, parent: parent, prefix: ".arc-alive-profile-restore-")
+        try validateRestorePath(asideURL, parent: parent, prefix: "Arc profile from failed update ")
+
+        if !restore.copyComplete {
+            if FileManager.default.fileExists(atPath: temporaryURL.path) {
+                try FileManager.default.removeItem(at: temporaryURL)
+            }
+            try copyTree(from: backupURL, to: temporaryURL)
+            restore.copyComplete = true
+            userState.profileRestore = restore
+            try UserStateStore.save(userState, to: options.userStateFile)
+        }
+
+        if !restore.currentMovedAside {
+            if FileManager.default.fileExists(atPath: profileURL.path) {
+                try FileManager.default.moveItem(at: profileURL, to: asideURL)
+            } else if !FileManager.default.fileExists(atPath: asideURL.path) {
+            }
+            restore.currentMovedAside = true
+            userState.profileRestore = restore
+            try UserStateStore.save(userState, to: options.userStateFile)
+            try injectFault(.afterProfileMovedAside)
+        }
+
+        if !restore.restored {
+            if FileManager.default.fileExists(atPath: temporaryURL.path) {
+                guard !FileManager.default.fileExists(atPath: profileURL.path) else {
+                    throw UpdaterError.invalidStore("profile restore destination appeared while a restored copy was pending")
+                }
+                try FileManager.default.moveItem(at: temporaryURL, to: profileURL)
+            } else if !FileManager.default.fileExists(atPath: profileURL.path) {
+                throw UpdaterError.missingFile("restored profile copy is missing at \(temporaryURL.path)")
+            }
+            restore.restored = true
+            userState.profileRestore = restore
+            try UserStateStore.save(userState, to: options.userStateFile)
+        }
+
+        if FileManager.default.fileExists(atPath: backupURL.path) {
+            try removeBackupDirectory(at: backupURL)
+        }
+        userState.profileBackup = nil
+        userState.profileRestore = nil
+        try UserStateStore.save(userState, to: options.userStateFile)
+        pruneFailedProfiles(parent: parent)
+    }
+
+    private func deleteBackupAfterCommit(activation: ActivationState) throws {
+        var userState = try UserStateStore.load(from: options.userStateFile)
+        if let backup = userState.profileBackup,
+           backup.generation == activation.toGeneration,
+           backup.engineSerial == activation.toEngineSerial,
+           let backupURL = managedBackupURL(path: backup.path),
+           FileManager.default.fileExists(atPath: backupURL.path) {
+            try removeBackupDirectory(at: backupURL)
+        }
+        userState.profileBackup = nil
+        userState.profileRestore = nil
+        userState.cleanExit = false
+        try UserStateStore.save(userState, to: options.userStateFile)
+        try removeUnmanagedBackups(referencedPath: nil)
+    }
+
+    private func quarantineFailedSerials(state: inout UpdateState, activation: ActivationState?, rollback: RollbackState) {
+        var engineSerial: UInt64?
+        var runtimeSerial: UInt64?
+        if let activation {
+            if activation.toEngineSerial != activation.fromEngineSerial { engineSerial = activation.toEngineSerial }
+            if activation.toRuntimeSerial != activation.fromRuntimeSerial { runtimeSerial = activation.toRuntimeSerial }
+        } else if let from = try? validateGeneration(rollback.fromGeneration, requireExternalCapability: false),
+                  let to = try? validateGeneration(rollback.toGeneration, requireExternalCapability: false) {
+            if from.engineSerial != to.engineSerial { engineSerial = from.engineSerial }
+            if from.runtimeSerial != to.runtimeSerial { runtimeSerial = from.runtimeSerial }
+        }
+        if let engineSerial, !state.quarantinedEngineSerials.contains(engineSerial) {
+            state.quarantinedEngineSerials.append(engineSerial)
+            state.quarantinedEngineSerials.sort()
+        }
+        if let runtimeSerial, !state.quarantinedRuntimeSerials.contains(runtimeSerial) {
+            state.quarantinedRuntimeSerials.append(runtimeSerial)
+            state.quarantinedRuntimeSerials.sort()
+        }
+    }
+
+    private func pruneStoreLocked(state: UpdateState) throws -> (generations: [Int], engines: [UInt64], runtimes: [UInt64]) {
+        let activeGeneration = try requiredActiveGenerationNumber()
+        var keepGenerations = Set<Int>([activeGeneration])
+        if let previous = state.previousGeneration { keepGenerations.insert(previous) }
+        if let staged = state.stagedGeneration { keepGenerations.insert(staged) }
+        if let activation = state.activation {
+            keepGenerations.insert(activation.fromGeneration)
+            keepGenerations.insert(activation.toGeneration)
+        }
+        if let rollback = state.rollback {
+            keepGenerations.insert(rollback.fromGeneration)
+            keepGenerations.insert(rollback.toGeneration)
+        }
+
+        var removedGenerations: [Int] = []
+        let generationNames = (try? FileManager.default.contentsOfDirectory(atPath: layout.generationsDirectory.path)) ?? []
+        for name in generationNames {
+            guard let number = Int(name), !keepGenerations.contains(number) else { continue }
+            let url = layout.generationDirectory(number)
+            try removeStoreDirectory(url, parent: layout.generationsDirectory)
+            removedGenerations.append(number)
+        }
+
+        var referencedEngines = Set<UInt64>()
+        var referencedRuntimes = Set<UInt64>()
+        var scanComplete = true
+        let remainingNames = (try? FileManager.default.contentsOfDirectory(atPath: layout.generationsDirectory.path)) ?? []
+        for name in remainingNames where Int(name) != nil {
+            let metadataURL = layout.generationsDirectory.appendingPathComponent(name).appendingPathComponent("generation.json")
+            if let metadata = try? StateStore.loadGenerationMetadata(at: metadataURL) {
+                referencedEngines.insert(metadata.engineSerial)
+                referencedRuntimes.insert(metadata.runtimeSerial)
+            } else {
+                scanComplete = false
+            }
+        }
+        var removedEngines: [UInt64] = []
+        var removedRuntimes: [UInt64] = []
+        if scanComplete {
+            let engineNames = (try? FileManager.default.contentsOfDirectory(atPath: layout.enginesDirectory.path)) ?? []
+            for name in engineNames {
+                guard let serial = UInt64(name), !referencedEngines.contains(serial) else { continue }
+                try removeStoreDirectory(layout.engineDirectory(serial: serial), parent: layout.enginesDirectory)
+                removedEngines.append(serial)
+            }
+            let runtimeNames = (try? FileManager.default.contentsOfDirectory(atPath: layout.runtimesDirectory.path)) ?? []
+            for name in runtimeNames {
+                guard let serial = UInt64(name), !referencedRuntimes.contains(serial) else { continue }
+                try removeStoreDirectory(layout.runtimeDirectory(serial: serial), parent: layout.runtimesDirectory)
+                removedRuntimes.append(serial)
+            }
+        }
+        return (removedGenerations.sorted(), removedEngines.sorted(), removedRuntimes.sorted())
+    }
+
+    private func removeStoreDirectory(_ url: URL, parent: URL) throws {
+        let standardized = url.standardizedFileURL
+        guard standardized.deletingLastPathComponent().path == parent.standardizedFileURL.path else {
+            throw UpdaterError.invalidStore("refusing to remove path outside its store directory: \(url.path)")
+        }
+        var status = stat()
+        guard lstat(standardized.path, &status) == 0 else { return }
+        guard status.st_mode & S_IFMT == S_IFDIR else {
+            throw UpdaterError.invalidStore("managed store path is not a real directory: \(url.path)")
+        }
+        try FileManager.default.removeItem(at: standardized)
+    }
+
+    private func activeGenerationNumber() throws -> Int? {
+        var status = stat()
+        guard lstat(layout.activeLink.path, &status) == 0 else {
+            if errno == ENOENT { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard status.st_mode & S_IFMT == S_IFLNK else {
+            throw UpdaterError.invalidStore("Active is not a symlink")
+        }
+        let target = try FileManager.default.destinationOfSymbolicLink(atPath: layout.activeLink.path)
+        guard target.hasPrefix("Generations/") else {
+            throw UpdaterError.invalidStore("Active points outside Generations")
+        }
+        let suffix = String(target.dropFirst("Generations/".count))
+        guard !suffix.isEmpty, !suffix.contains("/"), let number = Int(suffix), number > 0 else {
+            throw UpdaterError.invalidStore("Active has invalid target \(target)")
+        }
+        return number
+    }
+
+    private func requiredActiveGenerationNumber() throws -> Int {
+        guard let number = try activeGenerationNumber() else {
+            throw UpdaterError.invalidStore("Active is missing")
+        }
+        return number
+    }
+
+    private func validateGeneration(_ number: Int, requireExternalCapability: Bool) throws -> GenerationMetadata {
+        guard number > 0 else {
+            throw UpdaterError.invalidStore("invalid generation \(number)")
+        }
+        let directory = layout.generationDirectory(number)
+        try requireRealOwnedDirectory(directory, parent: layout.generationsDirectory)
+        let metadata = try StateStore.loadGenerationMetadata(at: directory.appendingPathComponent("generation.json"))
+        let engineLink = directory.appendingPathComponent("ArcCore.framework")
+        let runtimeLink = directory.appendingPathComponent("Runtime")
+        try requireSymlink(engineLink, target: "../../Engines.noindex/\(metadata.engineSerial)/ArcCore.framework")
+        try requireSymlink(runtimeLink, target: "../../Runtimes/\(metadata.runtimeSerial)")
+        let engineDirectory = layout.engineDirectory(serial: metadata.engineSerial)
+        let runtimeDirectory = layout.runtimeDirectory(serial: metadata.runtimeSerial)
+        try requireRealOwnedDirectory(engineDirectory, parent: layout.enginesDirectory)
+        try requireRealOwnedDirectory(runtimeDirectory, parent: layout.runtimesDirectory)
+        if requireExternalCapability {
+            let framework = engineDirectory.appendingPathComponent("ArcCore.framework", isDirectory: true)
+            guard ArtifactVerifier.supportsExternalFrameworks(framework) else {
+                throw UpdaterError.verificationFailed("generation \(number) does not declare ArcAliveExternalFramework")
+            }
+        }
+        return metadata
+    }
+
+    private func requireRealOwnedDirectory(_ url: URL, parent: URL) throws {
+        guard url.standardizedFileURL.deletingLastPathComponent().path == parent.standardizedFileURL.path else {
+            throw UpdaterError.invalidStore("\(url.path) is outside its expected store directory")
+        }
+        var status = stat()
+        guard lstat(url.path, &status) == 0 else {
+            throw UpdaterError.missingFile(url.path)
+        }
+        guard status.st_mode & S_IFMT == S_IFDIR else {
+            throw UpdaterError.invalidStore("\(url.path) is not a real directory")
+        }
+        guard status.st_uid == getuid() else {
+            throw UpdaterError.notOwner("\(url.path) is owned by uid \(status.st_uid)")
+        }
+        guard status.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
+            throw UpdaterError.invalidStore("\(url.path) is writable by other users")
+        }
+    }
+
+    private func requireSymlink(_ url: URL, target expected: String) throws {
+        var status = stat()
+        guard lstat(url.path, &status) == 0 else {
+            throw UpdaterError.missingFile(url.path)
+        }
+        guard status.st_mode & S_IFMT == S_IFLNK else {
+            throw UpdaterError.invalidStore("\(url.path) is not a symlink")
+        }
+        let target = try FileManager.default.destinationOfSymbolicLink(atPath: url.path)
+        guard target == expected else {
+            throw UpdaterError.invalidStore("\(url.path) points at \(target), expected \(expected)")
+        }
+    }
+
+    private func switchActive(to generation: Int) throws {
+        let temporary = layout.root.appendingPathComponent(".Active.\(UUID().uuidString).tmp")
+        try FileUtilities.removeItemIfExists(at: temporary)
+        try FileManager.default.createSymbolicLink(atPath: temporary.path, withDestinationPath: "Generations/\(generation)")
+        if rename(temporary.path, layout.activeLink.path) != 0 {
+            let number = errno
+            try? FileManager.default.removeItem(at: temporary)
+            throw POSIXError(POSIXErrorCode(rawValue: number) ?? .EIO)
+        }
+        fsyncDirectory(layout.root)
+    }
+
+    private func waitForLeftoverEngineProcesses(generation: Int) {
+        let generationPath = layout.generationDirectory(generation).resolvingSymlinksInPath().path
+        guard let metadata = try? StateStore.loadGenerationMetadata(at: layout.generationDirectory(generation).appendingPathComponent("generation.json")) else { return }
+        let enginePath = layout.engineDirectory(serial: metadata.engineSerial).path
+        let deadline = options.now().addingTimeInterval(10)
+        while options.now() < deadline {
+            let result = try? ProcessRunner.run(URL(fileURLWithPath: "/bin/ps"), arguments: ["-axo", "pid=,comm="], timeout: 2)
+            let matches = result?.stdout.split(separator: "\n").contains { line in
+                line.contains(generationPath) || line.contains(enginePath)
+            } ?? false
+            if !matches { return }
+            usleep(200_000)
+        }
+        options.logger?.log("activation_leftover_processes_timeout", details: ["generation": String(generation)])
+    }
+
+    private func resolvedProfileDirectory() throws -> URL {
+        let url = options.profileDirectory.standardizedFileURL.resolvingSymlinksInPath()
+        var status = stat()
+        guard stat(url.path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR else {
+            throw UpdaterError.missingFile(options.profileDirectory.path)
+        }
+        return url
+    }
+
+    private func prepareBackupRoot() throws {
+        let root = options.backupRoot.standardizedFileURL
+        var status = stat()
+        if lstat(root.path, &status) == 0 {
+            guard status.st_mode & S_IFMT == S_IFDIR else {
+                throw UpdaterError.invalidStore("profile backup root is not a real directory")
+            }
+        } else {
+            guard errno == ENOENT else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            lstat(root.path, &status)
+        }
+        guard status.st_uid == getuid() else {
+            throw UpdaterError.notOwner("profile backup root is owned by uid \(status.st_uid)")
+        }
+        guard status.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
+            throw UpdaterError.invalidStore("profile backup root is writable by other users")
+        }
+        chmod(root.path, 0o700)
+    }
+
+    private func preflightProfileCopy(profile: URL) throws {
+        guard !volumeSupportsClone(profile: profile) else { return }
+        let size = try FileUtilities.directorySize(at: profile)
+        let required = size + 64 * 1024 * 1024
+        let available = FileUtilities.volumeAvailableCapacity(at: options.backupRoot)
+        guard available >= required else {
+            throw UpdaterError.notEnoughDiskSpace(required: required, available: available)
+        }
+    }
+
+    private func volumeSupportsClone(profile: URL) -> Bool {
+        guard let source = firstRegularFile(under: profile) else { return true }
+        let probe = options.backupRoot.appendingPathComponent(".clone-probe-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: probe) }
+        return copyfile(source.path, probe.path, nil, copyfile_flags_t(COPYFILE_CLONE_FORCE)) == 0
+    }
+
+    private func firstRegularFile(under root: URL) -> URL? {
+        guard let enumerator = FileManager.default.enumerator(atPath: root.path) else { return nil }
+        while let relative = enumerator.nextObject() as? String {
+            let url = root.appendingPathComponent(relative)
+            var status = stat()
+            if lstat(url.path, &status) == 0, status.st_mode & S_IFMT == S_IFREG {
+                return url
+            }
+        }
+        return nil
+    }
+
+    private func copyTree(from source: URL, to destination: URL) throws {
+        try FileUtilities.removeItemIfExists(at: destination)
+        let flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_CLONE | COPYFILE_EXCL | COPYFILE_NOFOLLOW_DST)
+        if copyfile(source.path, destination.path, nil, flags) != 0 {
+            let number = errno
+            try? FileManager.default.removeItem(at: destination)
+            throw POSIXError(POSIXErrorCode(rawValue: number) ?? .EIO)
+        }
+    }
+
+    private func uniqueBackupDestination(engineName: String) throws -> URL {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        let date = formatter.string(from: options.now())
+        let sanitized = engineName.replacingOccurrences(of: "/", with: "-")
+        let base = "Arc profile backup \(date) before \(sanitized)"
+        for index in 1...100 {
+            let name = index == 1 ? base : "\(base) \(index)"
+            let url = options.backupRoot.appendingPathComponent(name, isDirectory: true)
+            if !FileManager.default.fileExists(atPath: url.path) {
+                return url
+            }
+        }
+        throw UpdaterError.invalidStore("cannot choose a unique profile backup name")
+    }
+
+    private func uniqueFailedProfileDestination(parent: URL) -> URL {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        let base = "Arc profile from failed update \(formatter.string(from: options.now()))"
+        for index in 1...100 {
+            let name = index == 1 ? base : "\(base) \(index)"
+            let url = parent.appendingPathComponent(name, isDirectory: true)
+            if !FileManager.default.fileExists(atPath: url.path) {
+                return url
+            }
+        }
+        return parent.appendingPathComponent("\(base) \(UUID().uuidString)", isDirectory: true)
+    }
+
+    private func validateRestorePath(_ url: URL, parent: URL, prefix: String) throws {
+        guard url.standardizedFileURL.deletingLastPathComponent().path == parent.standardizedFileURL.path,
+              url.lastPathComponent.hasPrefix(prefix) else {
+            throw UpdaterError.invalidStore("unsafe profile restore path \(url.path)")
+        }
+    }
+
+    private func managedBackupURL(path: String) -> URL? {
+        let root = options.backupRoot.standardizedFileURL
+        let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        guard url.deletingLastPathComponent().path == root.path,
+              url.lastPathComponent.hasPrefix("Arc profile backup ") else { return nil }
+        var status = stat()
+        guard lstat(url.path, &status) == 0 else { return nil }
+        guard status.st_mode & S_IFMT == S_IFDIR else { return nil }
+        return url
+    }
+
+    private func removeBackupDirectory(at url: URL) throws {
+        guard let managed = managedBackupURL(path: url.path) else {
+            throw UpdaterError.invalidStore("refusing to remove non-backup path \(url.path)")
+        }
+        try FileManager.default.removeItem(at: managed)
+    }
+
+    private func removeUnmanagedBackups(referencedPath: String?) throws {
+        guard FileManager.default.fileExists(atPath: options.backupRoot.path),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: options.backupRoot.path) else { return }
+        for name in names {
+            let isTemporary = name.hasPrefix(".arc-alive-profile-backup-") || name.hasPrefix(".clone-probe-")
+            let isUpdateBackup = name.hasPrefix("Arc profile backup ")
+            guard isTemporary || isUpdateBackup else { continue }
+            let url = options.backupRoot.appendingPathComponent(name, isDirectory: true)
+            if let referencedPath, url.standardizedFileURL.path == URL(fileURLWithPath: referencedPath).standardizedFileURL.path {
+                continue
+            }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func pruneFailedProfiles(parent: URL) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: parent.path) else { return }
+        let cutoff = options.now().addingTimeInterval(-14 * 86_400)
+        for name in names where name.hasPrefix("Arc profile from failed update ") {
+            let url = parent.appendingPathComponent(name, isDirectory: true)
+            let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+            let date = values?.creationDate ?? values?.contentModificationDate
+            if let date, date < cutoff {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    private func processExists(_ pid: Int32) -> Bool {
+        if let processExists = options.processExists {
+            return processExists(pid)
+        }
+        if kill(pid, 0) == 0 { return true }
+        return errno == EPERM
+    }
+
+    private func openArcApplication() throws {
+        if let openArc = options.openArc {
+            try openArc()
+            return
+        }
+        let result = try ProcessRunner.run(options.openExecutable, arguments: [options.arcApplication.path], timeout: 15)
+        guard result.status == 0 else {
+            throw UpdaterError.processFailed(path: options.openExecutable.path, status: result.status, stderr: result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
+    private func writeRelaunchRequest(_ request: RelaunchRequest, to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        try AtomicFileWriter.write(encoder.encode(request), to: url, mode: 0o600)
+    }
+
+    private func readRelaunchRequest(from url: URL) throws -> RelaunchRequest? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(RelaunchRequest.self, from: Data(contentsOf: url))
+    }
+
+    private func fsyncDirectory(_ url: URL) {
+        let descriptor = open(url.path, O_RDONLY | O_DIRECTORY)
+        if descriptor >= 0 {
+            fsync(descriptor)
+            close(descriptor)
+        }
+    }
+
+    private func injectFault(_ point: FaultPoint) throws {
+        if crashFaultPoint == point {
+            throw SimulatedCrash(point: point)
+        }
+    }
+}
