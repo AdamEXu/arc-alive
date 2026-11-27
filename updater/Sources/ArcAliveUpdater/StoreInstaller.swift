@@ -1,0 +1,345 @@
+import Foundation
+import ArcAliveUpdateCore
+
+public struct InstallOptions {
+    public var runtimePayload: URL
+    public var seedManifest: URL
+    public var arcBuild: UInt64
+    public var shellFormat: Int
+    public var channel: String
+    public var manifestURLs: [String]?
+    public var rootKeys: [Ed25519PublicKey]
+    public var http: HTTPClientOptions
+    public var verificationTools: VerificationTools
+    public var logger: UpdateLogger?
+    public var now: () -> Date
+
+    public init(
+        runtimePayload: URL,
+        seedManifest: URL,
+        arcBuild: UInt64,
+        shellFormat: Int = 2,
+        channel: String = "stable",
+        manifestURLs: [String]? = nil,
+        rootKeys: [Ed25519PublicKey] = TrustAnchors.production,
+        http: HTTPClientOptions = HTTPClientOptions(),
+        verificationTools: VerificationTools = VerificationTools(),
+        logger: UpdateLogger? = nil,
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.runtimePayload = runtimePayload
+        self.seedManifest = seedManifest
+        self.arcBuild = arcBuild
+        self.shellFormat = shellFormat
+        self.channel = channel
+        self.manifestURLs = manifestURLs
+        self.rootKeys = rootKeys
+        self.http = http
+        self.verificationTools = verificationTools
+        self.logger = logger
+        self.now = now
+    }
+}
+
+public struct InstallResult: Codable, Equatable, Sendable {
+    public var schema: Int
+    public var command: String
+    public var ok: Bool
+    public var result: String
+    public var store: String
+    public var generation: Int
+    public var engineSerial: UInt64
+    public var runtimeSerial: UInt64
+    public var releaseID: String
+
+    public init(result: String, store: String, generation: Int, engineSerial: UInt64, runtimeSerial: UInt64, releaseID: String) {
+        schema = 1
+        command = "install"
+        ok = true
+        self.result = result
+        self.store = store
+        self.generation = generation
+        self.engineSerial = engineSerial
+        self.runtimeSerial = runtimeSerial
+        self.releaseID = releaseID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case schema
+        case command
+        case ok
+        case result
+        case store
+        case generation
+        case engineSerial = "engine_serial"
+        case runtimeSerial = "runtime_serial"
+        case releaseID = "release_id"
+    }
+}
+
+public final class StoreInstaller {
+    public let layout: StoreLayout
+    public var options: InstallOptions
+
+    public init(storeRoot: URL, options: InstallOptions) {
+        layout = StoreLayout(root: storeRoot)
+        self.options = options
+    }
+
+    public func install() async throws -> InstallResult {
+        try prepareStore()
+        var metadata = try loadOrCreateMetadata()
+        if let active = try activeGenerationResult() {
+            options.logger?.log("install_already_present", details: ["generation": String(active.generation)])
+            return active
+        }
+
+        let verified = try await verifiedSeedManifest()
+        let candidate = try selectCandidate(manifest: verified.manifest, installID: metadata.installID)
+        try await installRuntime(candidate.runtime)
+        try await installEngine(candidate.engine)
+        let generation = try writeGeneration(candidate: candidate)
+        try activate(generation: generation)
+        metadata.shellFormat = options.shellFormat
+        metadata.arcBuild = options.arcBuild
+        try StateStore.saveMetadata(metadata, layout: layout)
+        try StateStore.saveState(UpdateState(), layout: layout)
+        try AtomicFileWriter.write(Data(), to: layout.runLockFile)
+        let result = InstallResult(
+            result: "installed",
+            store: layout.root.path,
+            generation: generation,
+            engineSerial: candidate.engine.serial,
+            runtimeSerial: candidate.runtime.serial,
+            releaseID: candidate.release.id
+        )
+        options.logger?.log("install_completed", details: [
+            "generation": String(generation),
+            "engine": String(candidate.engine.serial),
+            "runtime": String(candidate.runtime.serial)
+        ])
+        return result
+    }
+
+    private func prepareStore() throws {
+        try StoreValidator.createDirectory(layout.root)
+        try StoreValidator.createDirectory(layout.generationsDirectory)
+        try StoreValidator.createDirectory(layout.enginesDirectory)
+        try StoreValidator.createDirectory(layout.runtimesDirectory)
+        try StoreValidator.createDirectory(layout.stagingDirectory, mode: 0o700)
+        try StoreValidator.validate(layout: layout, uid: getuid())
+    }
+
+    private func loadOrCreateMetadata() throws -> StoreMetadata {
+        if FileManager.default.fileExists(atPath: layout.storeFile.path) {
+            let metadata = try StateStore.loadMetadata(layout: layout)
+            guard metadata.ownerUID == getuid() else {
+                throw UpdaterError.notOwner("store.json names uid \(metadata.ownerUID), current uid is \(getuid())")
+            }
+            guard metadata.shellFormat == options.shellFormat else {
+                throw UpdaterError.invalidStore("store shell format \(metadata.shellFormat) does not match \(options.shellFormat)")
+            }
+            return metadata
+        }
+        return StoreMetadata(ownerUID: getuid(), installID: UUID().uuidString.lowercased(), shellFormat: options.shellFormat, arcBuild: options.arcBuild)
+    }
+
+    private func activeGenerationResult() throws -> InstallResult? {
+        guard FileManager.default.fileExists(atPath: layout.storeFile.path),
+              FileManager.default.fileExists(atPath: layout.activeLink.path) else { return nil }
+        let active = layout.activeLink.resolvingSymlinksInPath()
+        let metadataFile = active.appendingPathComponent("generation.json")
+        guard FileManager.default.fileExists(atPath: metadataFile.path),
+              let metadata = try? StateStore.loadGenerationMetadata(at: metadataFile),
+              let number = Int(active.lastPathComponent) else { return nil }
+        return InstallResult(
+            result: "already_installed",
+            store: layout.root.path,
+            generation: number,
+            engineSerial: metadata.engineSerial,
+            runtimeSerial: metadata.runtimeSerial,
+            releaseID: metadata.releaseID ?? ""
+        )
+    }
+
+    private func verifiedSeedManifest() async throws -> VerifiedManifest {
+        let verifier = ManifestVerifier(rootKeys: options.rootKeys)
+        let context = VerificationContext(now: options.now(), channel: options.channel)
+        let seedData = try Data(contentsOf: options.seedManifest)
+        do {
+            let verified = try verifier.verify(envelopeData: seedData, context: context)
+            HTTPClient(options: options.http).recordAcceptedManifest(
+                FetchedData(url: options.seedManifest.absoluteURL, data: seedData, etag: nil, notModified: false),
+                cacheFile: layout.manifestCacheFile,
+                channel: options.channel
+            )
+            return verified
+        } catch {
+            options.logger?.log("install_seed_manifest_rejected", details: ["error": String(describing: error)])
+        }
+        let urls: [String]
+        if let overrides = options.manifestURLs, !overrides.isEmpty {
+            urls = overrides
+        } else {
+            urls = UpdateEndpoints.compiledInManifestURLs(channel: options.channel)
+        }
+        let client = HTTPClient(options: options.http)
+        let fetched = try await client.fetchManifest(urls: urls, cacheFile: layout.manifestCacheFile, channel: options.channel)
+        let verified = try verifier.verify(envelopeData: fetched.data, context: context)
+        client.recordAcceptedManifest(fetched, cacheFile: layout.manifestCacheFile, channel: options.channel)
+        return verified
+    }
+
+    private func selectCandidate(manifest: ManifestPayload, installID: String) throws -> UpdateCandidate {
+        let macVersion = ProcessInfo.processInfo.operatingSystemVersion
+        #if arch(arm64)
+        let architecture = "arm64"
+        #else
+        let architecture = "x86_64"
+        #endif
+        let context = ClientContext(
+            channel: options.channel,
+            installID: installID,
+            checkKind: .manual,
+            installedEngineSerial: 0,
+            installedEngineChromium: "0.0.0.0",
+            installedRuntimeSerial: 0,
+            shellFormat: options.shellFormat,
+            arcBuild: options.arcBuild,
+            architecture: architecture,
+            macOSVersion: "\(macVersion.majorVersion).\(macVersion.minorVersion).\(macVersion.patchVersion)"
+        )
+        guard case .update(let candidate) = UpdateEvaluator.evaluate(manifest: manifest, context: context) else {
+            if case .noUpdate(let reason) = UpdateEvaluator.evaluate(manifest: manifest, context: context) {
+                throw UpdaterError.verificationFailed("manifest does not offer an installable release: \(reason)")
+            }
+            throw UpdaterError.verificationFailed("manifest does not offer an installable release")
+        }
+        return candidate
+    }
+
+    private func installRuntime(_ runtime: RuntimeDescriptor) async throws {
+        let finalDirectory = layout.runtimeDirectory(serial: runtime.serial)
+        if FileManager.default.fileExists(atPath: finalDirectory.path) {
+            try verifyRuntimeDirectory(finalDirectory, runtime: runtime)
+            return
+        }
+        try verifyRuntimeDirectory(options.runtimePayload, runtime: runtime)
+        let parent = finalDirectory.deletingLastPathComponent()
+        try StoreValidator.createDirectory(parent)
+        let temporary = parent.appendingPathComponent(".runtime-\(runtime.serial)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.copyItem(at: options.runtimePayload, to: temporary)
+        try FileUtilities.sanitizeExtractedTree(at: temporary)
+        do {
+            try FileManager.default.moveItem(at: temporary, to: finalDirectory)
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
+        }
+    }
+
+    private func verifyRuntimeDirectory(_ directory: URL, runtime: RuntimeDescriptor) throws {
+        let pin = AssetPin(asset: runtime.asset)
+        if options.verificationTools.verifyCodeSignatures {
+            try ArtifactVerifier.verifyExtractedRuntime(root: directory, pin: pin, serial: runtime.serial)
+        } else {
+            try ArtifactVerifier.verifyTree(root: directory, pin: pin, kind: .runtime, serial: runtime.serial)
+        }
+    }
+
+    private func installEngine(_ engine: EngineDescriptor) async throws {
+        let finalDirectory = layout.engineDirectory(serial: engine.serial)
+        let pin = AssetPin(asset: engine.asset)
+        if FileManager.default.fileExists(atPath: finalDirectory.appendingPathComponent("ArcCore.framework").path) {
+            _ = try ArtifactVerifier.verifyExtractedEngine(root: finalDirectory, pin: pin, serial: engine.serial, tools: options.verificationTools)
+            return
+        }
+        let transactionDirectory = layout.stagingDirectory.appendingPathComponent("install-engine-\(UUID().uuidString.lowercased())", isDirectory: true)
+        try FileManager.default.createDirectory(at: transactionDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: transactionDirectory) }
+        let partFile = transactionDirectory.appendingPathComponent("engine.zip.part")
+        let client = HTTPClient(options: options.http)
+        try await client.downloadAsset(pin: pin, partFile: partFile)
+        let extractDirectory = transactionDirectory.appendingPathComponent("extracted", isDirectory: true)
+        try FileManager.default.createDirectory(at: extractDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileUtilities.extractZip(partFile, into: extractDirectory, maximumUnpackedBytes: pin.unpackedSize)
+        let framework = try ArtifactVerifier.verifyExtractedEngine(root: extractDirectory, pin: pin, serial: engine.serial, tools: options.verificationTools)
+
+        let parent = finalDirectory.deletingLastPathComponent()
+        try StoreValidator.createDirectory(parent)
+        let temporary = parent.appendingPathComponent(".engine-\(engine.serial)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: framework, to: temporary.appendingPathComponent("ArcCore.framework", isDirectory: true))
+        do {
+            try FileManager.default.moveItem(at: temporary, to: finalDirectory)
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
+        }
+        let metadata: [String: Any] = [
+            "serial": engine.serial,
+            "name": engine.name,
+            "chromium": engine.chromium,
+            "arch": engine.architectures.map(\.rawValue),
+            "min_macos": engine.minimumMacOS,
+            "same_profile_as": engine.sameProfileAs,
+            "external_framework": true
+        ]
+        try AtomicFileWriter.write(JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys]), to: finalDirectory.appendingPathComponent("engine.json"))
+    }
+
+    private func writeGeneration(candidate: UpdateCandidate) throws -> Int {
+        let number = try nextGenerationNumber()
+        let finalDirectory = layout.generationDirectory(number)
+        let temporary = layout.stagingDirectory.appendingPathComponent("generation-\(number)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileUtilities.replaceSymlink(
+            at: temporary.appendingPathComponent("ArcCore.framework"),
+            target: "../../Engines.noindex/\(candidate.engine.serial)/ArcCore.framework"
+        )
+        try FileUtilities.replaceSymlink(
+            at: temporary.appendingPathComponent("Runtime"),
+            target: "../../Runtimes/\(candidate.runtime.serial)"
+        )
+        let display = ReleaseDisplayMetadata(release: candidate.release)
+        try StateStore.saveGenerationMetadata(
+            GenerationMetadata(
+                engineSerial: candidate.engine.serial,
+                engineName: candidate.engine.name,
+                engineChromium: candidate.engine.chromium,
+                runtimeSerial: candidate.runtime.serial,
+                runtimeVersion: candidate.runtime.version,
+                releaseID: candidate.release.id,
+                releaseBuild: display.build,
+                releaseTitle: display.title,
+                critical: candidate.release.critical,
+                createdAt: options.now()
+            ),
+            at: temporary.appendingPathComponent("generation.json")
+        )
+        try AtomicFileWriter.write(Data((display.notesHTML ?? "").utf8), to: temporary.appendingPathComponent("release-notes.html"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: temporary.path)
+        do {
+            try FileManager.default.moveItem(at: temporary, to: finalDirectory)
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
+        }
+        return number
+    }
+
+    private func activate(generation: Int) throws {
+        let temporary = layout.root.appendingPathComponent(".Active.\(UUID().uuidString).tmp")
+        try FileUtilities.removeItemIfExists(at: temporary)
+        try FileManager.default.createSymbolicLink(atPath: temporary.path, withDestinationPath: "Generations/\(generation)")
+        if rename(temporary.path, layout.activeLink.path) != 0 {
+            try? FileManager.default.removeItem(at: temporary)
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    private func nextGenerationNumber() throws -> Int {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: layout.generationsDirectory.path)) ?? []
+        return (names.compactMap(Int.init).max() ?? 0) + 1
+    }
+}

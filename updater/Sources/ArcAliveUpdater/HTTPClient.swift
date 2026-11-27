@@ -52,7 +52,14 @@ public struct HTTPClient: Sendable {
     }
 
     public static func validatedURL(_ string: String, allowInsecureLocalhost: Bool) throws -> URL {
-        guard let url = URL(string: string), let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else {
+        guard let url = URL(string: string), let scheme = url.scheme?.lowercased() else {
+            throw UpdaterError.invalidURL(string)
+        }
+        if scheme == "file" {
+            if allowInsecureLocalhost { return url }
+            throw UpdaterError.insecureURL(string)
+        }
+        guard let host = url.host?.lowercased() else {
             throw UpdaterError.invalidURL(string)
         }
         let normalizedHost = host.trimmingCharacters(in: CharacterSet(charactersIn: "."))
@@ -64,6 +71,9 @@ public struct HTTPClient: Sendable {
             return url
         }
         if scheme == "http", allowInsecureLocalhost, localhost {
+            return url
+        }
+        if scheme == "file", allowInsecureLocalhost {
             return url
         }
         throw UpdaterError.insecureURL(string)
@@ -189,12 +199,22 @@ public struct HTTPClient: Sendable {
             do {
                 if options.isCancelled() { throw UpdaterError.cancelled }
                 let url = try Self.validatedURL(urlString, allowInsecureLocalhost: options.allowInsecureLocalhost)
-                while offset < pin.size {
-                    if options.isCancelled() { throw UpdaterError.cancelled }
-                    let result = try await downloadRangeWithRetries(url: url, partFile: partFile, offset: offset, expectedSize: pin.size, progress: progress)
-                    offset = result
-                    if offset > pin.size {
-                        throw UpdaterError.downloadSizeMismatch(expected: pin.size, actual: offset)
+                if url.isFileURL {
+                    if FileManager.default.fileExists(atPath: partFile.path) {
+                        try FileManager.default.removeItem(at: partFile)
+                    }
+                    try FileManager.default.createDirectory(at: partFile.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                    try FileManager.default.copyItem(at: url, to: partFile)
+                    offset = try FileUtilities.fileSize(at: partFile)
+                    progress?(offset)
+                } else {
+                    while offset < pin.size {
+                        if options.isCancelled() { throw UpdaterError.cancelled }
+                        let result = try await downloadRangeWithRetries(url: url, partFile: partFile, offset: offset, expectedSize: pin.size, progress: progress)
+                        offset = result
+                        if offset > pin.size {
+                            throw UpdaterError.downloadSizeMismatch(expected: pin.size, actual: offset)
+                        }
                     }
                 }
                 let hash = try FileUtilities.sha256File(at: partFile)

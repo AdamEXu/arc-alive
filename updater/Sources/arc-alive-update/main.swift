@@ -17,10 +17,13 @@ struct CLIConfiguration {
     var json = false
     var channel = "stable"
     var manifestURLs: [String] = []
+    var runtimePayload: URL?
+    var seedManifest: URL?
+    var arcBuild: UInt64?
     var logFile = UpdateLogger.defaultFile()
-    #if TESTING
     var checkEngineScript: URL?
     var arcBinary: URL?
+    #if TESTING
     var allowInsecureLocalhost = false
     var skipSignatureVerification = false
     var skipEngineCompatibility = false
@@ -98,6 +101,19 @@ func parseArguments(_ arguments: [String]) throws -> CLIConfiguration {
             configuration.channel = try value(argument)
         case "--manifest-url":
             configuration.manifestURLs.append(try value(argument))
+        case "--runtime":
+            configuration.runtimePayload = URL(fileURLWithPath: try value(argument))
+        case "--seed-manifest":
+            configuration.seedManifest = URL(fileURLWithPath: try value(argument))
+        case "--arc-build":
+            guard let build = UInt64(try value(argument)) else {
+                throw CLIError(message: "--arc-build must be a positive integer")
+            }
+            configuration.arcBuild = build
+        case "--check-engine-script":
+            configuration.checkEngineScript = URL(fileURLWithPath: try value(argument))
+        case "--arc-binary":
+            configuration.arcBinary = URL(fileURLWithPath: try value(argument))
         #if TESTING
         case "--allow-insecure-localhost":
             configuration.allowInsecureLocalhost = true
@@ -105,10 +121,6 @@ func parseArguments(_ arguments: [String]) throws -> CLIConfiguration {
         case "--log-file":
             configuration.logFile = URL(fileURLWithPath: try value(argument))
         #if TESTING
-        case "--check-engine-script":
-            configuration.checkEngineScript = URL(fileURLWithPath: try value(argument))
-        case "--arc-binary":
-            configuration.arcBinary = URL(fileURLWithPath: try value(argument))
         case "--test-skip-signature-verification":
             configuration.skipSignatureVerification = true
         case "--test-skip-engine-compatibility":
@@ -130,11 +142,15 @@ func parseArguments(_ arguments: [String]) throws -> CLIConfiguration {
 func usage() -> String {
     var text = """
     usage: arc-alive-update <command> [options]
+      install   create the store and install the first generation
       check     fetch, verify, download and stage an update
       status    print machine-readable update state
 
     options:
       --store PATH                    store root, default /Users/Shared/Arc Alive
+      --runtime PATH                  runtime payload for install
+      --seed-manifest PATH            signed seed manifest for install
+      --arc-build BUILD               Arc build for install
       --kind automatic|manual       check kind, default automatic
       --manual                        alias for --kind manual
       --no-stage                    report an available update without downloading it
@@ -142,6 +158,8 @@ func usage() -> String {
       --json                        print machine-readable status
       --channel NAME                  stable or beta, default stable
       --manifest-url URL              override manifest URL, fallback order preserved
+      --check-engine-script PATH      engine compatibility script
+      --arc-binary PATH               reference Arc binary for compatibility checks
       --log-file PATH                 update log path
     """
     #if TESTING
@@ -155,8 +173,6 @@ func usage() -> String {
         --test-skip-engine-compatibility
                                         skip engine compatibility verification in test builds
         --test-skip-dlopen              skip the isolated engine load check in test builds
-        --check-engine-script PATH      engine compatibility script
-        --arc-binary PATH               reference Arc binary for compatibility checks
     """
     #endif
     return text
@@ -198,7 +214,7 @@ func loadTestRootKeys(from url: URL) throws -> [Ed25519PublicKey] {
 }
 #endif
 
-func makeCoordinator(_ configuration: CLIConfiguration) throws -> UpdateCoordinator {
+func makeVerificationParts(_ configuration: CLIConfiguration) throws -> (rootKeys: [Ed25519PublicKey], http: HTTPClientOptions, tools: VerificationTools) {
     var allowInsecureLocalhost = false
     var skipSignatureVerification = false
     var skipEngineCompatibility = false
@@ -228,12 +244,8 @@ func makeCoordinator(_ configuration: CLIConfiguration) throws -> UpdateCoordina
         http.resourceTimeout = 30
     }
     #endif
-    var checkEngineScript = defaultCheckEngineScript()
-    var arcBinary = defaultArcBinary()
-    #if TESTING
-    checkEngineScript = configuration.checkEngineScript ?? checkEngineScript
-    arcBinary = configuration.arcBinary ?? arcBinary
-    #endif
+    let checkEngineScript = configuration.checkEngineScript ?? defaultCheckEngineScript()
+    let arcBinary = configuration.arcBinary ?? defaultArcBinary()
     let tools = VerificationTools(
         checkEngineScript: checkEngineScript,
         arcBinary: arcBinary,
@@ -242,15 +254,45 @@ func makeCoordinator(_ configuration: CLIConfiguration) throws -> UpdateCoordina
         performDLCheck: !skipDLLoadCheck,
         engineLoadCheckHelper: Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
     )
+    return (rootKeys, http, tools)
+}
+
+func makeCoordinator(_ configuration: CLIConfiguration) throws -> UpdateCoordinator {
+    let parts = try makeVerificationParts(configuration)
     let options = UpdaterOptions(
         channel: configuration.channel,
         manifestURLs: configuration.manifestURLs.isEmpty ? nil : configuration.manifestURLs,
-        rootKeys: rootKeys,
-        http: http,
-        verificationTools: tools,
+        rootKeys: parts.rootKeys,
+        http: parts.http,
+        verificationTools: parts.tools,
         logger: UpdateLogger(file: configuration.logFile)
     )
     return UpdateCoordinator(storeRoot: configuration.store, options: options)
+}
+
+func makeInstaller(_ configuration: CLIConfiguration) throws -> StoreInstaller {
+    guard let runtimePayload = configuration.runtimePayload else {
+        throw CLIError(message: "install requires --runtime")
+    }
+    guard let seedManifest = configuration.seedManifest else {
+        throw CLIError(message: "install requires --seed-manifest")
+    }
+    guard let arcBuild = configuration.arcBuild, arcBuild > 0 else {
+        throw CLIError(message: "install requires --arc-build")
+    }
+    let parts = try makeVerificationParts(configuration)
+    let options = InstallOptions(
+        runtimePayload: runtimePayload,
+        seedManifest: seedManifest,
+        arcBuild: arcBuild,
+        channel: configuration.channel,
+        manifestURLs: configuration.manifestURLs.isEmpty ? nil : configuration.manifestURLs,
+        rootKeys: parts.rootKeys,
+        http: parts.http,
+        verificationTools: parts.tools,
+        logger: UpdateLogger(file: configuration.logFile)
+    )
+    return StoreInstaller(storeRoot: configuration.store, options: options)
 }
 
 func errorJSON(command: String, error: Error) -> String {
@@ -316,7 +358,16 @@ struct ArcAliveUpdateCommand {
                 configureRuntime(coordinator, configuration: configuration, cancellation: cancellation)
                 let output = try coordinator.status()
                 print(CLIOutput.encode(output))
-            case "install", "activate", "backup-profile", "supervise", "commit", "rollback", "relaunch", "cleanup":
+            case "install":
+                let installer = try makeInstaller(configuration)
+                do {
+                    let result = try await installer.install()
+                    print(CLIOutput.encode(result))
+                } catch {
+                    print(errorJSON(command: "install", error: error))
+                    exit(1)
+                }
+            case "activate", "backup-profile", "supervise", "commit", "rollback", "relaunch", "cleanup":
                 print(errorJSON(command: configuration.command, error: UpdaterError.commandUnavailable(configuration.command)))
                 exit(2)
             default:
