@@ -167,6 +167,9 @@ public final class UpdateCoordinator {
             let outcome = CheckOutcome(result: "cancelled", state: state.phase, generation: state.stagedGeneration, reason: "cancelled", error: "cancelled", ok: false)
             emitTerminalResult(for: outcome)
             return outcome
+        } catch UpdaterError.lockBusy {
+            emitErrorResult(UpdaterError.lockBusy)
+            throw UpdaterError.lockBusy
         } catch let crash as SimulatedCrash {
             options.logger?.log("simulated_crash", details: ["point": crash.point.rawValue])
             throw crash
@@ -790,7 +793,7 @@ public final class UpdateCoordinator {
         case .downloadSizeMismatch, .httpStatus, .unexpectedHTTPResponse: return "download_failed"
         case .sha256Mismatch, .treeHashMismatch, .unpackedSizeExceeded, .processFailed, .verificationFailed, .unsupportedAssetFormat: return "verification_failed"
         case .cancelled: return "cancelled"
-        case .insecureURL, .forbiddenHost, .invalidURL: return "offline"
+        case .insecureURL, .forbiddenHost, .invalidURL: return "download_failed"
         case .corruptState, .missingFile, .commandUnavailable: return "error"
         }
     }
