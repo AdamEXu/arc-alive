@@ -34,7 +34,7 @@ public struct LifecycleOptions {
         cloneSupported: ((URL) -> Bool)? = nil,
         availableCapacity: ((URL) -> UInt64)? = nil,
         findArcProcess: ((Int32) -> Int32?)? = nil,
-        relaunchAppearanceTimeout: TimeInterval = 2,
+        relaunchAppearanceTimeout: TimeInterval = 15,
         supervisorHandoffTimeout: TimeInterval = 60
     ) {
         self.logger = logger
@@ -432,8 +432,7 @@ public final class UpdateLifecycle {
                 case .finished(let output):
                     return output
                 case .relaunch:
-                    try openArcApplication()
-                    if let next = waitForRelaunchedArc(excluding: supervised ?? pid) {
+                    if let next = try reopenArcAndFindIt(excluding: supervised ?? pid) {
                         try writeSupervisedPID(next)
                         supervised = next
                         continue
@@ -519,13 +518,25 @@ public final class UpdateLifecycle {
         return Int32(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    private func waitForRelaunchedArc(excluding previous: Int32) -> Int32? {
-        let deadline = options.now().addingTimeInterval(options.relaunchAppearanceTimeout)
-        repeat {
-            if let pid = arcProcess(excluding: previous) { return pid }
-            usleep(useconds_t(max(0.01, options.pollInterval) * 1_000_000))
-        } while options.now() < deadline
-        return nil
+    /// A relaunch that dies at engine load lives for milliseconds, so the scan runs while `open` is still
+    /// working. Counting an unseen relaunch as a death rolls the release back for good, so the window after
+    /// `open` returns must outlast a slow exec on a busy Mac; only that window is a timing guess.
+    private func reopenArcAndFindIt(excluding previous: Int32) throws -> Int32? {
+        let attempt = ArcOpenAttempt { try self.openArcApplication() }
+        attempt.start()
+        let scanInterval = useconds_t(min(max(0.005, options.pollInterval), 0.02) * 1_000_000)
+        var found: Int32?
+        var deadline: Date?
+        while true {
+            if found == nil { found = arcProcess(excluding: previous) }
+            if deadline == nil, attempt.finished {
+                if found == nil, let error = attempt.error { throw error }
+                deadline = options.now().addingTimeInterval(options.relaunchAppearanceTimeout)
+            }
+            if let found, deadline != nil { return found }
+            if let deadline, options.now() >= deadline { return nil }
+            usleep(scanInterval)
+        }
     }
 
     private func arcProcess(excluding previous: Int32) -> Int32? {
@@ -1315,5 +1326,39 @@ public final class UpdateLifecycle {
         if crashFaultPoint == point {
             throw SimulatedCrash(point: point)
         }
+    }
+}
+
+private final class ArcOpenAttempt: @unchecked Sendable {
+    private let body: () throws -> Void
+    private let lock = NSLock()
+    private var done = false
+    private var failure: Error?
+
+    init(_ body: @escaping () throws -> Void) {
+        self.body = body
+    }
+
+    func start() {
+        Thread {
+            var thrown: Error?
+            do { try self.body() } catch { thrown = error }
+            self.lock.lock()
+            self.failure = thrown
+            self.done = true
+            self.lock.unlock()
+        }.start()
+    }
+
+    var finished: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return done
+    }
+
+    var error: Error? {
+        lock.lock()
+        defer { lock.unlock() }
+        return failure
     }
 }

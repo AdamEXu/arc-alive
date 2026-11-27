@@ -503,8 +503,49 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     }
 
     @Test
-    func missingRelaunchGraceIsShortByDefault() {
-        requireEqual(LifecycleOptions().relaunchAppearanceTimeout, 2)
+    func missingRelaunchGraceOutlastsASlowLaunch() {
+        requireTrue(LifecycleOptions().relaunchAppearanceTimeout >= 10)
+    }
+
+    @Test
+    func superviseSeesARelaunchThatDiesBeforeOpenReturns() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-supervise-open-race")
+        _ = try activateFixture(fixture)
+        let app = fixture.root.appendingPathComponent("Fake Arc.app", isDirectory: true)
+        let executable = app.appendingPathComponent("Contents/MacOS/Arc")
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
+        let finished = Process()
+        finished.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try finished.run()
+        finished.waitUntilExit()
+        var launched: [Process] = []
+        let log = fixture.root.appendingPathComponent("update.log")
+        let lifecycle = UpdateLifecycle(storeRoot: fixture.store, options: LifecycleOptions(
+            logger: UpdateLogger(file: log),
+            profileDirectory: fixture.profile,
+            userStateFile: fixture.userStateFile,
+            backupRoot: fixture.backupRoot,
+            arcApplication: app,
+            pollInterval: 0.25,
+            openArc: {
+                guard launched.isEmpty else { return }
+                let process = Process()
+                process.executableURL = executable
+                process.arguments = ["0.15"]
+                try process.run()
+                launched.append(process)
+                usleep(600_000)
+            },
+            relaunchAppearanceTimeout: 60
+        ))
+        let started = Date()
+        let output = try lifecycle.supervise(pid: finished.processIdentifier)
+        requireEqual(output.result, "rolled_back")
+        requireTrue(Date().timeIntervalSince(started) < 20)
+        let text = String(decoding: try Data(contentsOf: log), as: UTF8.self)
+        requireTrue(text.contains("attempt=2"))
+        requireTrue(!text.contains("probation_relaunch_not_seen"))
     }
 
     @Test
