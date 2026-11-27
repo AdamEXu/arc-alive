@@ -22,6 +22,28 @@ import ArcAliveUpdateCore
     }
 
     @Test
+    func externalFrameworkCapabilityMarkerIsRequired() throws {
+        let root = try makeTempDirectory("capability-marker")
+        let framework = root.appendingPathComponent("ArcCore.framework", isDirectory: true)
+        let resources = framework.appendingPathComponent("Versions/A/Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        let plist = resources.appendingPathComponent("Info.plist")
+        func write(_ value: Any) throws {
+            let data = try PropertyListSerialization.data(fromPropertyList: ["ArcAliveExternalFramework": value], format: .xml, options: 0)
+            try data.write(to: plist)
+        }
+        requireTrue(!ArtifactVerifier.supportsExternalFrameworks(framework))
+        try write(true)
+        requireTrue(ArtifactVerifier.supportsExternalFrameworks(framework))
+        try write(1)
+        requireTrue(ArtifactVerifier.supportsExternalFrameworks(framework))
+        try write(0)
+        requireTrue(!ArtifactVerifier.supportsExternalFrameworks(framework))
+        try Data("<plist version=\"1.0\"><dict/></plist>".utf8).write(to: plist)
+        requireTrue(!ArtifactVerifier.supportsExternalFrameworks(framework))
+    }
+
+    @Test
     func signedManifestURLsKeepCompiledInEndpointsAsFinalFallback() throws {
         let merged = UpdaterOptions.appendingCompiledInManifestURLs(
             to: ["https://updates.example.com/stable.json", "https://arc.axu.dev/update/v1/stable.json"],

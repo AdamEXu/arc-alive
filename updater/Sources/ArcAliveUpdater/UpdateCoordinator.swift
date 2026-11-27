@@ -1030,7 +1030,8 @@ public final class UpdateCoordinator {
                 "chromium": engine.chromium,
                 "arch": engine.architectures.map(\.rawValue),
                 "min_macos": engine.minimumMacOS,
-                "same_profile_as": engine.sameProfileAs
+                "same_profile_as": engine.sameProfileAs,
+                "external_framework": true
             ]
             let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
             try AtomicFileWriter.write(data, to: engineFile)

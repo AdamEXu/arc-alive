@@ -54,6 +54,9 @@ public enum ArtifactVerifier {
                 throw UpdaterError.processFailed(path: script.path, status: result.status, stderr: result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
             }
         }
+        guard supportsExternalFrameworks(framework) else {
+            throw UpdaterError.verificationFailed("engine does not declare ArcAliveExternalFramework in ArcCore.framework's Info.plist")
+        }
         if tools.performDLCheck {
             let binary = framework.appendingPathComponent("Versions/A/ArcCore")
             guard FileManager.default.fileExists(atPath: binary.path) else {
@@ -75,6 +78,20 @@ public enum ArtifactVerifier {
             }
         }
         return framework
+    }
+
+    public static func supportsExternalFrameworks(_ framework: URL) -> Bool {
+        let info = framework.appendingPathComponent("Versions/A/Resources/Info.plist")
+        guard let data = try? Data(contentsOf: info),
+              let object = try? PropertyListSerialization.propertyList(from: data, format: nil),
+              let dictionary = object as? [String: Any],
+              let value = dictionary["ArcAliveExternalFramework"] else {
+            return false
+        }
+        if let enabled = value as? Bool { return enabled }
+        if let number = value as? NSNumber { return number.intValue == 1 }
+        if let string = value as? String { return string == "1" }
+        return false
     }
 
     public static func locateEngineFramework(root: URL) throws -> URL {

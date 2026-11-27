@@ -71,6 +71,29 @@ import ArcAliveUpdateCore
     releaseExpectEqual(second.sha256, result.sha256)
 }
 
+@Test func enginePackageRefusesFrameworksWithoutExternalFrameworkCapability() throws {
+    let root = try releaseTemporaryDirectory("engine-capability")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let framework = try makeFakeFramework(root: root)
+    try Data("<plist version=\"1.0\"><dict/></plist>".utf8).write(to: framework.appendingPathComponent("Versions/A/Resources/Info.plist"))
+    releaseExpectThrows(try AssetPackager(signatureVerification: .disabledForTests).packageEngine(EnginePackageOptions(
+        framework: framework,
+        outputDirectory: root.appendingPathComponent("out", isDirectory: true),
+        serial: 2_026_112_601,
+        name: "159.0.8154.34-r2",
+        chromium: "159.0.8154.34",
+        architectures: ["arm64"],
+        minimumMacOS: "12.0",
+        runtimeMinimum: 12,
+        shellFormats: [2],
+        arcBuilds: [91540],
+        sameProfileAs: [],
+        certificateSHA1: String(repeating: "c", count: 40)
+    ))) { error in
+        releaseExpectTrue(String(describing: error).contains("ArcAliveExternalFramework"))
+    }
+}
+
 @Test func runtimePackageWritesRootZipAndRejectsTestingHelpers() throws {
     let root = try releaseTemporaryDirectory("runtime-package")
     defer { try? FileManager.default.removeItem(at: root) }
@@ -143,7 +166,12 @@ func makeFakeFramework(root: URL) throws -> URL {
     let version = framework.appendingPathComponent("Versions/A", isDirectory: true)
     try FileManager.default.createDirectory(at: version.appendingPathComponent("Resources"), withIntermediateDirectories: true)
     try Data("fake engine\n".utf8).write(to: version.appendingPathComponent("ArcCore"))
-    try Data("fake plist\n".utf8).write(to: version.appendingPathComponent("Resources/Info.plist"))
+    try """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <plist version="1.0"><dict>
+    <key>ArcAliveExternalFramework</key><true/>
+    </dict></plist>
+    """.write(to: version.appendingPathComponent("Resources/Info.plist"), atomically: true, encoding: .utf8)
     try FileManager.default.createSymbolicLink(atPath: framework.appendingPathComponent("Versions/Current").path, withDestinationPath: "A")
     try FileManager.default.createSymbolicLink(atPath: framework.appendingPathComponent("ArcCore").path, withDestinationPath: "Versions/Current/ArcCore")
     try FileManager.default.createSymbolicLink(atPath: framework.appendingPathComponent("Resources").path, withDestinationPath: "Versions/Current/Resources")

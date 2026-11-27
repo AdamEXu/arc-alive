@@ -117,6 +117,7 @@ enum FixtureFactory {
         <key>CFBundleExecutable</key><string>ArcCore</string>
         <key>CFBundleShortVersionString</key><string>159.0.8154.34</string>
         <key>CFBundleVersion</key><string>1</string>
+        <key>ArcAliveExternalFramework</key><true/>
         </dict></plist>
         """.write(to: framework.appendingPathComponent("Versions/A/Resources/Info.plist"), atomically: true, encoding: .utf8)
 

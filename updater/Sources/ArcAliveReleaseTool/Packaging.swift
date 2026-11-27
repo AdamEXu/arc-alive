@@ -128,6 +128,9 @@ public struct AssetPackager {
         guard FileManager.default.fileExists(atPath: framework.appendingPathComponent("Versions/A/ArcCore").path) else {
             throw ReleaseToolError.invalidInput("ArcCore.framework is missing Versions/A/ArcCore: \(framework.path)")
         }
+        guard ArtifactVerifier.supportsExternalFrameworks(framework) else {
+            throw ReleaseToolError.refusal("ArcCore.framework does not declare ArcAliveExternalFramework = 1 in Versions/A/Resources/Info.plist")
+        }
         if signatureVerification == .process {
             let leaf = try CodeSigning.extractLeafSHA1(from: framework)
             guard leaf == options.certificateSHA1 else {
@@ -337,6 +340,7 @@ public struct AssetPackager {
                 "arc_builds": options.arcBuilds
             ],
             "same_profile_as": options.sameProfileAs,
+            "external_framework": true,
             "asset": assetMetadata(size: size, sha256: sha256, unpackedSize: unpackedSize, treeSHA256: treeSHA256, certificateSHA1: options.certificateSHA1)
         ]
     }
