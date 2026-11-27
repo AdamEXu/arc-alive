@@ -12,7 +12,6 @@
 
 static NSString *const KAUpdateStoreRoot = @"/Users/Shared/Arc Alive";
 static NSString *const kGateStepsDone = @"ARC_ALIVE_UPDATE_GATE_STEPS_DONE";
-static NSString *const kGateReexec = @"ARC_ALIVE_UPDATE_GATE_REEXEC";
 static NSString *const kRunLockFD = @"ARC_ALIVE_UPDATE_RUN_LOCK_FD";
 static NSTimeInterval KAUpdateCheckInterval = 8 * 60 * 60;
 static NSTimeInterval KAUpdateOverdueDelay = 20;
@@ -267,7 +266,7 @@ static char **KAUpdateEnvironment(void) {
     NSUInteger out = 0;
     for (NSUInteger i = 0; i < count; i++) {
         NSString *item = @(environment[i]);
-        if ([item hasPrefix:kGateStepsDone] || [item hasPrefix:kGateReexec] || [item hasPrefix:kRunLockFD]) continue;
+        if ([item hasPrefix:kGateStepsDone] || [item hasPrefix:kRunLockFD]) continue;
         result[out++] = environment[i];
     }
     return result;
@@ -324,18 +323,23 @@ static pid_t KASpawnHelper(NSString *root, NSArray *command, BOOL detached, NSDa
     if (detached) {
         if (!gReapers) gReapers = [NSMutableSet set];
         dispatch_source_t reaper = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, pid, DISPATCH_PROC_EXIT, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        __weak dispatch_source_t weakReaper = reaper;
         @synchronized(gReapers) {
             [gReapers addObject:reaper];
         }
         dispatch_source_set_event_handler(reaper, ^{
+            dispatch_source_t strongReaper = weakReaper;
+            if (!strongReaper) return;
             int status = 0;
             while (waitpid(pid, &status, WNOHANG) > 0) {
             }
-            dispatch_source_cancel(reaper);
+            dispatch_source_cancel(strongReaper);
         });
         dispatch_source_set_cancel_handler(reaper, ^{
+            dispatch_source_t strongReaper = weakReaper;
+            if (!strongReaper) return;
             @synchronized(gReapers) {
-                [gReapers removeObject:reaper];
+                [gReapers removeObject:strongReaper];
             }
         });
         dispatch_activate(reaper);
@@ -437,7 +441,6 @@ void KAUpdateGateFinalizeLaunch(void) {
         if (flags >= 0) fcntl(gRunLockDescriptor, F_SETFD, flags | FD_CLOEXEC);
     }
     unsetenv(kGateStepsDone.UTF8String);
-    unsetenv(kGateReexec.UTF8String);
     unsetenv(kRunLockFD.UTF8String);
 }
 
@@ -600,7 +603,6 @@ static void KAReexecCurrentImage(void) {
     char **argv = *_NSGetArgv();
     (void)argc;
     KAUpdateGatePrepareForReexec();
-    setenv(kGateReexec.UTF8String, "1", 1);
     execv(path, argv);
     KALog(@"update gate: re-exec failed (%d)", errno);
     KAGateNoticeAndQuit(@"Arc Alive activated an update but could not restart Arc on the updated engine.");
@@ -701,7 +703,7 @@ void KAUpdateRelaunchAndQuit(void) {
     if (!applicationClass) return;
     id application = ((id (*)(id, SEL))objc_msgSend)(applicationClass, @selector(sharedApplication));
     if (!application) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_async(dispatch_get_main_queue(), ^{
         ((void (*)(id, SEL, id))objc_msgSend)(application, @selector(terminate:), nil);
     });
 }
