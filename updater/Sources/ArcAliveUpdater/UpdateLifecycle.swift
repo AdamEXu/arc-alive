@@ -178,7 +178,7 @@ private struct RelaunchRequest: Codable {
 public final class UpdateLifecycle {
     public let layout: StoreLayout
     public var options: LifecycleOptions
-    var crashFaultPoint: FaultPoint?
+    public var crashFaultPoint: FaultPoint?
 
     public init(storeRoot: URL, options: LifecycleOptions = LifecycleOptions()) {
         layout = StoreLayout(root: storeRoot)

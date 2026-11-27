@@ -23,7 +23,14 @@ struct CLIConfiguration {
     var logFile = UpdateLogger.defaultFile()
     var checkEngineScript: URL?
     var arcBinary: URL?
+    var pid: Int32?
+    var waitPID: Int32?
+    var profileDirectory = UserStateStore.defaultProfileDirectory()
+    var userStateFile = UserStateStore.defaultUserStateFile()
+    var backupRoot = UserStateStore.defaultBackupRoot()
+    var arcApplication = URL(fileURLWithPath: "/Applications/Arc.app")
     #if TESTING
+    var openExecutable: URL?
     var allowInsecureLocalhost = false
     var skipSignatureVerification = false
     var skipEngineCompatibility = false
@@ -114,6 +121,28 @@ func parseArguments(_ arguments: [String]) throws -> CLIConfiguration {
             configuration.checkEngineScript = URL(fileURLWithPath: try value(argument))
         case "--arc-binary":
             configuration.arcBinary = URL(fileURLWithPath: try value(argument))
+        case "--pid":
+            guard let pid = Int32(try value(argument)), pid > 0 else {
+                throw CLIError(message: "--pid must be a positive integer")
+            }
+            configuration.pid = pid
+        case "--wait-pid":
+            guard let pid = Int32(try value(argument)), pid > 0 else {
+                throw CLIError(message: "--wait-pid must be a positive integer")
+            }
+            configuration.waitPID = pid
+        case "--profile":
+            configuration.profileDirectory = URL(fileURLWithPath: try value(argument))
+        case "--user-state":
+            configuration.userStateFile = URL(fileURLWithPath: try value(argument))
+        case "--backup-root":
+            configuration.backupRoot = URL(fileURLWithPath: try value(argument))
+        case "--arc-app":
+            configuration.arcApplication = URL(fileURLWithPath: try value(argument))
+        #if TESTING
+        case "--test-open-executable":
+            configuration.openExecutable = URL(fileURLWithPath: try value(argument))
+        #endif
         #if TESTING
         case "--allow-insecure-localhost":
             configuration.allowInsecureLocalhost = true
@@ -142,9 +171,16 @@ func parseArguments(_ arguments: [String]) throws -> CLIConfiguration {
 func usage() -> String {
     var text = """
     usage: arc-alive-update <command> [options]
-      install   create the store and install the first generation
-      check     fetch, verify, download and stage an update
-      status    print machine-readable update state
+      install         create the store and install the first generation
+      check           fetch, verify, download and stage an update
+      activate        activate the staged generation when Arc is not running
+      backup-profile  clone the Arc profile before a new engine first runs
+      supervise       watch a probationary Arc process
+      commit          commit a healthy probationary generation
+      rollback        switch back to the previous generation
+      relaunch        wait for Arc to exit and open it again
+      cleanup         prune unreferenced generations, engines and runtimes
+      status          print machine-readable update state
 
     options:
       --store PATH                    store root, default /Users/Shared/Arc Alive
@@ -161,6 +197,12 @@ func usage() -> String {
       --check-engine-script PATH      engine compatibility script
       --arc-binary PATH               reference Arc binary for compatibility checks
       --log-file PATH                 update log path
+      --pid PID                       supervised Arc process id
+      --wait-pid PID                  Arc process id relaunch waits for
+      --profile PATH                  Arc profile directory
+      --user-state PATH               per-user update state path
+      --backup-root PATH              profile backup directory
+      --arc-app PATH                  Arc application opened after relaunch or rollback
     """
     #if TESTING
     text += """
@@ -173,6 +215,7 @@ func usage() -> String {
         --test-skip-engine-compatibility
                                         skip engine compatibility verification in test builds
         --test-skip-dlopen              skip the isolated engine load check in test builds
+        --test-open-executable PATH     open replacement for lifecycle tests
     """
     #endif
     return text
@@ -295,6 +338,67 @@ func makeInstaller(_ configuration: CLIConfiguration) throws -> StoreInstaller {
     return StoreInstaller(storeRoot: configuration.store, options: options)
 }
 
+
+func makeLifecycle(_ configuration: CLIConfiguration) throws -> UpdateLifecycle {
+    var options = LifecycleOptions(
+        logger: UpdateLogger(file: configuration.logFile),
+        profileDirectory: configuration.profileDirectory,
+        userStateFile: configuration.userStateFile,
+        backupRoot: configuration.backupRoot,
+        arcApplication: configuration.arcApplication
+    )
+    #if TESTING
+    if let openExecutable = configuration.openExecutable {
+        options.openExecutable = openExecutable
+    }
+    if let value = ProcessInfo.processInfo.environment["ARC_ALIVE_UPDATE_TEST_RELAUNCH_TIMEOUT"], let timeout = TimeInterval(value) {
+        options.relaunchTimeout = timeout
+    }
+    if let value = ProcessInfo.processInfo.environment["ARC_ALIVE_UPDATE_TEST_POLL_INTERVAL"], let interval = TimeInterval(value) {
+        options.pollInterval = interval
+    }
+    #endif
+    let lifecycle = UpdateLifecycle(storeRoot: configuration.store, options: options)
+    #if TESTING
+    if let name = ProcessInfo.processInfo.environment["ARC_ALIVE_UPDATE_FAULT"] {
+        lifecycle.crashFaultPoint = FaultPoint(rawValue: name) ?? faultPointFromSnakeCase(name)
+    }
+    #endif
+    return lifecycle
+}
+
+func faultPointFromSnakeCase(_ name: String) -> FaultPoint? {
+    switch name {
+    case "after_download": .afterDownload
+    case "after_extraction": .afterExtraction
+    case "before_generation_rename": .beforeGenerationRename
+    case "after_generation_rename": .afterGenerationRename
+    case "before_activation_rename": .beforeActivationRename
+    case "after_activation_rename": .afterActivationRename
+    case "after_backup_copy": .afterBackupCopy
+    case "before_rollback_rename": .beforeRollbackRename
+    case "after_rollback_rename": .afterRollbackRename
+    case "after_profile_moved_aside": .afterProfileMovedAside
+    case "before_commit_state": .beforeCommitState
+    default: nil
+    }
+}
+
+func runLifecycleCommand(_ configuration: CLIConfiguration, _ body: (UpdateLifecycle) throws -> LifecycleOutput) -> Int32 {
+    do {
+        let lifecycle = try makeLifecycle(configuration)
+        let output = try body(lifecycle)
+        print(CLIOutput.encode(output))
+        return 0
+    } catch UpdaterError.lockBusy {
+        print(errorJSON(command: configuration.command, error: UpdaterError.lockBusy))
+        return 3
+    } catch {
+        print(errorJSON(command: configuration.command, error: error))
+        return 1
+    }
+}
+
 func errorJSON(command: String, error: Error) -> String {
     CLIOutput.encode(ErrorOutput(command: command, error: String(describing: error)))
 }
@@ -367,9 +471,28 @@ struct ArcAliveUpdateCommand {
                     print(errorJSON(command: "install", error: error))
                     exit(1)
                 }
-            case "activate", "backup-profile", "supervise", "commit", "rollback", "relaunch", "cleanup":
-                print(errorJSON(command: configuration.command, error: UpdaterError.commandUnavailable(configuration.command)))
-                exit(2)
+            case "activate":
+                exit(runLifecycleCommand(configuration) { try $0.activate() })
+            case "backup-profile":
+                exit(runLifecycleCommand(configuration) { try $0.backupProfile() })
+            case "supervise":
+                guard let pid = configuration.pid else {
+                    print(errorJSON(command: configuration.command, error: CLIError(message: "supervise requires --pid")))
+                    exit(2)
+                }
+                exit(runLifecycleCommand(configuration) { try $0.supervise(pid: pid) })
+            case "commit":
+                exit(runLifecycleCommand(configuration) { try $0.commit() })
+            case "rollback":
+                exit(runLifecycleCommand(configuration) { try $0.rollback() })
+            case "relaunch":
+                guard let pid = configuration.waitPID else {
+                    print(errorJSON(command: configuration.command, error: CLIError(message: "relaunch requires --wait-pid")))
+                    exit(2)
+                }
+                exit(runLifecycleCommand(configuration) { try $0.relaunch(waitPID: pid) })
+            case "cleanup":
+                exit(runLifecycleCommand(configuration) { try $0.cleanup() })
             default:
                 print(errorJSON(command: configuration.command, error: CLIError(message: usage())))
                 exit(2)

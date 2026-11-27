@@ -355,7 +355,7 @@ public final class UpdateCoordinator {
                 reason: "rollback target is already on disk; activation is U5"
             )
         case .update(let candidate):
-            if state.quarantinedEngineSerials.contains(candidate.engine.serial) {
+            if state.quarantinedEngineSerials.contains(candidate.engine.serial) || state.quarantinedRuntimeSerials.contains(candidate.runtime.serial) {
                 discardPendingTransaction(state: &state)
                 state.phase = state.stagedGeneration == nil ? .idle : .staged
                 state.availableUpdate = nil
