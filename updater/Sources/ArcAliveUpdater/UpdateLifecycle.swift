@@ -176,6 +176,8 @@ private struct RelaunchRequest: Codable {
 }
 
 public final class UpdateLifecycle {
+    static let failedProfileRetention: TimeInterval = 14 * 86_400
+
     public let layout: StoreLayout
     public var options: LifecycleOptions
     public var crashFaultPoint: FaultPoint?
@@ -494,6 +496,8 @@ public final class UpdateLifecycle {
             throw UpdaterError.invalidStore("cleanup is not safe while state is \(state.phase.rawValue)")
         }
         let pruned = try pruneStoreLocked(state: state)
+        let pendingRestore = (try? UserStateStore.load(from: options.userStateFile))?.profileRestore
+        removeFailedProfileCopies(parent: profileParentDirectory(), olderThan: options.now().addingTimeInterval(-Self.failedProfileRetention), keeping: pendingRestore)
         options.logger?.log("cleanup_completed", details: [
             "generations": String(pruned.generations.count),
             "engines": String(pruned.engines.count),
@@ -657,7 +661,7 @@ public final class UpdateLifecycle {
         userState.profileBackup = nil
         userState.profileRestore = nil
         try UserStateStore.save(userState, to: options.userStateFile)
-        pruneFailedProfiles(parent: parent)
+        removeFailedProfileCopies(parent: parent, olderThan: options.now().addingTimeInterval(-Self.failedProfileRetention), keeping: nil)
     }
 
     private func deleteBackupAfterCommit(activation: ActivationState) throws {
@@ -675,6 +679,7 @@ public final class UpdateLifecycle {
         userState.cleanExit = false
         try UserStateStore.save(userState, to: options.userStateFile)
         try removeUnmanagedBackups(referencedPath: nil)
+        removeFailedProfileCopies(parent: profileParentDirectory(), olderThan: nil, keeping: nil)
     }
 
     private func quarantineFailedSerials(state: inout UpdateState, activation: ActivationState?, rollback: RollbackState) {
@@ -970,7 +975,7 @@ public final class UpdateLifecycle {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd-HHmmss"
-        let base = "Arc profile from failed update \(formatter.string(from: options.now()))"
+        let base = "\(Self.failedProfilePrefix)\(formatter.string(from: options.now()))"
         for index in 1...100 {
             let name = index == 1 ? base : "\(base) \(index)"
             let url = parent.appendingPathComponent(name, isDirectory: true)
@@ -1021,15 +1026,34 @@ public final class UpdateLifecycle {
         }
     }
 
-    private func pruneFailedProfiles(parent: URL) {
+    private static let failedProfilePrefix = "Arc profile from failed update "
+    private static let restoreTemporaryPrefix = ".arc-alive-profile-restore-"
+
+    private func profileParentDirectory() -> URL {
+        let profile = (try? resolvedProfileDirectory()) ?? options.profileDirectory.standardizedFileURL
+        return profile.deletingLastPathComponent()
+    }
+
+    private func removeFailedProfileCopies(parent: URL, olderThan cutoff: Date?, keeping pending: ProfileRestoreState?) {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: parent.path) else { return }
-        let cutoff = options.now().addingTimeInterval(-14 * 86_400)
-        for name in names where name.hasPrefix("Arc profile from failed update ") {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        let pendingPaths = Set([pending?.asidePath, pending?.temporaryPath].compactMap { $0 })
+        for name in names {
+            let isAside = name.hasPrefix(Self.failedProfilePrefix)
+            let isTemporary = name.hasPrefix(Self.restoreTemporaryPrefix)
+            guard isAside || isTemporary else { continue }
             let url = parent.appendingPathComponent(name, isDirectory: true)
-            let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
-            let date = values?.creationDate ?? values?.contentModificationDate
-            if let date, date < cutoff {
-                try? FileManager.default.removeItem(at: url)
+            guard !pendingPaths.contains(url.path) else { continue }
+            if isAside, let cutoff {
+                let stamp = String(name.dropFirst(Self.failedProfilePrefix.count).prefix(17))
+                guard let date = formatter.date(from: stamp), date < cutoff else { continue }
+            }
+            var status = stat()
+            guard lstat(url.path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR else { continue }
+            if (try? FileManager.default.removeItem(at: url)) != nil {
+                options.logger?.log("failed_profile_copy_removed", details: ["name": name])
             }
         }
     }

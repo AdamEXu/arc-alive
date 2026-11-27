@@ -253,6 +253,45 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     }
 
     @Test
+    func failedUpdateProfileCopyIsDeletedAtTheNextCommit() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-aside-commit")
+        let lifecycle = try activateFixture(fixture)
+        _ = try lifecycle.backupProfile()
+        try Data("migrated".utf8).write(to: fixture.profile.appendingPathComponent("Default/Web Data"), options: .atomic)
+        _ = try lifecycle.rollback()
+        let asides = { ((try? FileManager.default.contentsOfDirectory(atPath: fixture.root.path)) ?? []).filter { $0.hasPrefix("Arc profile from failed update ") } }
+        requireEqual(asides().count, 1)
+
+        let next = try activateFixture(fixture)
+        let backup = try next.backupProfile()
+        requireEqual(backup.result, "created")
+        let commit = try next.commit()
+        requireEqual(commit.result, "committed")
+        requireEqual(asides().count, 0)
+        try requireFileString(fixture.profile.appendingPathComponent("Default/Web Data"), "web-data-v1")
+    }
+
+    @Test
+    func cleanupRemovesFailedUpdateProfileCopiesOlderThanTheirNameDate() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-aside-cleanup")
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        let old = fixture.root.appendingPathComponent("Arc profile from failed update 2020-01-01-000000", isDirectory: true)
+        let recent = fixture.root.appendingPathComponent("Arc profile from failed update \(formatter.string(from: Date()))", isDirectory: true)
+        let unrelated = fixture.root.appendingPathComponent("Arc profile from failed update notes", isDirectory: true)
+        for directory in [old, recent, unrelated] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: directory.appendingPathComponent("Preferences"))
+        }
+        _ = try fixture.lifecycle().cleanup()
+        requireTrue(!FileManager.default.fileExists(atPath: old.path))
+        requireTrue(FileManager.default.fileExists(atPath: recent.path))
+        requireTrue(FileManager.default.fileExists(atPath: unrelated.path))
+        requireTrue(FileManager.default.fileExists(atPath: fixture.profile.appendingPathComponent("Default/Web Data").path))
+    }
+
+    @Test
     func rollbackDoesNotRestoreWhenOnlyUnrelatedProfileFilesChanged() throws {
         let fixture = try makeLifecycleFixture(name: "u5-rollback-unrelated")
         let lifecycle = try activateFixture(fixture)
