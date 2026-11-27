@@ -14,11 +14,19 @@ static NSString *KAMenuTitleKey(NSString *title) {
     return key;
 }
 
+// Chromium builds web <select> popups and page/extension context menus with
+// these actions; their titles come from web content and must never be hidden.
+static BOOL KAIsWebContentMenuAction(SEL action) {
+    return action == NSSelectorFromString(@"menuItemSelected:") || action == NSSelectorFromString(@"itemSelected:");
+}
+
 static BOOL KARestrictedMenuItem(id item) {
     if (!item) return NO;
     SEL action = ((SEL (*)(id, SEL))objc_msgSend)(item, NSSelectorFromString(@"action"));
     if (action == KASignOutSEL()) return YES;
+    if (KAIsWebContentMenuAction(action)) return NO;
     NSString *title = ((id (*)(id, SEL))objc_msgSend)(item, NSSelectorFromString(@"title"));
+    if (![title isKindOfClass:[NSString class]] || title.length < 8 || title.length > 20) return NO;
     NSString *key = KAMenuTitleKey(title);
     return [key isEqualToString:@"sign out"] ||
            [key isEqualToString:@"change email"] ||
