@@ -12,8 +12,12 @@ public enum ArcAliveReleaseToolCLI {
             return try runKeys(arguments: rest)
         case "package":
             return try runPackage(arguments: rest)
-        case "manifest", "notes", "publish":
-            throw ReleaseToolError.usage("\(domain) is not implemented yet\n\(usage())")
+        case "manifest":
+            return try runManifest(arguments: rest)
+        case "notes":
+            return try runNotes(arguments: rest)
+        case "publish":
+            return try runPublish(arguments: rest)
         case "help", "--help", "-h":
             return usage() + "\n"
         default:
@@ -165,6 +169,141 @@ public enum ArcAliveReleaseToolCLI {
         }
     }
 
+
+    static func runManifest(arguments: [String]) throws -> String {
+        guard let command = arguments.first else {
+            throw ReleaseToolError.usage("usage: arc-alive-release manifest propose|sign|update|promote|hold ...")
+        }
+        let rest = Array(arguments.dropFirst())
+        let options = try CLIParser.parse(rest, valueOptions: [
+            "description", "payload", "existing", "delegation", "release-key", "root-public-key", "output", "payload-output",
+            "serial", "issued", "expires", "rollout-percent", "hold", "channel"
+        ], flagOptions: ["dry-run"])
+        try CLIParser.requireNoPositional(options)
+        let dryRun = options.flags.contains("dry-run")
+        switch command {
+        case "propose":
+            let result = try ManifestAuthoring.propose(ManifestProposeOptions(
+                descriptionFile: try options.requiredURL("description"),
+                existingEnvelope: options.url("existing"),
+                serial: try optionalUInt64(options, "serial"),
+                issued: try optionalDate(options, "issued") ?? Date(),
+                expires: try optionalDate(options, "expires"),
+                output: options.url("output"),
+                dryRun: dryRun
+            ))
+            return try ReleaseJSON.outputObject([
+                "ok": true, "output": result.output ?? NSNull(), "serial": result.serial,
+                "channel": result.channel, "dry_run": result.dryRun
+            ])
+        case "sign":
+            return try signOutput(ManifestAuthoring.sign(try manifestSignOptions(options, payload: try options.requiredURL("payload"), output: try options.requiredURL("output"), dryRun: dryRun)))
+        case "update":
+            let result = try ManifestAuthoring.update(
+                descriptionFile: try options.requiredURL("description"),
+                existingEnvelope: options.url("existing"),
+                delegationFile: try options.requiredURL("delegation"),
+                releaseKeyFile: try options.requiredURL("release-key"),
+                rootPublicKeys: options.allValues("root-public-key"),
+                output: try options.requiredURL("output"),
+                payloadOutput: options.url("payload-output"),
+                serial: try optionalUInt64(options, "serial"),
+                dryRun: dryRun
+            )
+            return try signOutput(result)
+        case "promote", "hold":
+            let result = try ManifestAuthoring.mutate(
+                existingEnvelope: try options.requiredURL("existing"),
+                delegationFile: try options.requiredURL("delegation"),
+                releaseKeyFile: try options.requiredURL("release-key"),
+                rootPublicKeys: options.allValues("root-public-key"),
+                output: try options.requiredURL("output"),
+                payloadOutput: options.url("payload-output"),
+                rolloutPercent: command == "promote" ? (options.value("rollout-percent").flatMap(Int.init) ?? 100) : options.value("rollout-percent").flatMap(Int.init),
+                holdSerials: try options.uint64List("hold"),
+                channel: options.value("channel"),
+                serial: try optionalUInt64(options, "serial"),
+                dryRun: dryRun
+            )
+            return try signOutput(result)
+        default:
+            throw ReleaseToolError.usage("unknown manifest command \(command)")
+        }
+    }
+
+    static func manifestSignOptions(_ options: CLIOptions, payload: URL, output: URL, dryRun: Bool) throws -> ManifestSignOptions {
+        ManifestSignOptions(
+            payloadFile: payload,
+            existingEnvelope: options.url("existing"),
+            delegationFile: try options.requiredURL("delegation"),
+            releaseKeyFile: try options.requiredURL("release-key"),
+            rootPublicKeys: options.allValues("root-public-key"),
+            output: output,
+            payloadOutput: options.url("payload-output"),
+            dryRun: dryRun
+        )
+    }
+
+    static func signOutput(_ result: ManifestSignResult) throws -> String {
+        try ReleaseJSON.outputObject([
+            "ok": true,
+            "envelope": result.envelopeFile ?? NSNull(),
+            "payload": result.payloadFile ?? NSNull(),
+            "serial": result.serial,
+            "channel": result.channel,
+            "release_id": result.releaseID,
+            "signer_keyid": result.signerKeyID,
+            "dry_run": result.dryRun,
+            "client_equivalent_verification": true
+        ])
+    }
+
+    static func runNotes(arguments: [String]) throws -> String {
+        guard arguments.first == "render" else {
+            throw ReleaseToolError.usage("usage: arc-alive-release notes render --input FILE --release-id ID --output FILE [--dry-run]")
+        }
+        let options = try CLIParser.parse(Array(arguments.dropFirst()), valueOptions: ["input", "release-id", "output"], flagOptions: ["dry-run"])
+        try CLIParser.requireNoPositional(options)
+        let result = try PublishPlanning.renderNotes(
+            input: try options.requiredURL("input"),
+            output: try options.requiredURL("output"),
+            releaseID: try options.required("release-id"),
+            dryRun: options.flags.contains("dry-run")
+        )
+        return try PublishPlanning.output(result)
+    }
+
+    static func runPublish(arguments: [String]) throws -> String {
+        guard arguments.first == "plan" else {
+            throw ReleaseToolError.usage("usage: arc-alive-release publish plan --envelope FILE --notes-html FILE --asset ZIP ... [--output-dir DIR] [--dry-run]")
+        }
+        let options = try CLIParser.parse(Array(arguments.dropFirst()), valueOptions: ["envelope", "payload", "notes-html", "asset", "output-dir"], flagOptions: ["dry-run"])
+        try CLIParser.requireNoPositional(options)
+        let assets = options.allValues("asset").map { URL(fileURLWithPath: $0) }
+        guard !assets.isEmpty else { throw ReleaseToolError.usage("publish plan requires at least one --asset") }
+        let result = try PublishPlanning.plan(
+            envelope: try options.requiredURL("envelope"),
+            payload: options.url("payload"),
+            notesHTML: try options.requiredURL("notes-html"),
+            assets: assets,
+            outputDirectory: options.url("output-dir"),
+            dryRun: options.flags.contains("dry-run")
+        )
+        return try PublishPlanning.output(result)
+    }
+
+    static func optionalUInt64(_ options: CLIOptions, _ name: String) throws -> UInt64? {
+        guard let value = options.value(name) else { return nil }
+        guard let number = UInt64(value) else { throw ReleaseToolError.invalidInput("invalid integer for --\(name): \(value)") }
+        return number
+    }
+
+    static func optionalDate(_ options: CLIOptions, _ name: String) throws -> Date? {
+        guard let value = options.value(name) else { return nil }
+        guard let date = RFC3339.parse(value) else { throw ReleaseToolError.invalidInput("invalid RFC 3339 UTC date for --\(name): \(value)") }
+        return date
+    }
+
     static func packageOutput(_ package: PackageResult) throws -> String {
         try ReleaseJSON.outputObject([
             "ok": true,
@@ -209,9 +348,12 @@ public enum ArcAliveReleaseToolCLI {
           keys delegation --root-key FILE --release-key FILE [--version N | --bump-from FILE] [--lifetime-months 18] [--revoke KEYID] [--output FILE]
           package engine --framework DIR --output-dir DIR --serial N --name NAME --chromium V --min-macos V --runtime-min N --cert-sha1 HEX [options]
           package runtime --payload DIR --output-dir DIR --serial N --version V --cert-sha1 HEX --root-public-key B64 --root-public-key B64 [options]
-          manifest propose|sign|update|promote|hold ...
-          notes render ...
-          publish plan ...
+          manifest propose --description FILE [--existing FILE] [--serial N] [--output FILE] [--dry-run]
+          manifest sign --payload FILE --delegation FILE --release-key FILE --root-public-key B64 --root-public-key B64 --output FILE [--existing FILE] [--dry-run]
+          manifest update --description FILE --delegation FILE --release-key FILE --root-public-key B64 --root-public-key B64 --output FILE [--existing FILE] [--dry-run]
+          manifest promote|hold --existing FILE --delegation FILE --release-key FILE --root-public-key B64 --root-public-key B64 --output FILE [--rollout-percent N] [--hold SERIAL] [--dry-run]
+          notes render --input FILE --release-id ID --output FILE [--dry-run]
+          publish plan --envelope FILE --notes-html FILE --asset ZIP [--asset ZIP] [--output-dir DIR] [--dry-run]
         """
     }
 }

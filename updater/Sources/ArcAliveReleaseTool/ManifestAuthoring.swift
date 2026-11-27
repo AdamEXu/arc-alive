@@ -1,0 +1,386 @@
+import CryptoKit
+import Foundation
+import ArcAliveUpdateCore
+
+public struct ManifestProposeOptions {
+    public var descriptionFile: URL
+    public var existingEnvelope: URL?
+    public var serial: UInt64?
+    public var issued: Date
+    public var expires: Date?
+    public var output: URL?
+    public var dryRun: Bool
+
+    public init(descriptionFile: URL, existingEnvelope: URL? = nil, serial: UInt64? = nil, issued: Date = Date(), expires: Date? = nil, output: URL? = nil, dryRun: Bool = false) {
+        self.descriptionFile = descriptionFile
+        self.existingEnvelope = existingEnvelope
+        self.serial = serial
+        self.issued = issued
+        self.expires = expires
+        self.output = output
+        self.dryRun = dryRun
+    }
+}
+
+public struct ManifestSignOptions {
+    public var payloadFile: URL
+    public var existingEnvelope: URL?
+    public var delegationFile: URL
+    public var releaseKeyFile: URL
+    public var rootPublicKeys: [String]
+    public var output: URL
+    public var payloadOutput: URL?
+    public var dryRun: Bool
+    public var now: Date
+
+    public init(payloadFile: URL, existingEnvelope: URL? = nil, delegationFile: URL, releaseKeyFile: URL, rootPublicKeys: [String], output: URL, payloadOutput: URL? = nil, dryRun: Bool = false, now: Date = Date()) {
+        self.payloadFile = payloadFile
+        self.existingEnvelope = existingEnvelope
+        self.delegationFile = delegationFile
+        self.releaseKeyFile = releaseKeyFile
+        self.rootPublicKeys = rootPublicKeys
+        self.output = output
+        self.payloadOutput = payloadOutput
+        self.dryRun = dryRun
+        self.now = now
+    }
+}
+
+public struct ManifestProposalResult {
+    public let payload: [String: Any]
+    public let payloadData: Data
+    public let output: String?
+    public let serial: UInt64
+    public let channel: String
+    public let dryRun: Bool
+}
+
+public struct ManifestSignResult {
+    public let envelopeFile: String?
+    public let payloadFile: String?
+    public let serial: UInt64
+    public let channel: String
+    public let releaseID: String
+    public let signerKeyID: String
+    public let dryRun: Bool
+}
+
+struct ExistingManifestInfo {
+    var payload: [String: Any]
+    var serial: UInt64
+    var releaseBuild: UInt64
+    var releaseEngine: UInt64
+    var releaseRuntime: UInt64
+    var delegationVersion: UInt64
+}
+
+public enum ManifestAuthoring {
+    public static func propose(_ options: ManifestProposeOptions) throws -> ManifestProposalResult {
+        let issued = wholeSecond(options.issued)
+        let descriptionObject = try ReleaseJSON.object(at: options.descriptionFile, label: "release description")
+        let base = options.descriptionFile.deletingLastPathComponent()
+        let existing = try options.existingEnvelope.map { try readExistingEnvelope(at: $0) }
+        let built = try buildPayload(from: descriptionObject, base: base, existing: existing, requestedSerial: options.serial, issued: issued, expires: options.expires)
+        let data = try CanonicalJSON.encode(built)
+        if let output = options.output, !options.dryRun {
+            try ReleaseFileUtilities.atomicWrite(data, to: output)
+        }
+        return ManifestProposalResult(
+            payload: built,
+            payloadData: data,
+            output: options.dryRun ? nil : options.output?.path,
+            serial: uint64(built["serial"]) ?? 0,
+            channel: built["channel"] as? String ?? "",
+            dryRun: options.dryRun
+        )
+    }
+
+    public static func sign(_ options: ManifestSignOptions) throws -> ManifestSignResult {
+        let payloadObject = try ReleaseJSON.object(at: options.payloadFile, label: "manifest payload")
+        return try signPayload(payloadObject, options: options)
+    }
+
+    public static func update(descriptionFile: URL, existingEnvelope: URL?, delegationFile: URL, releaseKeyFile: URL, rootPublicKeys: [String], output: URL, payloadOutput: URL?, serial: UInt64?, dryRun: Bool, now: Date = Date()) throws -> ManifestSignResult {
+        let proposal = try propose(ManifestProposeOptions(descriptionFile: descriptionFile, existingEnvelope: existingEnvelope, serial: serial, issued: now, output: nil, dryRun: true))
+        let signOptions = ManifestSignOptions(payloadFile: descriptionFile, existingEnvelope: existingEnvelope, delegationFile: delegationFile, releaseKeyFile: releaseKeyFile, rootPublicKeys: rootPublicKeys, output: output, payloadOutput: payloadOutput, dryRun: dryRun, now: now)
+        return try signPayload(proposal.payload, options: signOptions)
+    }
+
+    public static func mutate(existingEnvelope: URL, delegationFile: URL, releaseKeyFile: URL, rootPublicKeys: [String], output: URL, payloadOutput: URL?, rolloutPercent: Int?, holdSerials: [UInt64], channel: String?, serial: UInt64?, dryRun: Bool, now: Date = Date()) throws -> ManifestSignResult {
+        var payload = try readExistingEnvelope(at: existingEnvelope).payload
+        let oldSerial = uint64(payload["serial"]) ?? 0
+        let newSerial = try safeSerial(requested: serial, existing: oldSerial, now: now)
+        payload["serial"] = newSerial
+        payload["issued"] = RFC3339.format(wholeSecond(now))
+        payload["expires"] = RFC3339.format(wholeSecond(now).addingTimeInterval(60 * 24 * 60 * 60))
+        if let channel {
+            guard channel == "stable" || channel == "beta" else { throw ReleaseToolError.invalidInput("channel must be stable or beta") }
+            payload["channel"] = channel
+            payload["manifest_urls"] = UpdateEndpoints.compiledInManifestURLs(channel: channel)
+        }
+        var release = try requiredDictionary(payload["release"], field: "release")
+        if let rolloutPercent {
+            guard (0...100).contains(rolloutPercent) else { throw ReleaseToolError.invalidInput("rollout percent must be 0 to 100") }
+            release["rollout_percent"] = rolloutPercent
+        }
+        payload["release"] = release
+        if !holdSerials.isEmpty {
+            var holds = payload["holds"] as? [UInt64] ?? (payload["holds"] as? [NSNumber])?.map(\.uint64Value) ?? []
+            for serial in holdSerials where !holds.contains(serial) {
+                holds.append(serial)
+            }
+            payload["holds"] = holds.sorted()
+        }
+        let signOptions = ManifestSignOptions(payloadFile: existingEnvelope, existingEnvelope: existingEnvelope, delegationFile: delegationFile, releaseKeyFile: releaseKeyFile, rootPublicKeys: rootPublicKeys, output: output, payloadOutput: payloadOutput, dryRun: dryRun, now: now)
+        return try signPayload(payload, options: signOptions)
+    }
+
+    static func signPayload(_ payloadObject: [String: Any], options: ManifestSignOptions) throws -> ManifestSignResult {
+        let existing = try options.existingEnvelope.map { try readExistingEnvelope(at: $0) }
+        let payloadData = try CanonicalJSON.encode(payloadObject)
+        guard let channel = payloadObject["channel"] as? String, !channel.isEmpty else {
+            throw ReleaseToolError.invalidInput("manifest payload channel is missing")
+        }
+        guard let serial = uint64(payloadObject["serial"]), serial > 0 else {
+            throw ReleaseToolError.invalidInput("manifest payload serial is missing")
+        }
+        if let existing {
+            guard serial > existing.serial else {
+                throw ReleaseToolError.refusal("manifest serial \(serial) would reuse or decrease the existing serial \(existing.serial)")
+            }
+            let release = try requiredDictionary(payloadObject["release"], field: "release")
+            guard (uint64(release["engine"]) ?? 0) >= existing.releaseEngine else {
+                throw ReleaseToolError.refusal("target engine serial must not decrease")
+            }
+            guard (uint64(release["runtime"]) ?? 0) >= existing.releaseRuntime else {
+                throw ReleaseToolError.refusal("target runtime serial must not decrease")
+            }
+        }
+
+        let releaseKey = try KeyCeremony.readPrivateKey(at: options.releaseKeyFile, expectedKindPrefix: "release")
+        let signature = try releaseKey.privateKey.signature(for: payloadData)
+        let delegationObject = try ReleaseJSON.object(at: options.delegationFile, label: "signed delegation")
+        guard delegationObject["payload"] is String, delegationObject["sig"] is String else {
+            throw ReleaseToolError.invalidInput("signed delegation must contain payload and sig")
+        }
+        let envelope: [String: Any] = [
+            "arc_alive_update": 1,
+            "delegation": delegationObject,
+            "payload": payloadData.base64EncodedString(),
+            "signatures": [[
+                "keyid": releaseKey.keyID,
+                "sig": signature.base64EncodedString()
+            ]]
+        ]
+        let envelopeData = try CanonicalJSON.encode(envelope)
+        let roots = try options.rootPublicKeys.map { encoded -> Ed25519PublicKey in
+            guard let data = Data(base64Encoded: encoded) else { throw ReleaseToolError.invalidInput("root public key is not valid base64") }
+            return try Ed25519PublicKey(rawRepresentation: data)
+        }
+        guard roots.count == 2 else {
+            throw ReleaseToolError.invalidInput("exactly two root public keys are required for client-equivalent verification")
+        }
+        let verified = try ManifestVerifier(rootKeys: roots).verify(
+            envelopeData: envelopeData,
+            context: VerificationContext(
+                now: wholeSecond(options.now),
+                channel: channel,
+                highestAcceptedManifestSerial: existing?.serial ?? 0,
+                highestAcceptedDelegationVersion: existing?.delegationVersion ?? 0
+            )
+        )
+        let payloadOutput = options.payloadOutput ?? defaultPayloadOutput(for: options.output)
+        if !options.dryRun {
+            try ReleaseFileUtilities.atomicWrite(envelopeData, to: options.output)
+            try ReleaseFileUtilities.atomicWrite(payloadData, to: payloadOutput)
+        }
+        return ManifestSignResult(
+            envelopeFile: options.dryRun ? nil : options.output.path,
+            payloadFile: options.dryRun ? nil : payloadOutput.path,
+            serial: verified.manifest.serial,
+            channel: channel,
+            releaseID: verified.manifest.release.id,
+            signerKeyID: verified.signerKeyID,
+            dryRun: options.dryRun
+        )
+    }
+
+    static func buildPayload(from description: [String: Any], base: URL, existing: ExistingManifestInfo?, requestedSerial: UInt64?, issued: Date, expires: Date?) throws -> [String: Any] {
+        let channel = try requiredString(description["channel"], field: "channel")
+        guard channel == "stable" || channel == "beta" else { throw ReleaseToolError.invalidInput("channel must be stable or beta") }
+        let releaseInput = try requiredDictionary(description["release"], field: "release")
+        let releaseID = try requiredString(releaseInput["id"], field: "release.id")
+        try validateReleaseID(releaseID)
+        let build = try requiredUInt64(releaseInput["build"], field: "release.build")
+        let title = try requiredString(releaseInput["title"], field: "release.title")
+        let notesFile = try requiredString(releaseInput["notes_html_file"], field: "release.notes_html_file")
+        let notesURLText = try requiredString(releaseInput["notes_url"], field: "release.notes_url")
+        let notesPath = resolvePath(notesFile, base: base)
+        let notes = String(decoding: try Data(contentsOf: notesPath), as: UTF8.self)
+        _ = try ReleaseNotesHTML(validating: notes)
+        let engineSerial = try requiredUInt64(releaseInput["engine"], field: "release.engine")
+        let runtimeSerial = try requiredUInt64(releaseInput["runtime"], field: "release.runtime")
+        let rollout = (releaseInput["rollout_percent"] as? NSNumber)?.intValue ?? 100
+        guard (0...100).contains(rollout) else { throw ReleaseToolError.invalidInput("release.rollout_percent must be 0 to 100") }
+        let serial = try safeSerial(requested: requestedSerial, existing: existing?.serial ?? 0, now: issued)
+        if let existing {
+            guard build > existing.releaseBuild else {
+                throw ReleaseToolError.refusal("release build \(build) would reuse or decrease the existing build \(existing.releaseBuild)")
+            }
+            guard engineSerial >= existing.releaseEngine else {
+                throw ReleaseToolError.refusal("target engine serial must not decrease")
+            }
+            guard runtimeSerial >= existing.releaseRuntime else {
+                throw ReleaseToolError.refusal("target runtime serial must not decrease")
+            }
+        }
+
+        let engineEntries = try assetEntries(description: description, base: base, key: "engine_assets", targetSerial: engineSerial, existingEntries: existing?.payload["engines"] as? [[String: Any]] ?? [])
+        let runtimeEntries = try assetEntries(description: description, base: base, key: "runtime_assets", targetSerial: runtimeSerial, existingEntries: existing?.payload["runtimes"] as? [[String: Any]] ?? [])
+        let release: [String: Any] = [
+            "id": releaseID,
+            "build": build,
+            "title": title,
+            "notes_html": notes,
+            "notes_url": notesURLText,
+            "engine": engineSerial,
+            "runtime": runtimeSerial,
+            "rollout_percent": rollout,
+            "critical": (releaseInput["critical"] as? Bool) ?? false
+        ]
+        let expiry = expires ?? issued.addingTimeInterval(60 * 24 * 60 * 60)
+        return [
+            "schema": 1,
+            "channel": channel,
+            "serial": serial,
+            "issued": RFC3339.format(issued),
+            "expires": RFC3339.format(wholeSecond(expiry)),
+            "manifest_urls": description["manifest_urls"] as? [String] ?? UpdateEndpoints.compiledInManifestURLs(channel: channel),
+            "info_url": description["info_url"] as? String ?? "https://github.com/AdamEXu/arc-keepalive/releases",
+            "installer_url": description["installer_url"] as? String ?? "https://github.com/AdamEXu/arc-keepalive/releases/latest",
+            "release": release,
+            "engines": engineEntries,
+            "runtimes": runtimeEntries,
+            "holds": description["holds"] as? [UInt64] ?? (description["holds"] as? [NSNumber])?.map(\.uint64Value) ?? [],
+            "rollback": description["rollback"] ?? NSNull()
+        ]
+    }
+
+    static func assetEntries(description: [String: Any], base: URL, key: String, targetSerial: UInt64, existingEntries: [[String: Any]]) throws -> [[String: Any]] {
+        guard let references = description[key] as? [[String: Any]], !references.isEmpty else {
+            throw ReleaseToolError.invalidInput("\(key) must list asset metadata")
+        }
+        var fresh: [[String: Any]] = []
+        for reference in references {
+            let metadataPath = try requiredString(reference["metadata"], field: "\(key).metadata")
+            var entry = try ReleaseJSON.object(at: resolvePath(metadataPath, base: base), label: "asset metadata")
+            var asset = try requiredDictionary(entry["asset"], field: "asset")
+            guard let urls = reference["urls"] as? [String], !urls.isEmpty else {
+                throw ReleaseToolError.invalidInput("\(key) entry for \(metadataPath) needs nonempty urls")
+            }
+            asset["urls"] = urls
+            entry["asset"] = asset
+            fresh.append(entry)
+        }
+        guard fresh.contains(where: { uint64($0["serial"]) == targetSerial }) else {
+            throw ReleaseToolError.invalidInput("\(key) has no metadata for target serial \(targetSerial)")
+        }
+        var merged = fresh
+        for old in existingEntries {
+            if let serial = uint64(old["serial"]), !merged.contains(where: { uint64($0["serial"]) == serial }) {
+                merged.append(old)
+            }
+        }
+        return Array(merged.prefix(2))
+    }
+
+    static func readExistingEnvelope(at url: URL) throws -> ExistingManifestInfo {
+        let envelope = try ReleaseJSON.object(at: url, label: "existing manifest envelope")
+        guard let payloadBase64 = envelope["payload"] as? String,
+              let payloadData = Data(base64Encoded: payloadBase64) else {
+            throw ReleaseToolError.invalidInput("existing manifest envelope has no valid payload")
+        }
+        let payload = try ReleaseJSON.object(from: payloadData, label: "existing manifest payload")
+        var delegationVersion: UInt64 = 0
+        if let delegation = envelope["delegation"] as? [String: Any],
+           let delegationPayloadText = delegation["payload"] as? String,
+           let delegationData = Data(base64Encoded: delegationPayloadText),
+           let delegationPayload = try? ReleaseJSON.object(from: delegationData, label: "existing delegation") {
+            delegationVersion = uint64(delegationPayload["version"]) ?? 0
+        }
+        let release = payload["release"] as? [String: Any] ?? [:]
+        return ExistingManifestInfo(
+            payload: payload,
+            serial: uint64(payload["serial"]) ?? 0,
+            releaseBuild: uint64(release["build"]) ?? uint64(release["engine"]) ?? 0,
+            releaseEngine: uint64(release["engine"]) ?? 0,
+            releaseRuntime: uint64(release["runtime"]) ?? 0,
+            delegationVersion: delegationVersion
+        )
+    }
+
+    static func safeSerial(requested: UInt64?, existing: UInt64, now: Date) throws -> UInt64 {
+        let automatic = max(dateSerial(now), existing + 1)
+        let serial = requested ?? automatic
+        guard serial > existing else {
+            throw ReleaseToolError.refusal("manifest serial \(serial) would reuse or decrease the existing serial \(existing)")
+        }
+        return serial
+    }
+
+    static func dateSerial(_ date: Date) -> UInt64 {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        let year = UInt64(parts.year ?? 1970)
+        let month = UInt64(parts.month ?? 1)
+        let day = UInt64(parts.day ?? 1)
+        return (year * 1_000_000 + month * 10_000 + day) * 100 + 1
+    }
+
+    static func validateReleaseID(_ value: String) throws {
+        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }),
+              let week = Int(parts[1]), (1...53).contains(week), Int(parts[2]) != nil else {
+            throw ReleaseToolError.invalidInput("release id must have the form YYYY.WW.N")
+        }
+    }
+
+    static func defaultPayloadOutput(for output: URL) -> URL {
+        output.deletingPathExtension().appendingPathExtension("payload.json")
+    }
+
+    static func resolvePath(_ value: String, base: URL) -> URL {
+        if value.hasPrefix("/") { return URL(fileURLWithPath: value) }
+        return base.appendingPathComponent(value).standardizedFileURL
+    }
+
+    static func wholeSecond(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: floor(date.timeIntervalSince1970))
+    }
+
+    static func requiredString(_ value: Any?, field: String) throws -> String {
+        guard let string = value as? String, !string.isEmpty else {
+            throw ReleaseToolError.invalidInput("\(field) must be a nonempty string")
+        }
+        return string
+    }
+
+    static func requiredDictionary(_ value: Any?, field: String) throws -> [String: Any] {
+        guard let dictionary = value as? [String: Any] else {
+            throw ReleaseToolError.invalidInput("\(field) must be an object")
+        }
+        return dictionary
+    }
+
+    static func requiredUInt64(_ value: Any?, field: String) throws -> UInt64 {
+        guard let number = uint64(value), number > 0 else {
+            throw ReleaseToolError.invalidInput("\(field) must be a positive integer")
+        }
+        return number
+    }
+
+    static func uint64(_ value: Any?) -> UInt64? {
+        (value as? NSNumber)?.uint64Value
+    }
+}
