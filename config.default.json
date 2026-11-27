@@ -33,5 +33,13 @@
       "engineHosts": ["resources.arc.net", "start.arc.net", "*.browserinternal.com"],
       "redirect": null
     }
+  },
+  "updates": {
+    "enabled": true,
+    "channel": "stable",
+    "manifestURLs": [],
+    "ui": "minimal",
+    "nativeUI": { "arcBuilds": [91540] },
+    "urlRewrites": {}
   }
 }

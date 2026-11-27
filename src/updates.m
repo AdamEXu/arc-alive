@@ -3,13 +3,6 @@
 static void KAInstallSparkle(void) {
     Class up = objc_getClass("SPUUpdater");
     if (!up) return;
-    NSURL *feed = KAServiceRedirect(@"sparkle");
-    if (feed) {
-        KASwizzle(up, @selector(feedURL), ^NSURL *(id self) {
-            return feed;
-        }, NULL);
-        return;
-    }
     KASwizzle(up, NSSelectorFromString(@"startUpdater:"), ^BOOL(id self, NSError **err) {
         KALog(@"sparkle: updater not started");
         return YES;

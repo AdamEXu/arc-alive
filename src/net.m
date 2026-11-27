@@ -36,6 +36,7 @@ NSString *KAServiceForURL(NSURL *url) {
 }
 
 NSURL *KAEffectiveRedirect(NSString *service) {
+    if ([service isEqualToString:@"sparkle"]) return nil;
     if ([service isEqualToString:@"firebaseAuth"] && [KAConfigValue(@"auth.mode") isEqual:@"local"]) return nil;
     return KAServiceRedirect(service);
 }
