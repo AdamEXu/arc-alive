@@ -442,9 +442,8 @@ public final class UpdateCoordinator {
             throw error
         } catch let error as SimulatedCrash {
             throw error
-        } catch let error as UpdaterError {
-            if error.isOutOfSpace { throw error }
-            throw TransactionFailure(underlying: error)
+        } catch let error as DiskSpacePreflightFailure {
+            throw error
         } catch {
             throw TransactionFailure(underlying: error)
         }
@@ -727,7 +726,7 @@ public final class UpdateCoordinator {
         }
         let availableCapacity = availableCapacityOverride ?? FileUtilities.volumeAvailableCapacity(at: layout.root)
         guard availableCapacity >= requiredSpace else {
-            throw UpdaterError.notEnoughDiskSpace(required: requiredSpace, available: availableCapacity)
+            throw DiskSpacePreflightFailure(underlying: UpdaterError.notEnoughDiskSpace(required: requiredSpace, available: availableCapacity))
         }
     }
 
@@ -916,7 +915,7 @@ public final class UpdateCoordinator {
     }
 
     private func errorReason(_ error: Error) -> String {
-        let effectiveError = (error as? DownloadInterruption)?.underlying ?? (error as? TransactionFailure)?.underlying ?? error
+        let effectiveError = (error as? DownloadInterruption)?.underlying ?? (error as? TransactionFailure)?.underlying ?? (error as? DiskSpacePreflightFailure)?.underlying ?? error
         guard let updaterError = effectiveError as? UpdaterError else {
             if HTTPClient.isOutOfSpaceError(effectiveError) { return "low_disk_space" }
             if HTTPClient.isOfflineError(effectiveError) { return "offline" }
@@ -1190,6 +1189,11 @@ struct DownloadInterruption: Error, CustomStringConvertible {
 }
 
 struct TransactionFailure: Error, CustomStringConvertible {
+    let underlying: Error
+    var description: String { String(describing: underlying) }
+}
+
+struct DiskSpacePreflightFailure: Error, CustomStringConvertible {
     let underlying: Error
     var description: String { String(describing: underlying) }
 }
