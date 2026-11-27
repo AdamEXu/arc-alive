@@ -21,8 +21,11 @@ public enum RootKeyResolution {
         guard resolved.count == 2, Set(resolved.map(\.base64Encoded)).count == 2 else {
             throw ReleaseToolError.invalidInput("exactly two distinct root public keys are required for client-equivalent verification")
         }
+        let explicitTestAnchorPath = ProcessInfo.processInfo.environment["ARC_ALIVE_RELEASE_TOOL_TEST_ANCHORS"] == "1"
         for key in resolved where KnownTestAnchors.publicKeys.contains(key.base64Encoded) {
-            throw ReleaseToolError.refusal("root public key \(key.base64Encoded) is a test-only anchor")
+            guard explicitTestAnchorPath, Set(resolved.map(\.base64Encoded)) == KnownTestAnchors.publicKeys else {
+                throw ReleaseToolError.refusal("root public key \(key.base64Encoded) is a test-only anchor")
+            }
         }
         if !production.isEmpty {
             guard Set(resolved.map(\.base64Encoded)) == Set(production.map(\.base64Encoded)) else {

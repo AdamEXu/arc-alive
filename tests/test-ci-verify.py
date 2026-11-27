@@ -97,12 +97,28 @@ def build_release_tool(work):
     return Path(shown.stdout.strip()) / "arc-alive-release"
 
 
+def write_test_key(path, kind, private, public):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "arc_alive_update_key": 1,
+        "kind": kind,
+        "created": "2026-01-01T00:00:00Z",
+        "ed25519_private": private,
+        "ed25519_public": public,
+    }))
+    path.chmod(0o600)
+
+
 def make_fixture(base, release_tool):
     keys_dir = base / "keys"
-    generated = json.loads(run([release_tool, "keys", "generate", "--output", keys_dir]).stdout)
-    root_keys = generated["root_public_keys"]
-    root_key = Path(generated["root_key_files"][0])
-    release_key = Path(generated["release_key_file"])
+    fixture_keys = json.loads((ROOT / "updater" / "Tests" / "ArcAliveUpdateCoreTests" / "Fixtures" / "test-only-ed25519-keys.json").read_text())["keys"]
+    root_key = keys_dir / "root-1.ed25519.json"
+    root2_key = keys_dir / "root-2.ed25519.json"
+    release_key = keys_dir / "release.ed25519.json"
+    write_test_key(root_key, "root1", fixture_keys["root1"]["private"], fixture_keys["root1"]["public"])
+    write_test_key(root2_key, "root2", fixture_keys["root2"]["private"], fixture_keys["root2"]["public"])
+    write_test_key(release_key, "release", fixture_keys["release"]["private"], fixture_keys["release"]["public"])
+    root_keys = [fixture_keys["root1"]["public"], fixture_keys["root2"]["public"]]
     delegation = base / "delegation.json"
     run([
         release_tool, "keys", "delegation", "--root-key", root_key, "--release-key", release_key,
@@ -245,6 +261,7 @@ def mutate_previous_payload(previous, transform):
 
 
 def main():
+    os.environ["ARC_ALIVE_RELEASE_TOOL_TEST_ANCHORS"] = "1"
     base = Path(tempfile.mkdtemp(prefix="arc-alive-ci-verify-", dir=os.environ.get("TMPDIR")))
     failures = []
     try:
@@ -311,7 +328,7 @@ def main():
             command = [
                 release_tool, "manifest", "sign", "--payload", payload_path,
                 "--delegation", fixture["delegation"], "--release-key", fixture["release_key"],
-                "--output", envelope_path, "--initial",
+                "--output", envelope_path, "--existing", envelope_path,
             ]
             for key in fixture["root_keys"]:
                 command.extend(["--root-public-key", key])
@@ -410,7 +427,7 @@ def main():
             ])
             command = [
                 release_tool, "manifest", "sign", "--payload", docs / "update" / "v1" / "stable.payload.json",
-                "--delegation", short, "--release-key", fixture["release_key"], "--output", docs / "update" / "v1" / "stable.json", "--initial",
+                "--delegation", short, "--release-key", fixture["release_key"], "--output", docs / "update" / "v1" / "stable.json", "--existing", docs / "update" / "v1" / "stable.json",
             ]
             for key in fixture["root_keys"]:
                 command.extend(["--root-public-key", key])

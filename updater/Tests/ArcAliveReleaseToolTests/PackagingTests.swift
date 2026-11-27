@@ -179,6 +179,27 @@ import ArcAliveUpdateCore
     }
 }
 
+@Test func runtimePackageRefusesIncompletePayloads() throws {
+    let root = try releaseTemporaryDirectory("runtime-incomplete")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let keys = [Data(repeating: 1, count: 32).base64EncodedString(), Data(repeating: 2, count: 32).base64EncodedString()]
+    let payload = try makeFakeRuntimePayload(root: root, rootKeys: keys, testingMarker: nil)
+    try FileManager.default.removeItem(at: payload.appendingPathComponent("pinned-release.txt"))
+    try FileManager.default.removeItem(at: payload.appendingPathComponent("bin/keychain-grant"))
+    releaseExpectThrows(try AssetPackager(signatureVerification: .disabledForTests).packageRuntime(RuntimePackageOptions(
+        payload: payload,
+        outputDirectory: root.appendingPathComponent("out", isDirectory: true),
+        serial: 14,
+        version: "1.4.0",
+        shellFormats: [2],
+        certificateSHA1: String(repeating: "d", count: 40),
+        rootPublicKeys: keys,
+        checkReleaseBinaryScript: checkReleaseBinaryScriptURL()
+    ))) { error in
+        releaseExpectTrue(String(describing: error).contains("pinned-release.txt"))
+    }
+}
+
 @Test func runtimePackageRefusesMissingProductionAnchors() throws {
     let root = try releaseTemporaryDirectory("runtime-anchors")
     defer { try? FileManager.default.removeItem(at: root) }
@@ -226,7 +247,17 @@ func makeFakeRuntimePayload(root: URL, rootKeys: [String], testingMarker: String
     }
     try Data(helper.utf8).write(to: payload.appendingPathComponent("bin/arc-alive-update"))
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: payload.appendingPathComponent("bin/arc-alive-update").path)
-    try Data("#!/bin/sh\nexit 0\n".utf8).write(to: payload.appendingPathComponent("check-engine.sh"))
+    for file in ["apply.sh", "check-engine.sh", "signing-identity.sh"] {
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: payload.appendingPathComponent(file))
+    }
+    for file in ["config.default.json", "known-releases.txt", "pinned-release.txt"] {
+        try Data("{}\n".utf8).write(to: payload.appendingPathComponent(file))
+    }
+    for tool in ["inject", "macho-scan", "keychain-grant", "app-swap"] {
+        let path = payload.appendingPathComponent("bin/\(tool)")
+        try Data("tool\n".utf8).write(to: path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path.path)
+    }
     try Data("\(StoreLocation.root)\n".utf8).write(to: payload.appendingPathComponent("store-root.txt"))
     return payload
 }

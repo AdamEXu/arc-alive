@@ -4,3 +4,5 @@ dist/
 .specs/
 updater/.build/
 updater/.swiftpm/
+release-work/
+notes/

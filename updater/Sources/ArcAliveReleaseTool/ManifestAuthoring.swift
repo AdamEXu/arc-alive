@@ -154,6 +154,9 @@ public enum ManifestAuthoring {
 
     static func signPayload(_ payloadObject: [String: Any], options: ManifestSignOptions) throws -> ManifestSignResult {
         try requireExistingOrInitial(options.existingEnvelope, initialRelease: options.initialRelease)
+        if options.initialRelease, FileManager.default.fileExists(atPath: options.output.path) {
+            throw ReleaseToolError.refusal("--initial cannot overwrite an existing channel manifest: \(options.output.path)")
+        }
         let roots = try RootKeyResolution.resolve(options.rootPublicKeys)
         let existing = try options.existingEnvelope.map { try readExistingEnvelope(at: $0) }
         let payloadData = try CanonicalJSON.encode(payloadObject)
@@ -409,7 +412,7 @@ public enum ManifestAuthoring {
         let year = UInt64(parts.year ?? 1970)
         let month = UInt64(parts.month ?? 1)
         let day = UInt64(parts.day ?? 1)
-        return (year * 10_000 + month * 100 + day) * 100 + 1
+        return 30_000_000_000 + (year * 10_000 + month * 100 + day) * 100 + 1
     }
 
     static func validateReleaseID(_ value: String) throws {

@@ -203,6 +203,14 @@ public struct AssetPackager {
     public func packageRuntime(_ options: RuntimePackageOptions) throws -> PackageResult {
         try validateRuntimeOptions(options)
         let payload = options.payload.standardizedFileURL
+        let requiredFiles = [
+            "apply.sh", "check-engine.sh", "signing-identity.sh", "config.default.json",
+            "known-releases.txt", "pinned-release.txt", "store-root.txt", "ArcKeepAlive.dylib",
+            "bin/arc-alive-update", "bin/inject", "bin/macho-scan", "bin/keychain-grant", "bin/app-swap"
+        ]
+        for file in requiredFiles where !FileManager.default.fileExists(atPath: payload.appendingPathComponent(file).path) {
+            throw ReleaseToolError.missingFile(payload.appendingPathComponent(file).path)
+        }
         let helper = payload.appendingPathComponent("bin/arc-alive-update")
         let dylib = payload.appendingPathComponent("ArcKeepAlive.dylib")
         guard FileManager.default.fileExists(atPath: dylib.path) else {
