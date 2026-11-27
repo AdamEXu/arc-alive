@@ -272,7 +272,7 @@ static BOOL KAFlockWithin(int fd, int operation, NSTimeInterval seconds) {
     return YES;
 }
 
-static BOOL KAUpdateUserState(BOOL (^mutator)(NSMutableDictionary *state)) {
+static BOOL KAWithUserStateLock(BOOL (^body)(NSString *path)) {
     NSString *path = KAUpdateUserStateFile();
     NSString *directory = path.stringByDeletingLastPathComponent;
     [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
@@ -284,12 +284,31 @@ static BOOL KAUpdateUserState(BOOL (^mutator)(NSMutableDictionary *state)) {
         close(lockfd);
         return NO;
     }
-    NSMutableDictionary *state = KASanitizedUserState(KAReadJSONFile(path));
-    BOOL changed = mutator ? mutator(state) : NO;
-    BOOL ok = !changed || KAWriteJSONObject(state, path, 0600);
+    BOOL ok = body(path);
     flock(lockfd, LOCK_UN);
     close(lockfd);
     return ok;
+}
+
+static BOOL KAUpdateUserState(BOOL (^mutator)(NSMutableDictionary *state)) {
+    return KAWithUserStateLock(^BOOL(NSString *path) {
+        NSMutableDictionary *state = KASanitizedUserState(KAReadJSONFile(path));
+        BOOL changed = mutator ? mutator(state) : NO;
+        return !changed || KAWriteJSONObject(state, path, 0600);
+    });
+}
+
+static void KASetAsideUnreadableUserState(void) {
+    KAWithUserStateLock(^BOOL(NSString *path) {
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        if (!data) return YES;
+        id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([object isKindOfClass:[NSDictionary class]]) return YES;
+        NSString *aside = [path stringByAppendingPathExtension:@"unreadable"];
+        if (rename(path.fileSystemRepresentation, aside.fileSystemRepresentation) != 0) return NO;
+        KALog(@"update gate: unreadable user-state.json moved to %@", aside.lastPathComponent);
+        return YES;
+    });
 }
 
 static BOOL KAHasPendingProfileRestore(void) {
@@ -747,6 +766,43 @@ static int KARunBackupWithRetry(NSString *root, NSDictionary **output) {
     return rc;
 }
 
+static NSDictionary *KAProbationActivation(NSString *root) {
+    NSDictionary *state = KAReadJSONFile([root stringByAppendingPathComponent:@"state.json"]);
+    if (![state[@"phase"] isEqual:@"probation"]) return nil;
+    NSDictionary *activation = state[@"activation"];
+    return [activation isKindOfClass:[NSDictionary class]] ? activation : nil;
+}
+
+static BOOL KAProbationNeedsProfileBackup(NSString *root) {
+    NSDictionary *activation = KAProbationActivation(root);
+    if (!activation || activation[@"commit_started_at"]) return NO;
+    if (!KANumberEqual(activation[@"to_generation"], @(KAActiveGenerationNumber(root)))) return NO;
+    return !KANumberEqual(activation[@"from_engine_serial"], activation[@"to_engine_serial"]);
+}
+
+static BOOL KAHelperCouldNotRun(int rc) {
+    return rc == KAHelperSpawnFailed || rc == KAHelperSignaled;
+}
+
+static int KARunRollback(NSString *root, NSDictionary **output) {
+    NSDictionary *activation = KAProbationActivation(root);
+    int rc = KARunHelper(root, @[ @"rollback" ], output);
+    id previous = activation[@"from_generation"];
+    if (KAHelperCouldNotRun(rc) && [previous respondsToSelector:@selector(intValue)] && [previous intValue] > 0) {
+        KALog(@"update gate: active helper could not run rollback (%d); using generation %@", rc, previous);
+        rc = KARunHelperAt(KAHelperForRoot(root, [NSString stringWithFormat:@"%d", [previous intValue]]), root, @[ @"rollback" ], output);
+    }
+    return rc;
+}
+
+static BOOL KARecentRollbackNotice(void) {
+    NSDictionary *notice = KAReadJSONFile(KAUpdateUserStateFile())[@"pending_notice"];
+    if (![notice isKindOfClass:[NSDictionary class]] || ![notice[@"kind"] isEqual:@"rollback"]) return NO;
+    NSDate *at = KAUpdateDate(notice[@"at"]);
+    NSTimeInterval age = at ? [[NSDate date] timeIntervalSinceDate:at] : -1;
+    return age >= 0 && age <= 600;
+}
+
 static BOOL KABackupResultUsable(NSDictionary *output) {
     NSString *result = output[@"result"];
     return [result isEqualToString:@"created"] || [result isEqualToString:@"present"] || [result isEqualToString:@"not_needed"];
@@ -759,12 +815,11 @@ static void KAClearArcRelaunchKeys(void) {
     [gTestClearedRelaunchKeys addObjectsFromArray:keys];
     return;
 #else
-    NSString *suite = [NSBundle mainBundle].bundleIdentifier;
-    if (!suite.length) return;
-    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     for (NSString *key in keys) {
         [defaults removeObjectForKey:key];
     }
+    [defaults synchronize];
 #endif
 }
 
@@ -803,13 +858,10 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
     gGateStoreRoot = [root copy];
     gGateOwner = owner;
 
-    if (KAHasPendingProfileRestore()) {
-        KAGateNoticeAndQuit(@"A profile restore after an update rollback did not finish. Arc cannot start safely until the restore is completed.");
-    }
-
     if (!skipSteps) {
         if (owner) {
             gGateStartedAt = CFAbsoluteTimeGetCurrent();
+            KASetAsideUnreadableUserState();
             int activateRC = KARunHelper(root, @[ @"activate" ], &activationOutput);
             report[@"activate_rc"] = @(activateRC);
             if (activationOutput) report[@"activate_result"] = activationOutput[@"result"];
@@ -824,15 +876,21 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
                 report[@"backup_rc"] = @(backupRC);
                 if (backupOutput) report[@"backup_result"] = backupOutput[@"result"];
                 if (!(backupRC == 0 && KABackupResultUsable(backupOutput))) {
-                    NSDictionary *rollbackOutput = nil;
-                    int rollbackRC = KARunHelper(root, @[ @"rollback" ], &rollbackOutput);
-                    report[@"rollback_rc"] = @(rollbackRC);
-                    if (rollbackOutput) report[@"rollback_result"] = rollbackOutput[@"result"];
-                    if (!(rollbackRC == 0 && [rollbackOutput[@"result"] isEqualToString:@"rolled_back"])) {
-                        KAGateNoticeAndQuit(@"Arc Alive could not protect your profile before starting an updated engine, and the update could not be rolled back.");
+                    if (KAProbationNeedsProfileBackup(root)) {
+                        NSDictionary *rollbackOutput = nil;
+                        int rollbackRC = KARunRollback(root, &rollbackOutput);
+                        report[@"rollback_rc"] = @(rollbackRC);
+                        if (rollbackOutput) report[@"rollback_result"] = rollbackOutput[@"result"];
+                        if (!(rollbackRC == 0 && [rollbackOutput[@"result"] isEqualToString:@"rolled_back"])) {
+                            KAGateNoticeAndQuit(rollbackRC == 3 || backupRC == 3
+                                                    ? @"Arc is finishing an update while it is open in another account on this Mac. Quit Arc in the other account, then open Arc again."
+                                                    : @"Arc Alive could not protect your profile before starting an updated engine, and the update could not be rolled back.");
+                        }
+                        rollbackAfterBackupFailure = YES;
+                        rollbackSeen = YES;
+                    } else {
+                        KALog(@"update gate: profile backup failed (%d) with no engine change in probation; continuing", backupRC);
                     }
-                    rollbackAfterBackupFailure = YES;
-                    rollbackSeen = YES;
                 }
             }
         }
@@ -850,7 +908,7 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
         KAGateNoticeAndQuit(@"A profile restore after an update rollback did not finish. Arc cannot start safely until the restore is completed.");
     }
 
-    if (owner && rollbackSeen) KAClearArcRelaunchKeys();
+    if (owner && (rollbackSeen || KARecentRollbackNotice())) KAClearArcRelaunchKeys();
     if (owner) KARecordLastActivation(root, activationOutput);
     KAUpdateGatePrepareForReexec();
     KAInstallLifecycle(root, owner);

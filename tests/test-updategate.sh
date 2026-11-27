@@ -17,9 +17,11 @@ command_name="${1:-}"
 shift 2>/dev/null || true
 all_args="$*"
 store=""
+user_state=""
 previous=""
 for arg in "$@"; do
   if [ "$previous" = "--store" ]; then store="$arg"; fi
+  if [ "$previous" = "--user-state" ]; then user_state="$arg"; fi
   previous="$arg"
 done
 if [ -z "$store" ]; then exit 2; fi
@@ -49,6 +51,23 @@ case "$command_name" in
     if [ "$mode" = "activate-hang" ]; then
       ( sleep 30 ) &
       sleep 30
+    fi
+    if [ "$mode" = "activate-fail" ]; then
+      printf '%s\n' '{"schema":1,"command":"activate","ok":false,"error":"failed"}'
+      exit 1
+    fi
+    if [ "$mode" = "restore-resume" ]; then
+      python3 - "$user_state" <<'PY'
+import json, sys
+path = sys.argv[1]
+state = json.load(open(path))
+state.pop("profile_restore", None)
+json.dump(state, open(path, "w"))
+PY
+      switch_active 1
+      write_idle
+      printf '%s\n' '{"schema":1,"command":"activate","ok":true,"result":"rolled_back","state":"idle","generation":1,"from_generation":2,"to_generation":1,"release_id":"test-release-2"}'
+      exit 0
     fi
     if [ "$mode" = "activate-garbage" ]; then
       head -c 300000 /dev/urandom
@@ -134,7 +153,7 @@ EOF
       printf '%s\n' '{"version":1,"phase":"staged","staged_generation":2,"staged_release_id":"test-release-2"}' > "$store/state.json"
       ;;
     probation)
-      ln -sf Generations/2 "$store/Active"
+      ln -sfn Generations/2 "$store/Active"
       cat > "$store/state.json" <<'EOF'
 {"version":1,"phase":"probation","activation":{"id":"activation-test","from_generation":1,"to_generation":2,"from_engine_serial":1000,"to_engine_serial":2000,"from_runtime_serial":1,"to_runtime_serial":2,"release_id":"test-release-2","started_at":"2026-11-26T00:00:00Z","activated_at":"2026-11-26T00:00:01Z","launch_crashes":0}}
 EOF
@@ -307,7 +326,77 @@ run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
 status=$?
 set -e
 [ "$status" -eq 42 ] || { echo "profile-restore exit was $status" >&2; exit 1; }
-[ ! -e "$S/store/helper-log" ] || { echo "helper ran despite profile_restore" >&2; exit 1; }
+[ "$(cut -f1 "$S/store/helper-log")" = "activate" ] || { echo "expected only activate before the restore stop" >&2; cat "$S/store/helper-log" >&2; exit 1; }
+
+S="$TMPBASE/profile-restore-resumed"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" probation
+echo restore-resume > "$S/store/fake-mode"
+cat > "$S/user-state.json" <<'EOF'
+{"version":1,"last_engine_serial":1000,"clean_exit":false,"announced":{},"profile_restore":{"backup_path":"/tmp/backup","profile_path":"/tmp/profile","temporary_path":"/tmp/temp","aside_path":"/tmp/aside","copy_complete":true,"current_moved_aside":true,"restored":false}}
+EOF
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+document = json.loads((root / "report.json").read_text())
+report = document["gate"]
+assert report["activate_result"] == "rolled_back", report
+assert document["notices"] == [], document
+assert report["reexec"] is True, report
+assert document["cleared_relaunch_keys"], document
+PY
+
+S="$TMPBASE/backup-fails-outside-probation"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" idle
+echo backup-fail > "$S/store/fake-mode"
+write_user_state "$S/user-state.json" 999
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+document = json.loads((root / "report.json").read_text())
+report = document["gate"]
+assert report["backup_rc"] == 1, report
+assert "rollback_rc" not in report and "reexec" not in report, report
+assert document["notices"] == [], document
+commands = [line.split("\t", 1)[0] for line in (root / "store/helper-log").read_text().splitlines()]
+assert "rollback" not in commands, commands
+PY
+
+S="$TMPBASE/rollback-with-previous-helper"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" probation
+printf '#!/bin/bash\nkill -SEGV $$\n' > "$S/store/Runtimes/2/bin/arc-alive-update"
+write_user_state "$S/user-state.json" 1000
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+document = json.loads((root / "report.json").read_text())
+report = document["gate"]
+assert report["backup_rc"] == -2, report
+assert report["rollback_rc"] == 0 and report["rollback_result"] == "rolled_back", report
+assert report["reexec"] is True and report["ending_generation"] == 1, report
+assert document["notices"] == [], document
+PY
+
+S="$TMPBASE/supervisor-rollback-clears-relaunch"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" idle
+now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+cat > "$S/user-state.json" <<EOF
+{"version":1,"last_engine_serial":1000,"announced":{},"pending_notice":{"kind":"rollback","release_id":"test-release-2","at":"$now"}}
+EOF
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+document = json.loads((pathlib.Path(sys.argv[1]) / "report.json").read_text())
+assert document["cleared_relaunch_keys"], document
+PY
+
+S="$TMPBASE/unreadable-user-state"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" idle
+printf '{"version":1,' > "$S/user-state.json"
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+[ -f "$S/user-state.json.unreadable" ] || { echo "unreadable user-state was not set aside" >&2; exit 1; }
 
 S="$TMPBASE/helper-hangs"; mkdir -p "$S"
 make_store "$S/store" "$(id -u)" staged
