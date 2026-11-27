@@ -61,6 +61,9 @@ remove_store() {
 remove_support_files() {
   remove_download
   rm -f "$SUPPORT/config.json" "$SUPPORT/user-state.json" "$SUPPORT/user-state.json.lock" "$SUPPORT/user-state.json.unreadable"
+  if [ -d "$BACKUP_ROOT" ] && [ ! -L "$BACKUP_ROOT" ] && rmdir "$BACKUP_ROOT" 2>/dev/null; then
+    log "removed empty profile backup folder $BACKUP_ROOT"
+  fi
   remove_store "$UNINSTALL_STORE"
   trash_old_copies
 }

@@ -281,9 +281,18 @@ codesign --verify --deep --strict=sideband "$DEST"
 
 [ "$(tree_hash "$STORE_ENGINE")" = "$ENGINE_TREE" ] || { echo "migrating changed the stored engine" >&2; exit 1; }
 
+SUPPORT_TEST="$FAKEHOME/Library/Application Support/Arc Alive"
+mkdir -p "$SUPPORT_TEST/Profile Backups"
+printf 'uid\n' > "$SUPPORT_TEST/local-user.json"
 printf '\n' | "$PKG/Uninstall Arc Alive.command" >"$WORK/uninstall.out" 2>&1
 [ ! -e "$STORE" ] || { echo "store was not removed" >&2; exit 1; }
 [ ! -e "$DEST/Contents/Resources/keepalive-install.txt" ] || { echo "official Arc was not restored" >&2; exit 1; }
+[ -f "$SUPPORT_TEST/local-user.json" ] || { echo "local-user.json was not kept" >&2; exit 1; }
+[ ! -e "$SUPPORT_TEST/Profile Backups" ] || { echo "empty Profile Backups folder was not removed" >&2; exit 1; }
+mkdir -p "$SUPPORT_TEST/Profile Backups"
+printf 'backup\n' > "$SUPPORT_TEST/Profile Backups/backup"
+"$PKG/Uninstall Arc Alive.command" >"$WORK/uninstall-again.out" 2>&1
+[ -f "$SUPPORT_TEST/Profile Backups/backup" ] || { echo "a real profile backup was removed" >&2; exit 1; }
 
 echo "shell format sandbox test passed"
 echo "install output:"
