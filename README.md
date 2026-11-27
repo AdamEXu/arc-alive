@@ -126,7 +126,9 @@ Requirements and consequences:
 
 ## License
 
-TODO: the project owner has not chosen a public license yet. Until then, the source is visible for review but all rights are reserved.
+MIT, see [LICENSE](LICENSE). Third-party components and their licenses are listed in [NOTICE](NOTICE): SQLCipher (BSD-style, `importer/third_party/sqlcipher/`) is linked into `arc-alive-import`, and the optional replacement engine is built from [arc-alive-engine](https://github.com/AdamEXu/arc-alive-engine) on Chromium (BSD 3-Clause).
+
+Arc Alive is not affiliated with or endorsed by The Browser Company.
 
 ## Configuration
 

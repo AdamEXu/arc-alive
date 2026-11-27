@@ -8,3 +8,14 @@ release-work/
 notes/
 importer/.build/
 importer/.swiftpm/
+.local/
+__pycache__/
+*.pyc
+xcuserdata/
+# signing material and downloaded Arc releases must never be committed
+*.p12
+*.pem
+*.cer
+*.ed25519.json
+Arc-*.zip
+*.dmg

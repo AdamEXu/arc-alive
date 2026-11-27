@@ -1,0 +1,27 @@
+Arc Alive
+Copyright (c) 2026 Adam Xu. Licensed under the MIT License (see LICENSE).
+
+Arc Alive is not affiliated with or endorsed by The Browser Company. "Arc" and
+"Dia" are names of products of The Browser Company and are used here only to
+identify the software this project works with. This repository and the release
+packages contain no Arc or Dia application code, binaries or assets: the
+installer downloads the official Arc release from releases.arc.net at install
+time and verifies it before patching the local copy.
+
+Third-party software
+--------------------
+
+SQLCipher (importer, statically linked into arc-alive-import)
+  Built from pinned source by importer/scripts/build-sqlcipher.sh.
+  Copyright (c) 2025, ZETETIC LLC. BSD-style license:
+  importer/third_party/sqlcipher/LICENSE.md
+  Release packages carry it as licenses/SQLCipher-LICENSE.md.
+
+SQLite (part of SQLCipher)
+  Public domain: importer/third_party/sqlcipher/SQLITE_LICENSE.md
+
+ArcCore.framework replacement engine (optional Engine/ asset in releases)
+  Built from https://github.com/AdamEXu/arc-alive-engine, which is based on
+  Chromium (Copyright The Chromium Authors, BSD 3-Clause) and Chromium's
+  bundled third-party code. Engine release assets must carry the engine's
+  LICENSE, Chromium's LICENSE and Chromium's generated credits file.
