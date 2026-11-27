@@ -466,7 +466,7 @@ S="$TMPBASE/supervisor-rollback-clears-relaunch"; mkdir -p "$S"
 make_store "$S/store" "$(id -u)" idle
 now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cat > "$S/user-state.json" <<EOF
-{"version":1,"last_engine_serial":1000,"announced":{},"pending_notice":{"kind":"rollback","release_id":"test-release-2","at":"$now"}}
+{"version":1,"last_engine_serial":1000,"announced":{},"last_activation":{"release_id":"test-release-2","from_generation":1,"to_generation":2,"at":"$now","trigger":"relaunch","announced":false},"pending_notice":{"kind":"rollback","release_id":"test-release-2","at":"$now"}}
 EOF
 run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
 python3 - "$S" <<'PY'

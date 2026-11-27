@@ -1050,7 +1050,7 @@ static int KARunRollback(NSString *root, NSDictionary **output) {
     return rc;
 }
 
-static BOOL KARecentRollbackNotice(NSDictionary *activationOutput) {
+static BOOL KARecentRollbackNotice(NSString *root, NSDictionary *activationOutput) {
     NSDictionary *userState = KAUpdateReadUserState();
     NSDictionary *notice = userState[@"pending_notice"];
     if (![notice isKindOfClass:[NSDictionary class]] || ![notice[@"kind"] isEqual:@"rollback"]) return NO;
@@ -1060,8 +1060,12 @@ static BOOL KARecentRollbackNotice(NSDictionary *activationOutput) {
     if ([activationOutput[@"result"] isEqualToString:@"activated"]) return NO;
 
     NSDictionary *activation = [userState[@"last_activation"] isKindOfClass:[NSDictionary class]] ? userState[@"last_activation"] : nil;
+    NSString *noticeRelease = [notice[@"release_id"] isKindOfClass:[NSString class]] ? notice[@"release_id"] : nil;
+    NSString *activationRelease = [activation[@"release_id"] isKindOfClass:[NSString class]] ? activation[@"release_id"] : nil;
+    BOOL failedActivation = noticeRelease && activationRelease && [noticeRelease isEqualToString:activationRelease];
     NSDate *activated = KAUpdateDate(activation[@"at"]);
-    if (activated && [activated compare:at] != NSOrderedAscending) return NO;
+    BOOL activeTarget = root && KANumberEqual(activation[@"to_generation"], @(KAActiveGenerationNumber(root)));
+    if (!failedActivation && activeTarget && activated && [activated compare:at] != NSOrderedAscending) return NO;
 
     NSString *atText = [notice[@"at"] isKindOfClass:[NSString class]] ? notice[@"at"] : nil;
     NSString *key = atText ? [@"rollback:" stringByAppendingString:atText] : nil;
@@ -1190,7 +1194,7 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
         KAGateNoticeAndQuit(@"A profile restore after an update rollback did not finish. Arc cannot start safely until the restore is completed.");
     }
 
-    if (owner && (rollbackSeen || KARecentRollbackNotice(activationOutput) || (!skipSteps && KARecentRelaunchActivatedNothing(activationOutput)))) KAClearArcRelaunchKeys();
+    if (owner && (rollbackSeen || KARecentRollbackNotice(root, activationOutput) || (!skipSteps && KARecentRelaunchActivatedNothing(activationOutput)))) KAClearArcRelaunchKeys();
     if (owner) KARecordLastActivation(root, activationOutput);
     KAUpdateGatePrepareForReexec();
     KAInstallLifecycle(root, owner);
