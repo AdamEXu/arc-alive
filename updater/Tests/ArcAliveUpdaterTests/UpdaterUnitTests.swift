@@ -52,7 +52,7 @@ import ArcAliveUpdateCore
         requireEqual(merged, [
             "https://updates.example.com/stable.json",
             "https://arc.axu.dev/update/v1/stable.json",
-            "https://raw.githubusercontent.com/AdamEXu/arc-keepalive/pages/update/v1/stable.json"
+            "https://raw.githubusercontent.com/AdamEXu/arc-alive/pages/update/v1/stable.json"
         ])
         requireEqual(UpdateEndpoints.defaultReleaseNotesURL.absoluteString, "https://arc.axu.dev/release-notes/")
     }

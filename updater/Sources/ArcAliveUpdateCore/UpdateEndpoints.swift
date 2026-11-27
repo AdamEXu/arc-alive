@@ -6,7 +6,7 @@ public enum UpdateEndpoints {
     }
 
     public static func fallbackManifestURL(channel: String) -> String {
-        "https://raw.githubusercontent.com/AdamEXu/arc-keepalive/pages/update/v1/\(channel).json"
+        "https://raw.githubusercontent.com/AdamEXu/arc-alive/pages/update/v1/\(channel).json"
     }
 
     public static func compiledInManifestURLs(channel: String) -> [String] {

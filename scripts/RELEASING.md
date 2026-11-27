@@ -152,7 +152,7 @@ Write release notes as `notes/<release id>.md` (headings, paragraphs, lists, emp
     {
       "metadata": "../engine-2026112601/engine.json",
       "urls": [
-        "https://github.com/AdamEXu/arc-keepalive/releases/download/engine-2026112601/ArcCore-159.0.8154.34-r2-arm64.zip"
+        "https://github.com/AdamEXu/arc-alive/releases/download/engine-2026112601/ArcCore-159.0.8154.34-r2-arm64.zip"
       ]
     }
   ],
@@ -160,7 +160,7 @@ Write release notes as `notes/<release id>.md` (headings, paragraphs, lists, emp
     {
       "metadata": "../runtime-14/runtime.json",
       "urls": [
-        "https://github.com/AdamEXu/arc-keepalive/releases/download/runtime-14/ArcAliveRuntime-1.4.0-14.zip"
+        "https://github.com/AdamEXu/arc-alive/releases/download/runtime-14/ArcAliveRuntime-1.4.0-14.zip"
       ]
     }
   ],

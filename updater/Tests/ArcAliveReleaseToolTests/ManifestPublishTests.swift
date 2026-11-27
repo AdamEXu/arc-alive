@@ -144,7 +144,7 @@ import ArcAliveUpdateCore
         "docs/update/v1/beta.payload.json",
         "docs/release-notes/2026.48.1.html"
     ])
-    releaseExpectEqual(plan.assumedPublishedURLs, ["https://github.com/AdamEXu/arc-keepalive/releases/download/runtime-14/runtime-14.zip"])
+    releaseExpectEqual(plan.assumedPublishedURLs, ["https://github.com/AdamEXu/arc-alive/releases/download/runtime-14/runtime-14.zip"])
     releaseExpectTrue(FileManager.default.fileExists(atPath: pages.appendingPathComponent("docs/update/v1/beta.json").path))
     releaseExpectTrue(FileManager.default.fileExists(atPath: pages.appendingPathComponent("docs/update/v1/beta.payload.json").path))
     releaseExpectTrue(FileManager.default.fileExists(atPath: pages.appendingPathComponent("docs/release-notes/2026.48.1.html").path))
@@ -263,11 +263,11 @@ func makeManifestFixture(root: URL, engineAsset: URL? = nil) throws -> ManifestF
         ],
         "engine_assets": [[
             "metadata": engineMetadata.path,
-            "urls": ["https://github.com/AdamEXu/arc-keepalive/releases/download/engine-2026112601/engine-2026112601.zip"]
+            "urls": ["https://github.com/AdamEXu/arc-alive/releases/download/engine-2026112601/engine-2026112601.zip"]
         ]],
         "runtime_assets": [[
             "metadata": runtimeMetadata.path,
-            "urls": ["https://github.com/AdamEXu/arc-keepalive/releases/download/runtime-14/runtime-14.zip"]
+            "urls": ["https://github.com/AdamEXu/arc-alive/releases/download/runtime-14/runtime-14.zip"]
         ]],
         "holds": [],
         "rollback": NSNull()
