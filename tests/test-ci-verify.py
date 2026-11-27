@@ -274,6 +274,18 @@ def main():
         if equal_passed.returncode != 0:
             failures.append(f"same-build re-sign fixture failed: {equal_passed.stderr}")
 
+        unchanged_docs = base / "unchanged-docs"
+        unchanged_previous = base / "unchanged-previous"
+        copy_tree(baseline_docs, unchanged_docs)
+        copy_tree(baseline_docs, unchanged_previous)
+        unchanged_passed = verify(fixture, release_tool, unchanged_docs, unchanged_previous, baseline_mirror)
+        if unchanged_passed.returncode != 0:
+            failures.append(f"unchanged channel fixture failed: {unchanged_passed.stderr}")
+        else:
+            summary = json.loads(unchanged_passed.stdout)
+            if summary["channels"][0]["monotonicity"] != "unchanged":
+                failures.append(f"unchanged channel was not reported as unchanged: {unchanged_passed.stdout}")
+
         cases = []
         def case(name, mutate, needle, mutate_mirror=None, extra=(), roots=True):
             docs = base / f"case-{name}-docs"

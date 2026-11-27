@@ -310,12 +310,19 @@ def check_notes(docs, payload):
     return str(path)
 
 
-def compare_previous(channel, payload, delegation_version, previous_docs):
+def compare_previous(channel, payload, delegation_version, previous_docs, current_envelope_path=None, current_docs=None):
     if previous_docs is None:
         return "not checked"
     previous_path = previous_docs / "update" / "v1" / f"{channel}.json"
     if not previous_path.is_file():
         return "new channel"
+    if current_envelope_path is not None and current_envelope_path.read_bytes() == previous_path.read_bytes():
+        sidecar_name = f"{channel}.payload.json"
+        current_sidecar = current_docs / "update" / "v1" / sidecar_name if current_docs is not None else None
+        previous_sidecar = previous_docs / "update" / "v1" / sidecar_name
+        if current_sidecar is None or not previous_sidecar.is_file() or current_sidecar.read_bytes() != previous_sidecar.read_bytes():
+            fail(f"unchanged channel {channel} does not match the published payload sidecar byte for byte")
+        return "unchanged"
     _, _, previous, previous_delegation_version, _, _ = decode_envelope(previous_path)
     serial = int(payload.get("serial", 0))
     previous_serial = int(previous.get("serial", 0))
@@ -392,7 +399,7 @@ def verify_docs(args):
         check_manifest_endpoints(payload, channel)
         check_payload_sidecar(docs, channel, envelope_path, payload_data)
         notes_path = check_notes(docs, payload)
-        monotonic = compare_previous(channel, payload, delegation_version, args.previous_docs.resolve() if args.previous_docs else None)
+        monotonic = compare_previous(channel, payload, delegation_version, args.previous_docs.resolve() if args.previous_docs else None, envelope_path, docs)
         manifest_days = (manifest_expires - now).total_seconds() / 86400
         delegation_days = (delegation_expiry - now).total_seconds() / 86400
         results.append({
