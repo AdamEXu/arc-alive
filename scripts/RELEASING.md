@@ -24,7 +24,12 @@ Choose an empty private folder outside every repository, ideally on an encrypted
 scripts/key-ceremony.sh generate --output /Volumes/arc-update-owner-keys/ceremony-1
 ```
 
-This writes `root-1.ed25519.json`, `root-2.ed25519.json` and `release.ed25519.json` with mode 600 into a mode 700 folder, and prints the public keys and a Swift snippet for `TrustAnchors.production`. Put only the two root public keys into the helper source and `SECURITY.md`.
+This writes `root-1.ed25519.json`, `root-2.ed25519.json` and `release.ed25519.json` with mode 600 into a mode 700 folder, and prints the public keys and a Swift snippet for `TrustAnchors.production`. Put only the two root public keys into the helper source. Before publishing the first signed release, fill in the two fingerprint placeholders in `SECURITY.md`. Each fingerprint is the SHA-256 of the raw 32-byte public key, calculated without exposing the private key in the output:
+
+```sh
+python3 -c 'import base64, hashlib, json, sys; print(hashlib.sha256(base64.b64decode(json.load(open(sys.argv[1]))["ed25519_public"])).hexdigest())' /path/to/root-1.ed25519.json
+python3 -c 'import base64, hashlib, json, sys; print(hashlib.sha256(base64.b64decode(json.load(open(sys.argv[1]))["ed25519_public"])).hexdigest())' /path/to/root-2.ed25519.json
+```
 
 Back up before anything else. Losing both copies of the root keys means the delegation can never be renewed: updates stop for every client when it expires, and only a new installer can recover them.
 

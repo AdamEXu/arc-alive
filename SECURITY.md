@@ -4,10 +4,12 @@
 
 The production ed25519 root public keys are compiled into `updater/Sources/ArcAliveUpdateCore/Keys.swift` as `TrustAnchors.production`.
 
-Placeholders until the one-time key ceremony is run:
+No release has been signed yet, so no production root key fingerprints have been published. They will be published here with the first signed release. Until the one-time key ceremony in `scripts/RELEASING.md` is run, these placeholders are intentional:
 
 - Root key 1 SHA-256 fingerprint: `TODO-ROOT-1-FINGERPRINT`
 - Root key 2 SHA-256 fingerprint: `TODO-ROOT-2-FINGERPRINT`
+
+When the keys are generated, replace each placeholder with the SHA-256 of the raw 32-byte public key. `scripts/RELEASING.md` tells the owner how to calculate and fill in these values.
 
 The private root keys are never in this repository. Keep them offline and back up each one in two independent places. Test-only keys must never be added to production trust anchors or release artifacts.
 
