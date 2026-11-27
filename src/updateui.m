@@ -159,7 +159,7 @@ static void KAReadHelperEvents(KAUpdateHelperProcess *process, int fd, void (^on
 }
 
 - (void)after:(NSTimeInterval)delay perform:(dispatch_block_t)block {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(delay, 0) * NSEC_PER_SEC)), dispatch_get_main_queue(), block);
+    dispatch_after(dispatch_walltime(NULL, (int64_t)(MAX(delay, 0) * NSEC_PER_SEC)), dispatch_get_main_queue(), block);
 }
 
 - (NSDictionary *)userState {
