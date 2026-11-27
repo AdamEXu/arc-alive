@@ -273,6 +273,9 @@ fi
 
 DIA_DATA_TEST="$FAKEHOME/Library/Application Support/Dia/User Data"
 mkdir -p "$DIA_DATA_TEST"
+printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/dia-dataonly.out" 2>&1
+if grep -q "Bring your tabs" "$WORK/dia-dataonly.out"; then echo "Dia import offered without Dia.app" >&2; exit 1; fi
+mkdir -p "$KEEPALIVE_DIA_APP"
 printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/dia-no.out" 2>&1
 grep -qF "Bring your tabs and logins over from Dia? This replaces your current Arc data. (y/N)" "$WORK/dia-no.out" ||
   { cat "$WORK/dia-no.out"; echo "Dia import not offered" >&2; exit 1; }
@@ -289,7 +292,7 @@ grep -qF "Dia's saved logins could not be read, so nothing was brought over from
   { cat "$WORK/dia-fail.out"; echo "Dia import failure not reported" >&2; exit 1; }
 grep -q "^Details: ~/Library/Logs/Arc Alive/install-" "$WORK/dia-fail.out" || { echo "failure without log path" >&2; exit 1; }
 grep -qF "arc-alive-import exit status 4" "$(ls -t "$FAKEHOME/Library/Logs/Arc Alive/"install-*.log | head -n 1)" || { echo "importer status not logged" >&2; exit 1; }
-rm -rf "$FAKEHOME/Library/Application Support/Dia" "$FAKEHOME/import-status"
+rm -rf "$FAKEHOME/Library/Application Support/Dia" "$FAKEHOME/import-status" "$KEEPALIVE_DIA_APP"
 
 SUPPORT_TEST="$FAKEHOME/Library/Application Support/Arc Alive"
 rm -f "$FAKEHOME/import-calls.txt"

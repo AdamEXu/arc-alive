@@ -180,10 +180,12 @@ DIA_DATA="$HOME/Library/Application Support/Dia/User Data"
 IMPORT_DIA=0
 
 dia_installed() {
-  [ -d "$DIA_DATA" ] || [ -d "${KEEPALIVE_DIA_APP:-/Applications/Dia.app}" ] || [ -d "$HOME/Applications/Dia.app" ]
+  [ -d "$DIA_DATA" ] || return 1
+  [ -d "${KEEPALIVE_DIA_APP:-/Applications/Dia.app}" ] || [ -d "$HOME/Applications/Dia.app" ]
 }
 
-# Asked once, before anything changes, and only when Dia is on this Mac.
+# Asked once, before anything changes, and only when both Dia and its data are on this Mac,
+# since the import needs Dia.app to read its key.
 ask_dia_import() {
   IMPORT_DIA=0
   [ -x "$PAYLOAD/bin/arc-alive-import" ] && dia_installed || return 0
