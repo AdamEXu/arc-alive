@@ -5,6 +5,7 @@
 NSDictionary *KAConfig(void);
 id KAConfigValue(NSString *keyPath);
 NSString *KAArcSupportDir(void);
+NSString *KAConfigDir(void);
 
 void KALog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 
@@ -18,6 +19,11 @@ NSURL *KARewrite(NSURL *url, NSURL *target);
 NSString *KAHostResolverRules(void);
 
 extern NSString *const KAMockKeychainSwitch;
+NSString *KALocalUserID(void);
+NSString *KALocalUserName(void);
+NSString *KALocalUserEmail(void);
+NSString *KALocalUserAvatarString(void);
+NSDate *KALocalUserCreatedAt(void);
 BOOL KAMockKeychainEnabled(void);
 void KACheckKeychain(void);
 void KAInstallArgs(void);
@@ -25,6 +31,8 @@ void KAInstallNet(void);
 void KAInstallEngineLoader(void);
 void KAInstallCloudKit(void);
 void KAInstallAuth(void);
+void KAInstallAccountControls(void);
 void KAInstallFirestore(void);
 void KAInstallFlags(void);
 void KAInstallUpdates(void);
+void KAInstallBundleHygiene(void);

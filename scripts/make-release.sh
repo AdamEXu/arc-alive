@@ -37,6 +37,7 @@ cp "$ROOT/installer/Install Arc Alive.command" "$FOLDER/"
 cp "$ROOT/installer/Uninstall Arc Alive.command" "$FOLDER/"
 cp "$ROOT/installer/READ ME FIRST.txt" "$FOLDER/"
 chmod 755 "$FOLDER/Install Arc Alive.command" "$FOLDER/Uninstall Arc Alive.command"
+cp "$ROOT/installer/common.sh" "$FOLDER/Payload/"
 cp "$ROOT/apply.sh" "$ROOT/check-engine.sh" "$ROOT/signing-identity.sh" "$ROOT/config.default.json" "$ROOT/known-releases.txt" "$ROOT/pinned-release.txt" "$FOLDER/Payload/"
 chmod 755 "$FOLDER/Payload/apply.sh" "$FOLDER/Payload/check-engine.sh" "$FOLDER/Payload/signing-identity.sh"
 cp "$ROOT/build/ArcKeepAlive.dylib" "$FOLDER/Payload/"
@@ -45,8 +46,14 @@ chmod 755 "$FOLDER/Payload/bin/"*
 if [ -n "$ENGINE" ]; then
   mkdir -p "$FOLDER/Engine"
   ditto "$ENGINE" "$FOLDER/Engine/ArcCore.framework"
+  (cd "$FOLDER/Engine/ArcCore.framework" && { find . -type l -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' l; do echo "link $l -> $(readlink "$l")"; done
+    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256; } | shasum -a 256 | awk '{print $1}') > "$FOLDER/Engine/tree-sha256.txt"
 fi
 xattr -cr "$FOLDER" 2>/dev/null || true
+if [ -n "${STAGE_ONLY:-}" ]; then
+  echo "[*] Staged: $FOLDER"
+  exit 0
+fi
 
 echo "[*] Creating zip"
 mkdir -p "$(dirname "$OUT")"

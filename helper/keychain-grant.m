@@ -6,8 +6,10 @@
 //   keychain-grant <service> <account> <app path>
 //   keychain-grant --signing-key <certificate SHA-1>
 // The second form puts Apple tools (codesign) on the partition list of the
-// identity's private key. Exit status: 0 granted, 3 no such item, 1 error.
+// identity's private key. Exit status: 0 granted, 3 no such item, 4 wrong
+// password three times, 1 other error.
 // Password: read from the terminal, or from stdin when stdin is not a tty.
+// KEEPALIVE_PASSWORD_PROMPT replaces the prompt text.
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -129,19 +131,27 @@ static BOOL AddTrustedApp(SecACLRef acl, SecTrustedApplicationRef app) {
 
 static int Save(SecKeychainItemRef item, SecAccessRef access, const char *purpose) {
     char buf[1024];
-    char prompt[256];
-    snprintf(prompt, sizeof(prompt), "Login keychain password (%s): ", purpose);
+    char prompt[512];
+    const char *custom = getenv("KEEPALIVE_PASSWORD_PROMPT");
+    if (custom && *custom)
+        snprintf(prompt, sizeof(prompt), "%s", custom);
+    else
+        snprintf(prompt, sizeof(prompt), "Login keychain password (%s): ", purpose);
     int flags = isatty(STDIN_FILENO) ? RPP_REQUIRE_TTY : RPP_STDIN;
-    if (!readpassphrase(prompt, buf, sizeof(buf), flags)) {
-        fprintf(stderr, "no password entered\n");
-        return 1;
+    OSStatus st = errSecAuthFailed;
+    for (int attempt = 0; attempt < 3 && st == errSecAuthFailed; attempt++) {
+        if (attempt) snprintf(prompt, sizeof(prompt), "Wrong password, try again: ");
+        if (!readpassphrase(prompt, buf, sizeof(buf), flags)) {
+            fprintf(stderr, "no password entered\n");
+            return 1;
+        }
+        st = SecKeychainItemSetAccessWithPassword(item, access, (UInt32)strlen(buf), buf);
+        memset(buf, 0, sizeof(buf));
     }
-    OSStatus st = SecKeychainItemSetAccessWithPassword(item, access, (UInt32)strlen(buf), buf);
-    memset(buf, 0, sizeof(buf));
     if (st) {
         fprintf(stderr, "updating the item's access failed: %d%s\n", (int)st,
                 st == errSecAuthFailed ? " (wrong password?)" : "");
-        return 1;
+        return st == errSecAuthFailed ? 4 : 1;
     }
     return 0;
 }
@@ -256,7 +266,8 @@ int main(int argc, char **argv) {
         }
         char purpose[128];
         snprintf(purpose, sizeof(purpose), "to let the keep-alive copy read \"%s\"", argv[1]);
-        if (Save(item, access, purpose)) return 1;
+        int rc = Save(item, access, purpose);
+        if (rc) return rc;
         printf("granted %s access to \"%s\"\n", path.UTF8String, argv[1]);
     }
     return 0;
