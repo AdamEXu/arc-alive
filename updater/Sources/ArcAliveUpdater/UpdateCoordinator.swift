@@ -400,10 +400,10 @@ public final class UpdateCoordinator {
             if engineRefused || runtimeRefused {
                 state.phase = state.stagedGeneration == nil ? .idle : .staged
                 state.lastResult = "no_update"
-                state.lastError = "verification_refused"
+                state.lastError = "verification_failed"
                 try StateStore.saveState(state, layout: layout)
                 options.logger?.log("refused_asset_skipped", details: ["serial": String(verified.manifest.serial)])
-                return CheckOutcome(result: "no_update", state: state.phase, engineSerial: candidate.engine.serial, reason: "verification_refused")
+                return CheckOutcome(result: "no_update", state: state.phase, engineSerial: candidate.engine.serial, reason: "verification_failed")
             }
             if state.quarantinedEngineSerials.contains(candidate.engine.serial) || state.quarantinedRuntimeSerials.contains(candidate.runtime.serial) {
                 discardPendingTransaction(state: &state)

@@ -620,9 +620,9 @@ final class EventCollector: @unchecked Sendable {
 
         let outcome = try await fixture.coordinator().check(manual: true)
         requireEqual(outcome.result, "no_update")
-        requireEqual(outcome.reason, "verification_refused")
+        requireEqual(outcome.reason, "verification_failed")
         let status = try fixture.coordinator().status()
-        requireEqual(status.lastError, "verification_refused")
+        requireEqual(status.lastError, "verification_failed")
         requireTrue(status.transaction == nil)
         let log = String(decoding: try Data(contentsOf: fixture.store.appendingPathComponent("test-update.log")), as: UTF8.self)
         requireTrue(log.contains("sha256_mismatch_refusal"))
