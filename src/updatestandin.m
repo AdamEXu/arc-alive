@@ -26,8 +26,6 @@ static const NSTimeInterval kFollowPollInterval = 2;
 static const NSTimeInterval kRelaunchNoticeWindow = 10 * 60;
 static const NSTimeInterval kRetryWhileBusyDelay = 10 * 60;
 
-#pragma mark - Sparkle text and errors
-
 static NSString *KASparkleText(NSString *english) {
     Class updater = objc_getClass("SPUUpdater");
     NSBundle *bundle = updater ? [NSBundle bundleForClass:updater] : nil;
@@ -86,8 +84,6 @@ static NSError *KAUnderlyingDownloadError(NSString *reason) {
     NSInteger code = [reason isEqualToString:@"offline"] ? NSURLErrorNotConnectedToInternet : NSURLErrorNetworkConnectionLost;
     return [NSError errorWithDomain:NSURLErrorDomain code:code userInfo:nil];
 }
-
-#pragma mark - Release metadata and Sparkle objects
 
 static id KAJSONValue(id value, Class cls) {
     return [value isKindOfClass:cls] ? value : nil;
@@ -252,8 +248,6 @@ id KAUpdateMakeUserUpdateState(NSInteger stage, BOOL userInitiated) {
     return ((id(*)(id, SEL, NSInteger, BOOL))objc_msgSend)([cls alloc], init, stage, userInitiated);
 }
 
-#pragma mark - Notes allowlist and URL rewrites
-
 BOOL KAUpdateNotesAllowed(NSString *html) {
     if (![html isKindOfClass:[NSString class]]) return NO;
     if ([html lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > kNotesMaximumBytes) return NO;
@@ -329,8 +323,6 @@ NSURL *KAUpdateRewriteURL(NSURL *url, NSDictionary *table, NSString *releaseID) 
     return nil;
 }
 
-#pragma mark - Session
-
 typedef NS_ENUM(NSInteger, KAPhase) {
     KAPhaseIdle,
     KAPhaseManualChecking,
@@ -396,8 +388,6 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     return self;
 }
 
-#pragma mark Guard and logging
-
 - (void)guarded:(NSString *)entry perform:(dispatch_block_t)block {
     if (self.disabled) return;
     @try {
@@ -423,8 +413,6 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     }
     [self.host fallBackToMinimal:[NSString stringWithFormat:@"exception in %@", entry]];
 }
-
-#pragma mark Observable state
 
 - (BOOL)onScreen {
     switch (self.phase) {
@@ -496,8 +484,6 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     _httpHeaders = [headers copy];
 }
 
-#pragma mark Store reads
-
 - (NSDictionary *)readJSON:(NSString *)relative {
     NSString *root = self.host.storeRoot;
     if (!root) return nil;
@@ -522,8 +508,6 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     NSString *root = self.host.storeRoot;
     return root ? KAUpdateReleaseFromGeneration([root stringByAppendingPathComponent:@"Active"]) : nil;
 }
-
-#pragma mark Calls into Arc
 
 - (void)delegateCall:(NSString *)selectorName, ... NS_REQUIRES_NIL_TERMINATION {
     id delegate = self.delegate;
@@ -666,8 +650,6 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     return request;
 }
 
-#pragma mark Entry points
-
 - (BOOL)startUpdater {
     if (self.started) return YES;
     self.started = YES;
@@ -799,8 +781,6 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     [self scheduleAutomaticCheckAfter:[self delayUntilNextCheck]];
 }
 
-#pragma mark Preferences
-
 - (id)preference:(NSString *)key {
     id value = [self.host.defaults objectForKey:key];
     return value ?: self.host.hostInfo[key];
@@ -849,8 +829,6 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     return [string isKindOfClass:[NSString class]] ? [NSURL URLWithString:string] : nil;
 }
 
-#pragma mark Schedule
-
 - (NSTimeInterval)delayUntilNextCheck {
     NSDate *last = self.publishedLastCheck;
     if (!last) return kOverdueCheckDelay;
@@ -895,8 +873,6 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     self.phase = KAPhaseAutomatic;
     [self startRun:informationOnly ? KARunInformation : KARunAutomatic command:command userInitiated:NO];
 }
-
-#pragma mark Helper runs
 
 - (void)startRun:(KARunKind)kind command:(NSArray *)command userInitiated:(BOOL)userInitiated {
     NSUInteger token = ++self.runToken;
@@ -1027,8 +1003,6 @@ typedef NS_ENUM(NSInteger, KARunKind) {
         [self delegateCall:@"updater:didExtractUpdate:", self.item, nil];
     }
 }
-
-#pragma mark Manual session
 
 - (void)cancelManualCheck {
     if (self.phase != KAPhaseManualChecking) return;
@@ -1189,8 +1163,6 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     [self presentError:KADownloadPhaseError(effective)];
 }
 
-#pragma mark Automatic session
-
 - (void)automaticResult:(NSString *)outcome reason:(NSString *)reason message:(NSString *)message {
     if (self.phase != KAPhaseAutomatic) return;
     BOOL information = self.runKind == KARunInformation;
@@ -1278,8 +1250,6 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     [self scheduleAutomaticCheckAfter:[self delayUntilNextCheck]];
 }
 
-#pragma mark Install and relaunch
-
 - (void)installWithDriverUI:(BOOL)driverUI {
     if (self.phase == KAPhaseInstalling) {
         [self requestTermination];
@@ -1331,8 +1301,6 @@ typedef NS_ENUM(NSInteger, KARunKind) {
 }
 
 @end
-
-#pragma mark - The SPUUpdater subclass
 
 static char kSessionKey;
 static Class gStandInClass;

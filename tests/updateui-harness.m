@@ -35,8 +35,6 @@ static NSString *ErrorSummary(NSError *error) {
 
 #ifndef KA_TEST_REAL_SPARKLE
 
-#pragma mark - Fake Sparkle 2.9.4 classes
-
 @interface SUStandardVersionComparator : NSObject
 + (instancetype)defaultComparator;
 - (NSComparisonResult)compareVersion:(NSString *)a toVersion:(NSString *)b;
@@ -180,8 +178,6 @@ static NSString *ErrorSummary(NSError *error) {
 
 #endif
 
-#pragma mark - Fake Arc delegate and user driver
-
 @interface FakeManager : NSObject
 @property BOOL refuse;
 @property(copy) void (^immediateBlock)(void);
@@ -280,8 +276,6 @@ static NSString *ErrorSummary(NSError *error) {
 - (void)showUpdateInstalledAndRelaunched:(BOOL)relaunched acknowledgement:(void (^)(void))ack { Record(@"UD showUpdateInstalledAndRelaunched"); }
 - (void)dismissUpdateInstallation { Record(@"UD dismissUpdateInstallation"); }
 @end
-
-#pragma mark - Fake host and helper
 
 @interface FakeDefaults : NSObject
 @property(strong) NSMutableDictionary *values;
@@ -419,8 +413,6 @@ static NSString *ErrorSummary(NSError *error) {
 }
 @end
 
-#pragma mark - Test support
-
 static NSString *gTestRoot;
 
 static void Check(BOOL condition, NSString *what) {
@@ -553,8 +545,6 @@ static void Start(Rig rig) {
 static void Call(id updater, NSString *selector) {
     ((void (*)(id, SEL))objc_msgSend)(updater, NSSelectorFromString(selector));
 }
-
-#pragma mark - Scenarios
 
 static void TestClassSwap(void) {
     Begin(@"class swap, traps and pass-through");

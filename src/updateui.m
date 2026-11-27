@@ -13,8 +13,6 @@ static BOOL gMinimalEntered;
 static NSDictionary *gRewriteTable;
 static NSString *gInstalledReleaseID;
 
-#pragma mark - Mode
-
 static NSString *KANativeUIRefusal(void) {
     id enabled = KAConfigValue(@"updates.enabled");
     if ([enabled isKindOfClass:[NSNumber class]] && ![enabled boolValue]) return @"updates.enabled is false";
@@ -57,8 +55,6 @@ static void KAUpdateEnterMinimal(NSString *reason) {
     if ([NSThread isMainThread]) enter();
     else dispatch_async(dispatch_get_main_queue(), enter);
 }
-
-#pragma mark - Helper process
 
 @interface KAUpdateHelperProcess : NSObject <KAUpdateHelperRun>
 @property(atomic) pid_t pid;
@@ -119,8 +115,6 @@ static void KAReadHelperEvents(KAUpdateHelperProcess *process, int fd, void (^on
         });
     });
 }
-
-#pragma mark - Host
 
 @interface KAUpdateRealHost : NSObject <KAUpdateHost>
 @end
@@ -190,8 +184,6 @@ static void KAReadHelperEvents(KAUpdateHelperProcess *process, int fd, void (^on
 
 @end
 
-#pragma mark - Links Arc opens from its update UI
-
 static NSString *KAInstalledReleaseID(void) {
     NSString *root = KAUpdateGateStoreRoot() ?: ARC_ALIVE_STORE_ROOT;
     NSData *data = [NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:@"Active/generation.json"]];
@@ -250,8 +242,6 @@ static void KAInstallURLRewrites(void) {
         return ((id(*)(id, SEL, id, id, NSInteger, BOOL, BOOL))origLoadFull)(self, loadFull, KARewriteNavigationTarget(target), origin, transition, addressBar, typedHTTP);
     }, &origLoadFull);
 }
-
-#pragma mark - Install
 
 void KAInstallUpdateUI(void) {
     KAInstallURLRewrites();
