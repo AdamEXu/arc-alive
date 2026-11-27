@@ -64,3 +64,14 @@ SH
 chmod 755 "$HELPER"
 clang "${CFLAGS[@]}" -o "$TMPBASE/updateui-host-harness" "$ROOT/tests/updateui-host-harness.m" "$ROOT/src/updatestandin.m"
 "$TMPBASE/updateui-host-harness" "$STORE"
+
+LINKSTORE="$TMPBASE/links/store"
+mkdir -p "$LINKSTORE/Generations/1"
+printf '{"release_id":"2026.47.2","release_build":100002}\n' > "$LINKSTORE/Generations/1/generation.json"
+ln -s Generations/1 "$LINKSTORE/Active"
+printf '{"version":2,"updates":{"ui":"minimal"}}\n' > "$TMPBASE/links/config.json"
+for variant in "" "-DKA_TEST_WRONG_SHAPE=1"; do
+  clang "${CFLAGS[@]}" -I"$ROOT/src" -framework AppKit $variant -o "$TMPBASE/updateui-links-harness" "$ROOT/tests/updateui-links-harness.m" \
+    "$ROOT/src/updateui.m" "$ROOT/src/updatestandin.m" "$ROOT/src/ka.m"
+  ARC_KEEPALIVE_CONFIG="$TMPBASE/links/config.json" "$TMPBASE/updateui-links-harness" "$LINKSTORE"
+done

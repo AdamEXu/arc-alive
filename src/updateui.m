@@ -209,6 +209,32 @@ static id KARewriteNavigationTarget(id target) {
     return target;
 }
 
+static NSString *KATypeShape(Method method) {
+    NSMutableString *shape = [NSMutableString string];
+    for (const char *c = method_getTypeEncoding(method); c && *c; c++) {
+        if (*c >= '0' && *c <= '9') continue;
+        [shape appendFormat:@"%c", *c == 'c' ? 'B' : *c];
+    }
+    return shape;
+}
+
+// The blocks below assume these argument types. A runtime or engine whose
+// method has another shape keeps its own implementation: a wrong guess here
+// would run on every page load.
+static BOOL KASwizzleShaped(Class cls, SEL selector, NSString *shape, id block, IMP *original) {
+    Method method = cls ? class_getInstanceMethod(cls, selector) : NULL;
+    if (!method) {
+        KALog(@"update ui: link rewrite not installed, %s lacks %s", cls ? class_getName(cls) : "class", sel_getName(selector));
+        return NO;
+    }
+    NSString *actual = KATypeShape(method);
+    if (![actual isEqualToString:shape]) {
+        KALog(@"update ui: link rewrite not installed, -[%s %s] has types %@", class_getName(cls), sel_getName(selector), actual);
+        return NO;
+    }
+    return KASwizzle(cls, selector, block, original);
+}
+
 // "Download manually" goes through NSWorkspace; "What's New" and "Learn more
 // about auto-updating" open an Arc tab and a Little Arc window, which reach
 // the engine only through its navigation controller.
@@ -224,21 +250,21 @@ static void KAInstallURLRewrites(void) {
     Class workspace = objc_getClass("NSWorkspace");
     static IMP origOpen, origOpenConfiguration, origLoad, origLoadFull;
     SEL open = NSSelectorFromString(@"openURL:");
-    KASwizzle(workspace, open, ^BOOL(id self, NSURL *url) {
+    KASwizzleShaped(workspace, open, @"B@:@", ^BOOL(id self, NSURL *url) {
         return ((BOOL(*)(id, SEL, id))origOpen)(self, open, KARewrittenURL(url) ?: url);
     }, &origOpen);
     SEL openConfiguration = NSSelectorFromString(@"openURL:configuration:completionHandler:");
-    KASwizzle(workspace, openConfiguration, ^(id self, NSURL *url, id configuration, id completion) {
+    KASwizzleShaped(workspace, openConfiguration, @"v@:@@@?", ^(id self, NSURL *url, id configuration, id completion) {
         ((void (*)(id, SEL, id, id, id))origOpenConfiguration)(self, openConfiguration, KARewrittenURL(url) ?: url, configuration, completion);
     }, &origOpenConfiguration);
 
     Class navigation = objc_getClass("ArcWebContentsNavigationController");
     SEL load = NSSelectorFromString(@"load:initiatorOrigin:");
-    KASwizzle(navigation, load, ^id(id self, id target, id origin) {
+    KASwizzleShaped(navigation, load, @"@@:@@", ^id(id self, id target, id origin) {
         return ((id(*)(id, SEL, id, id))origLoad)(self, load, KARewriteNavigationTarget(target), origin);
     }, &origLoad);
     SEL loadFull = NSSelectorFromString(@"load:initiatorOrigin:transition:fromAddressBar:typedWithHttpScheme:");
-    KASwizzle(navigation, loadFull, ^id(id self, id target, id origin, NSInteger transition, BOOL addressBar, BOOL typedHTTP) {
+    KASwizzleShaped(navigation, loadFull, @"@@:@@qBB", ^id(id self, id target, id origin, NSInteger transition, BOOL addressBar, BOOL typedHTTP) {
         return ((id(*)(id, SEL, id, id, NSInteger, BOOL, BOOL))origLoadFull)(self, loadFull, KARewriteNavigationTarget(target), origin, transition, addressBar, typedHTTP);
     }, &origLoadFull);
 }
