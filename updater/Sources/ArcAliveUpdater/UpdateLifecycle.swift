@@ -541,14 +541,16 @@ public final class UpdateLifecycle {
         let runLock = try RunLock(layout: layout, mode: .exclusive)
         defer { _ = runLock }
         let targetMetadata = try validateGeneration(rollback.toGeneration, requireExternalCapability: false)
+        let activation = state.activation
+        // The profile is restored before Active moves back: if the restore fails, the newer engine stays
+        // active on its own profile instead of the older engine opening a profile it cannot read.
+        try restoreOrDiscardProfileBackup(activation: activation, targetMetadata: targetMetadata)
         let activeGeneration = try requiredActiveGenerationNumber()
         if activeGeneration != rollback.toGeneration {
             try injectFault(.beforeRollbackRename)
             try switchActive(to: rollback.toGeneration)
             try injectFault(.afterRollbackRename)
         }
-        let activation = state.activation
-        try restoreOrDiscardProfileBackup(activation: activation, targetMetadata: targetMetadata)
         quarantineFailedSerials(state: &state, activation: activation, rollback: rollback)
         var userState = try UserStateStore.load(from: options.userStateFile)
         userState.pendingNotice = PendingNotice(kind: "rollback", releaseID: rollback.releaseID, at: options.now())

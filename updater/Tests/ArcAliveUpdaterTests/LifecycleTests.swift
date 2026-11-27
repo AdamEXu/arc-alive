@@ -277,6 +277,7 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         crashing.crashFaultPoint = .afterProfileMovedAside
         requireThrows(try crashing.rollback())
         requireTrue(!FileManager.default.fileExists(atPath: fixture.profile.path))
+        try requireActive(fixture.layout, "Generations/2")
         let state = try StateStore.loadState(layout: fixture.layout)
         requireEqual(state.phase, .rollingBack)
 
@@ -286,6 +287,29 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         try requireActive(fixture.layout, "Generations/1")
     }
 
+
+    @Test
+    func failedProfileRestoreKeepsTheNewerEngineActive() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-restore-fails")
+        let lifecycle = try activateFixture(fixture)
+        _ = try lifecycle.backupProfile()
+        let webData = fixture.profile.appendingPathComponent("Default/Web Data")
+        try Data("migrated".utf8).write(to: webData, options: .atomic)
+        chmod(fixture.root.path, 0o555)
+        defer { chmod(fixture.root.path, 0o755) }
+
+        requireThrows(try lifecycle.rollback())
+        try requireActive(fixture.layout, "Generations/2")
+        try requireFileString(webData, "migrated")
+        let failedState = try StateStore.loadState(layout: fixture.layout)
+        requireEqual(failedState.phase, .rollingBack)
+
+        chmod(fixture.root.path, 0o755)
+        let output = try fixture.lifecycle().rollback()
+        requireEqual(output.result, "rolled_back")
+        try requireActive(fixture.layout, "Generations/1")
+        try requireFileString(webData, "web-data-v1")
+    }
 
     @Test
     func crashAfterBackupCopyIsCleanedUpAndRetried() throws {
