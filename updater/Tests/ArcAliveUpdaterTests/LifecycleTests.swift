@@ -73,6 +73,7 @@ func makeLifecycleFixture(name: String, targetCapable: Bool = true) throws -> Li
     let profile = root.appendingPathComponent("Profile", isDirectory: true)
     try FileManager.default.createDirectory(at: profile.appendingPathComponent("Default/Network"), withIntermediateDirectories: true)
     try Data("web-data-v1".utf8).write(to: profile.appendingPathComponent("Default/Web Data"))
+    try FileManager.default.createSymbolicLink(atPath: profile.appendingPathComponent("Default/profile-link").path, withDestinationPath: "Web Data")
     try Data("local-state".utf8).write(to: profile.appendingPathComponent("Local State"))
     let support = root.appendingPathComponent("Support", isDirectory: true)
     let fixture = LifecycleFixture(
@@ -189,6 +190,8 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         let backupPath = try XCTUnwrapWithIssue(backup.backupPath)
         requireTrue(FileManager.default.fileExists(atPath: backupPath))
         requireTrue(FileManager.default.fileExists(atPath: URL(fileURLWithPath: backupPath).appendingPathComponent("Default/Web Data").path))
+        let copiedLink = try FileManager.default.destinationOfSymbolicLink(atPath: URL(fileURLWithPath: backupPath).appendingPathComponent("Default/profile-link").path)
+        requireEqual(copiedLink, "Web Data")
         let userState = try UserStateStore.load(from: fixture.userStateFile)
         requireEqual(userState.lastEngineSerial, 1000)
         let repeated = try lifecycle.backupProfile()
