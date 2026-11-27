@@ -99,9 +99,11 @@ def build_release_tool(work):
 
 def write_test_key(path, kind, private, public):
     path.parent.mkdir(parents=True, exist_ok=True)
+    keyid = hashlib.sha256(base64.b64decode(public)).hexdigest()[:8]
     path.write_text(json.dumps({
-        "arc_alive_update_key": 1,
+        "format": 1,
         "kind": kind,
+        "keyid": keyid,
         "created": "2026-01-01T00:00:00Z",
         "ed25519_private": private,
         "ed25519_public": public,
@@ -323,6 +325,7 @@ def main():
             envelope_path = docs / "update" / "v1" / "stable.json"
             envelope, payload = payload_from_envelope(envelope_path)
             mutate(payload)
+            payload["serial"] += 1
             payload_path = docs / "update" / "v1" / "stable.payload.json"
             write_json(payload_path, payload)
             command = [
@@ -425,8 +428,12 @@ def main():
                 release_tool, "keys", "delegation", "--root-key", fixture["root_key"], "--release-key", fixture["release_key"],
                 "--version", "1", "--issued", issued, "--output", short
             ])
+            sidecar = docs / "update" / "v1" / "stable.payload.json"
+            envelope, payload = payload_from_envelope(docs / "update" / "v1" / "stable.json")
+            payload["serial"] += 1
+            write_json(sidecar, payload)
             command = [
-                release_tool, "manifest", "sign", "--payload", docs / "update" / "v1" / "stable.payload.json",
+                release_tool, "manifest", "sign", "--payload", sidecar,
                 "--delegation", short, "--release-key", fixture["release_key"], "--output", docs / "update" / "v1" / "stable.json", "--existing", docs / "update" / "v1" / "stable.json",
             ]
             for key in fixture["root_keys"]:

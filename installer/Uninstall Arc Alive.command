@@ -11,8 +11,8 @@ done
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 PAYLOAD="$ROOT/Payload"
-if [ -f "$ROOT/common.sh" ]; then
-  . "$ROOT/common.sh"
+if [ -f "$ROOT/.installer/common.sh" ]; then
+  . "$ROOT/.installer/common.sh"
 elif [ -f "$PAYLOAD/common.sh" ]; then
   . "$PAYLOAD/common.sh"
 else

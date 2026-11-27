@@ -73,7 +73,8 @@ ZIP_SHA="$(sha256 "$PINZIP")"
 ZIP_SIZE="$(stat -f %z "$PINZIP")"
 
 cp "$ROOT/installer/Install Arc Alive.command" "$ROOT/installer/Uninstall Arc Alive.command" "$PKG/"
-cp "$ROOT/installer/common.sh" "$PKG/"
+mkdir -p "$PKG/.installer"
+cp "$ROOT/installer/common.sh" "$PKG/.installer/"
 cp "$ROOT/apply.sh" "$ROOT/store-root.txt" "$ROOT/check-engine.sh" "$ROOT/signing-identity.sh" "$ROOT/config.default.json" "$ROOT/pinned-release.txt" "$PAYLOAD/"
 cp "$ROOT/build/ArcKeepAlive.dylib" "$PAYLOAD/"
 cp "$ROOT/build/inject" "$ROOT/build/macho-scan" "$ROOT/build/keychain-grant" "$ROOT/build/app-swap" "$PAYLOAD/bin/"
@@ -119,7 +120,7 @@ RUNTIME_TREE="$(tree_hash "$PAYLOAD")"
 RUNTIME_UNPACKED="$(dir_size "$PAYLOAD")"
 
 cp "$ROOT/updater/Tests/ArcAliveUpdaterTests/Fixtures/test-only-ed25519-keys.json" "$WORK/test-keys.json"
-python3 - "$WORK/test-keys.json" "$PKG/Payload/seed-manifest.json" "$ENGINE_ZIP" "$ENGINE_SIZE" "$ENGINE_SHA" "$ENGINE_UNPACKED" "$ENGINE_TREE" "$RUNTIME_UNPACKED" "$RUNTIME_TREE" <<'PY'
+python3 - "$WORK/test-keys.json" "$PKG/.installer/seed-manifest.json" "$ENGINE_ZIP" "$ENGINE_SIZE" "$ENGINE_SHA" "$ENGINE_UNPACKED" "$ENGINE_TREE" "$RUNTIME_UNPACKED" "$RUNTIME_TREE" <<'PY'
 import base64, hashlib, json, pathlib, sys
 from datetime import datetime, timedelta, timezone
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
