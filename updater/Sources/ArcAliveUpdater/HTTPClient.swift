@@ -35,13 +35,13 @@ public struct FetchedData: Equatable, Sendable {
     public let notModified: Bool
 }
 
-struct ManifestCacheEntry: Codable, Equatable {
-    var etag: String
+struct ManifestChannelCache: Codable, Equatable {
     var body: Data
+    var etags: [String: String] = [:]
 }
 
 struct ManifestCache: Codable, Equatable {
-    var entries: [String: ManifestCacheEntry] = [:]
+    var channels: [String: ManifestChannelCache] = [:]
 }
 
 public struct HTTPClient: Sendable {
@@ -69,19 +69,30 @@ public struct HTTPClient: Sendable {
         throw UpdaterError.insecureURL(string)
     }
 
-    public func cachedManifest(url string: String, cacheFile: URL?) -> FetchedData? {
+    public func cachedManifest(url string: String, cacheFile: URL?, channel: String) -> FetchedData? {
         guard let url = try? Self.validatedURL(string, allowInsecureLocalhost: options.allowInsecureLocalhost) else { return nil }
         let cache = loadManifestCache(cacheFile)
-        guard let entry = cache.entries[url.absoluteString] else { return nil }
-        return FetchedData(url: url, data: entry.body, etag: entry.etag, notModified: true)
+        guard let entry = cache.channels[channel] else { return nil }
+        return FetchedData(url: url, data: entry.body, etag: entry.etags[url.absoluteString], notModified: true)
     }
 
-    public func fetchManifest(urls: [String], cacheFile: URL?) async throws -> FetchedData {
+    public func recordAcceptedManifest(_ fetched: FetchedData, cacheFile: URL?, channel: String) {
+        var cache = loadManifestCache(cacheFile)
+        var entry = cache.channels[channel] ?? ManifestChannelCache(body: fetched.data)
+        entry.body = fetched.data
+        if let etag = fetched.etag {
+            entry.etags[fetched.url.absoluteString] = etag
+        }
+        cache.channels[channel] = entry
+        saveManifestCache(cache, cacheFile)
+    }
+
+    public func fetchManifest(urls: [String], cacheFile: URL?, channel: String) async throws -> FetchedData {
         var failures: [String] = []
         for string in urls {
             do {
                 let url = try Self.validatedURL(string, allowInsecureLocalhost: options.allowInsecureLocalhost)
-                return try await fetchManifestOnce(url: url, cacheFile: cacheFile)
+                return try await fetchManifestOnce(url: url, cacheFile: cacheFile, channel: channel)
             } catch {
                 failures.append("\(string): \(error)")
             }
@@ -89,13 +100,13 @@ public struct HTTPClient: Sendable {
         throw UpdaterError.manifestUnavailable(failures.joined(separator: "; "))
     }
 
-    private func fetchManifestOnce(url: URL, cacheFile: URL?) async throws -> FetchedData {
+    private func fetchManifestOnce(url: URL, cacheFile: URL?, channel: String) async throws -> FetchedData {
         if options.isCancelled() { throw UpdaterError.cancelled }
-        var cache = loadManifestCache(cacheFile)
+        let cache = loadManifestCache(cacheFile)
         var request = URLRequest(url: url)
         request.timeoutInterval = options.requestTimeout
-        if let entry = cache.entries[url.absoluteString] {
-            request.setValue(entry.etag, forHTTPHeaderField: "If-None-Match")
+        if let etag = cache.channels[channel]?.etags[url.absoluteString] {
+            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
         }
         var lastError: Error?
         for attempt in 0...options.retryDelays.count {
@@ -104,8 +115,8 @@ public struct HTTPClient: Sendable {
                 guard let http = response as? HTTPURLResponse else {
                     throw UpdaterError.unexpectedHTTPResponse("response is not HTTP")
                 }
-                if http.statusCode == 304, let entry = cache.entries[url.absoluteString] {
-                    return FetchedData(url: url, data: entry.body, etag: entry.etag, notModified: true)
+                if http.statusCode == 304, let entry = cache.channels[channel] {
+                    return FetchedData(url: url, data: entry.body, etag: entry.etags[url.absoluteString], notModified: true)
                 }
                 guard http.statusCode == 200 else {
                     throw UpdaterError.httpStatus(url.absoluteString, http.statusCode)
@@ -114,10 +125,6 @@ public struct HTTPClient: Sendable {
                     throw UpdaterError.unexpectedHTTPResponse("manifest exceeds 4 MiB")
                 }
                 let etag = http.value(forHTTPHeaderField: "ETag")
-                if let etag {
-                    cache.entries[url.absoluteString] = ManifestCacheEntry(etag: etag, body: data)
-                    saveManifestCache(cache, cacheFile)
-                }
                 return FetchedData(url: url, data: data, etag: etag, notModified: false)
             } catch {
                 lastError = error

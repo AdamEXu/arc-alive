@@ -149,7 +149,7 @@ final class EventCollector: @unchecked Sendable {
         let fixture = try makeEndToEndFixture(name: "staged")
         defer { fixture.server.stop() }
         let outcome = try await fixture.coordinator().check(manual: true)
-        requireEqual(outcome.result, "update_staged")
+        requireEqual(outcome.result, "staged")
         requireEqual(outcome.state, "staged")
         requireEqual(outcome.generation, 2)
 
@@ -197,7 +197,7 @@ final class EventCollector: @unchecked Sendable {
         requireTrue(partialSize < fixture.engineAsset.size)
 
         let outcome = try await fixture.coordinator().check(manual: true)
-        requireEqual(outcome.result, "update_staged")
+        requireEqual(outcome.result, "staged")
         status = try fixture.coordinator().status()
         requireEqual(status.state, "staged")
     }
@@ -302,7 +302,7 @@ final class EventCollector: @unchecked Sendable {
         requireTrue(status.transaction != nil)
 
         let outcome = try await fixture.coordinator().check(manual: true)
-        requireEqual(outcome.result, "update_staged")
+        requireEqual(outcome.result, "staged")
         status = try fixture.coordinator().status()
         requireEqual(status.state, "staged")
         requireEqual(status.stagedGeneration, 2)
@@ -326,7 +326,7 @@ final class EventCollector: @unchecked Sendable {
         requireTrue(status.transaction != nil)
 
         let outcome = try await fixture.coordinator().check(manual: true)
-        requireEqual(outcome.result, "update_staged")
+        requireEqual(outcome.result, "staged")
         status = try fixture.coordinator().status()
         requireEqual(status.state, "staged")
         requireEqual(status.stagedGeneration, 2)
@@ -351,7 +351,7 @@ final class EventCollector: @unchecked Sendable {
         requireTrue(!FileManager.default.fileExists(atPath: layout.engineDirectory(serial: 2_026_112_601).path))
 
         let staged = try await coordinator.check(manual: true)
-        requireEqual(staged.result, "update_staged")
+        requireEqual(staged.result, "staged")
         status = try coordinator.status()
         requireEqual(status.availableUpdate, nil)
     }
@@ -432,7 +432,7 @@ final class EventCollector: @unchecked Sendable {
             tools: fixture.tools
         )
         let outcome = try await coordinator.check(manual: true)
-        requireEqual(outcome.result, "update_staged")
+        requireEqual(outcome.result, "staged")
     }
 
     @Test
@@ -444,7 +444,7 @@ final class EventCollector: @unchecked Sendable {
         try corrupt.write(to: fixture.serverRoot.appendingPathComponent("engine-corrupt.zip"))
         try fixture.writeManifest(fixture.manifestData(engineURLs: [fixture.server.url("engine-corrupt.zip"), fixture.server.url("engine.zip")]))
         let outcome = try await fixture.coordinator().check(manual: true)
-        requireEqual(outcome.result, "update_staged")
+        requireEqual(outcome.result, "staged")
     }
 
     @Test
@@ -452,7 +452,7 @@ final class EventCollector: @unchecked Sendable {
         let fixture = try makeEndToEndFixture(name: "already-staged")
         defer { fixture.server.stop() }
         let first = try await fixture.coordinator().check(manual: true)
-        requireEqual(first.result, "update_staged")
+        requireEqual(first.result, "staged")
         let layout = StoreLayout(root: fixture.store)
         let stale = layout.stagingDirectory.appendingPathComponent("stale-test-scrap", isDirectory: true)
         try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
@@ -469,7 +469,7 @@ final class EventCollector: @unchecked Sendable {
         let fixture = try makeEndToEndFixture(name: "held-staged")
         defer { fixture.server.stop() }
         let first = try await fixture.coordinator().check(manual: true)
-        requireEqual(first.result, "update_staged")
+        requireEqual(first.result, "staged")
         let layout = StoreLayout(root: fixture.store)
         requireTrue(FileManager.default.fileExists(atPath: layout.generationDirectory(2).path))
 
@@ -506,7 +506,7 @@ final class EventCollector: @unchecked Sendable {
         requireTrue(status.transaction != nil)
 
         let resumed = try await fixture.coordinator().check(manual: true)
-        requireEqual(resumed.result, "update_staged")
+        requireEqual(resumed.result, "staged")
         status = try fixture.coordinator().status()
         requireEqual(status.state, "staged")
     }

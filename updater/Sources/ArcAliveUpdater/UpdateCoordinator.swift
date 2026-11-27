@@ -243,7 +243,7 @@ public final class UpdateCoordinator {
                 try throwIfCancelled()
                 let candidateFetch: FetchedData
                 if useCacheOnly {
-                    guard let cached = client.cachedManifest(url: manifestURL, cacheFile: layout.manifestCacheFile) else {
+                    guard let cached = client.cachedManifest(url: manifestURL, cacheFile: layout.manifestCacheFile, channel: options.channel) else {
                         throw UpdaterError.manifestUnavailable("no cached manifest for \(manifestURL)")
                     }
                     candidateFetch = cached
@@ -253,7 +253,7 @@ public final class UpdateCoordinator {
                         state.lastNetworkCheckAt = options.now()
                         try StateStore.saveState(state, layout: layout)
                     }
-                    candidateFetch = try await client.fetchManifest(urls: [manifestURL], cacheFile: layout.manifestCacheFile)
+                    candidateFetch = try await client.fetchManifest(urls: [manifestURL], cacheFile: layout.manifestCacheFile, channel: options.channel)
                 }
                 let candidate = try verifier.verify(
                     envelopeData: candidateFetch.data,
@@ -264,6 +264,7 @@ public final class UpdateCoordinator {
                         highestAcceptedDelegationVersion: channelState.highestDelegationVersion
                     )
                 )
+                client.recordAcceptedManifest(candidateFetch, cacheFile: layout.manifestCacheFile, channel: options.channel)
                 fetchedCandidate = candidateFetch
                 verifiedCandidate = candidate
                 break
@@ -591,7 +592,7 @@ public final class UpdateCoordinator {
         eventEmitter?.emit("verify_progress", fields: ["fraction": 1.0])
         try await stageGeneration(state: &state, transaction: &transaction)
         return CheckOutcome(
-            result: "update_staged",
+            result: "staged",
             state: .staged,
             releaseID: transaction.releaseID,
             engineSerial: transaction.targetEngineSerial,
@@ -762,7 +763,7 @@ public final class UpdateCoordinator {
     private func emitTerminalResult(for outcome: CheckOutcome) {
         let eventOutcome: String
         switch outcome.result {
-        case "update_staged", "already_staged": eventOutcome = "staged"
+        case "staged", "already_staged": eventOutcome = "staged"
         case "available", "update_available", "rollback_available": eventOutcome = "available"
         case "cancelled": eventOutcome = "cancelled"
         case "no_update", "backoff", "recovered_empty_transaction": eventOutcome = "no_update"
