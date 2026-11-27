@@ -71,12 +71,12 @@ ln -s "$S/real-profile" "$ASIDE"
 [ -e "$S/real-profile/User Data/Default/Cookies" ] || fail "symlink target deleted"
 
 setup launch
-[ "$(KA_TEST_ARC_DIR="$ARC" "$H" launch "$SUPPORT" "$ARC" 2>/dev/null)" = done ] || fail "launch hook did not clean up"
+[ "$(KA_TEST_ARC_DIR="$ARC" "$H" launch "$SUPPORT" "$ARC" 2>/dev/null)" = "done" ] || fail "launch hook did not clean up"
 [ ! -e "$ASIDE" ] || fail "launch hook left the aside profile"
 
 setup nolaunch
 rm "$SUPPORT/import-pending.json"
-[ "$(KA_TEST_ARC_DIR="$ARC" "$H" launch "$SUPPORT" "$ARC" 2>/dev/null)" = done ] || fail "launch without record"
+[ "$(KA_TEST_ARC_DIR="$ARC" "$H" launch "$SUPPORT" "$ARC" 2>/dev/null)" = "done" ] || fail "launch without record"
 [ -e "$ASIDE" ] || fail "aside deleted without a record"
 
 echo "import cleanup tests passed"

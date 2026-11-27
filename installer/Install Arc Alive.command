@@ -145,12 +145,15 @@ check_engine_not_older() {
   fi
 }
 
+ask_dia_import
+
 if [ "$MODE" = update ] && [ "$(shell_format_of_app "$DESTAPP")" = 2 ] &&
    [ "$(marker_value "$DESTAPP" store)" = "$STORE_ROOT" ]; then
   install_store "$INSTALLED_BUILD" "$DESTAPP/Contents/MacOS/Arc" ||
     fail "The Arc Alive update store could not be prepared. Arc was not changed."
   if verify_signature "$DESTAPP"; then
     log "installed shell is already present"
+    run_dia_import
     grant_keychain
     remove_download
     trash_old_copies
@@ -242,6 +245,7 @@ else
   lsregister -f "$DESTAPP"
 fi
 
+run_dia_import
 grant_keychain
 remove_download
 trash_old_copies

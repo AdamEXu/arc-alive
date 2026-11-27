@@ -27,7 +27,7 @@ if [ "$have" != "$SHA256" ]; then
 fi
 
 WORK="$OUT/work"
-rm -rf "$WORK" "$OUT/lib" "$OUT/include"
+rm -rf "${WORK:?}" "${OUT:?}/lib" "${OUT:?}/include"
 mkdir -p "$WORK/src" "$WORK/build" "$OUT/lib" "$OUT/include"
 tar -xzf "$TARBALL" -C "$WORK/src" --strip-components 1
 

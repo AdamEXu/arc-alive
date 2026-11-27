@@ -176,6 +176,53 @@ validate_pinned_app() {
   [ "$CHECK_SUM" = "$PIN_EXECUTABLE_SHA256" ] || { CHECK_REASON="executable does not match the pinned release"; return 1; }
 }
 
+DIA_DATA="$HOME/Library/Application Support/Dia/User Data"
+IMPORT_DIA=0
+
+dia_installed() {
+  [ -d "$DIA_DATA" ] || [ -d "${KEEPALIVE_DIA_APP:-/Applications/Dia.app}" ] || [ -d "$HOME/Applications/Dia.app" ]
+}
+
+# Asked once, before anything changes, and only when Dia is on this Mac.
+ask_dia_import() {
+  IMPORT_DIA=0
+  [ -x "$PAYLOAD/bin/arc-alive-import" ] && dia_installed || return 0
+  local answer=""
+  printf '%s ' "Bring your tabs and logins over from Dia? This replaces your current Arc data. (y/N)" >&3
+  IFS= read -r answer || answer=""
+  case "$answer" in [yY]|[yY][eE][sS]) IMPORT_DIA=1 ;; esac
+  log "Dia import answer '${answer}', import $IMPORT_DIA"
+}
+
+wait_for_dia_quit() {
+  [ -z "${KEEPALIVE_TEST_SKIP_PROCESS_WAIT:-}" ] || return 0
+  pgrep -x Dia >/dev/null 2>&1 || return 0
+  say "Quit Dia to continue (Dia > Quit Dia)."
+  while pgrep -x Dia >/dev/null 2>&1; do sleep 1; done
+  log "Dia quit"
+}
+
+# Replaces the Arc profile with Dia's data. Runs after Arc is installed and
+# before it is opened; on failure the importer has already put Arc's data back.
+run_dia_import() {
+  [ "$IMPORT_DIA" = 1 ] || return 0
+  wait_for_arc_quit
+  wait_for_dia_quit
+  local st=0 line extra=()
+  [ -z "${KEEPALIVE_IMPORT_TEST_ARGS:-}" ] || read -r -a extra <<<"$KEEPALIVE_IMPORT_TEST_ARGS"
+  log "running arc-alive-import dia"
+  "$PAYLOAD/bin/arc-alive-import" dia --log-file "$LOG" --arc-app "$DESTAPP" ${extra[@]+"${extra[@]}"} </dev/null |
+    while IFS= read -r line; do say "$line"; done || st=$?
+  log "arc-alive-import exit status $st"
+  case "$st" in
+    0) say "Your Dia tabs and logins are now in Arc." ; return 0 ;;
+    3) say "Dia or Arc was still open, so nothing was brought over from Dia; quit both and open this installer again." ;;
+    4) say "Dia's saved logins could not be read, so nothing was brought over from Dia and your Arc data is unchanged." ;;
+    *) say "Bringing your data over from Dia did not work, so your Arc data is unchanged." ;;
+  esac
+  [ "$LOG" = /dev/null ] || say "Details: $(pretty_path "$LOG")"
+}
+
 wait_for_arc_quit() {
   [ -z "${KEEPALIVE_TEST_SKIP_PROCESS_WAIT:-}" ] || return 0
   pgrep -x Arc >/dev/null 2>&1 || return 0

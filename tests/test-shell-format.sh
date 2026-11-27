@@ -78,6 +78,14 @@ cp "$ROOT/apply.sh" "$ROOT/store-root.txt" "$ROOT/check-engine.sh" "$ROOT/signin
 cp "$ROOT/build/ArcKeepAlive.dylib" "$PAYLOAD/"
 cp "$ROOT/build/inject" "$ROOT/build/macho-scan" "$ROOT/build/keychain-grant" "$ROOT/build/app-swap" "$PAYLOAD/bin/"
 cp "$ROOT/updater/.build/debug/arc-alive-update" "$PAYLOAD/bin/"
+# Stands in for arc-alive-import (tested on its own by importer/scripts/test-importer.sh):
+# records its arguments and exits with the status the scenario asks for.
+cat > "$PAYLOAD/bin/arc-alive-import" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$HOME/import-calls.txt"
+echo "If macOS asks for your password, it is to read Dia's saved logins: enter it and choose Allow."
+exit "$(cat "$HOME/import-status" 2>/dev/null || echo 0)"
+EOF
 chmod +x "$PKG/"*.command "$PAYLOAD/apply.sh" "$PAYLOAD/check-engine.sh" "$PAYLOAD/signing-identity.sh" "$PAYLOAD/bin/"*
 printf '%s\n' "$VERSION $BUILD $EXEC_SHA" > "$PAYLOAD/known-releases.txt"
 cat > "$PAYLOAD/pinned-release.txt" <<EOF
@@ -229,6 +237,7 @@ export KEEPALIVE_TEST_SKIP_PROCESS_WAIT=1
 export KEEPALIVE_UPDATE_TEST_ROOT_KEYS="$WORK/test-keys.json"
 export KEEPALIVE_UPDATE_TEST_SKIP_SIGNATURE=1
 export KEEPALIVE_UPDATE_TEST_SKIP_ENGINE_CHECKS=1
+export KEEPALIVE_DIA_APP="$WORK/no-such-Dia.app"
 
 printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/install.out" 2>&1
 [ -d "$DEST/Contents" ] || { cat "$WORK/install.out"; echo "missing installed shell" >&2; exit 1; }
@@ -258,6 +267,29 @@ SECOND_CDHASH="$(cdhash "$DEST")"
 printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/rerun.out" 2>&1
 RERUN_CDHASH="$(cdhash "$DEST")"
 [ "$FIRST_CDHASH" = "$RERUN_CDHASH" ] || { echo "installer rerun changed the shell cdhash" >&2; exit 1; }
+if grep -q "Dia" "$WORK/install.out" "$WORK/rerun.out" || [ -e "$FAKEHOME/import-calls.txt" ]; then
+  echo "Dia import offered without Dia" >&2; exit 1
+fi
+
+DIA_DATA_TEST="$FAKEHOME/Library/Application Support/Dia/User Data"
+mkdir -p "$DIA_DATA_TEST"
+printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/dia-no.out" 2>&1
+grep -qF "Bring your tabs and logins over from Dia? This replaces your current Arc data. (y/N)" "$WORK/dia-no.out" ||
+  { cat "$WORK/dia-no.out"; echo "Dia import not offered" >&2; exit 1; }
+[ ! -e "$FAKEHOME/import-calls.txt" ] || { echo "Dia import ran without a yes" >&2; exit 1; }
+printf 'y\n' | "$PKG/Install Arc Alive.command" >"$WORK/dia-yes.out" 2>&1
+grep -qF "Your Dia tabs and logins are now in Arc." "$WORK/dia-yes.out" || { cat "$WORK/dia-yes.out"; echo "Dia import success not reported" >&2; exit 1; }
+grep -qF "to read Dia's saved logins" "$WORK/dia-yes.out" || { echo "importer notice not shown" >&2; exit 1; }
+[ "$(cat "$FAKEHOME/import-calls.txt")" = "dia --log-file $(ls -t "$FAKEHOME/Library/Logs/Arc Alive/"install-*.log | head -n 1) --arc-app $DEST" ] ||
+  { cat "$FAKEHOME/import-calls.txt"; echo "unexpected importer arguments" >&2; exit 1; }
+grep -qF "Arc Alive is already installed" "$WORK/dia-yes.out" || { echo "installer did not finish after the import" >&2; exit 1; }
+printf '4\n' > "$FAKEHOME/import-status"
+printf 'yes\n' | "$PKG/Install Arc Alive.command" >"$WORK/dia-fail.out" 2>&1
+grep -qF "Dia's saved logins could not be read, so nothing was brought over from Dia and your Arc data is unchanged." "$WORK/dia-fail.out" ||
+  { cat "$WORK/dia-fail.out"; echo "Dia import failure not reported" >&2; exit 1; }
+grep -q "^Details: ~/Library/Logs/Arc Alive/install-" "$WORK/dia-fail.out" || { echo "failure without log path" >&2; exit 1; }
+grep -qF "arc-alive-import exit status 4" "$(ls -t "$FAKEHOME/Library/Logs/Arc Alive/"install-*.log | head -n 1)" || { echo "importer status not logged" >&2; exit 1; }
+rm -rf "$FAKEHOME/Library/Application Support/Dia" "$FAKEHOME/import-status"
 
 mv "$DEST" "$WORK/shell-copy.app"
 KEEPALIVE_SOURCE_VERIFIED=1 KEEPALIVE_SKIP_KEYCHAIN_GRANT=1 KEEPALIVE_SKIP_VERIFY=1 \
@@ -299,6 +331,10 @@ echo "install output:"
 cat "$WORK/install.out"
 echo "rerun output:"
 cat "$WORK/rerun.out"
+echo "Dia import output:"
+cat "$WORK/dia-yes.out"
+echo "Dia import failure output:"
+cat "$WORK/dia-fail.out"
 echo "migration output:"
 cat "$WORK/migrate.out"
 echo "uninstall output:"
