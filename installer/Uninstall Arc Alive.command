@@ -65,14 +65,15 @@ remove_support_files() {
   trash_old_copies
 }
 
-UNINSTALL_STORE=""
+choose_store_root
+UNINSTALL_STORE="$STORE_ROOT"
 if ! is_arc_alive "$DESTAPP"; then
   remove_support_files
   say "Arc Alive is not installed."
   exit 0
 fi
 preflight_app_management
-UNINSTALL_STORE="$(marker_value "$DESTAPP" store)"
+[ -z "$(marker_value "$DESTAPP" store)" ] || UNINSTALL_STORE="$(marker_value "$DESTAPP" store)"
 HAD_ENGINE=0
 [ "$(marker_value "$DESTAPP" engine)" != replacement ] || HAD_ENGINE=1
 log "installed: $(cat "$DESTAPP/$MARKER_PATH" | tr '\n' ' ')"

@@ -39,6 +39,8 @@ for required in \
   [ -e "$required" ] || fail "The installer folder is incomplete. Unzip it again and keep all its files together."
 done
 read_pinned_release || fail "The installer folder is damaged. Download Arc Alive again."
+[ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ] ||
+  fail "This Arc Alive package works only on Macs with Apple silicon."
 xattr -dr com.apple.quarantine "$ROOT" 2>/dev/null || true
 
 choose_store_root
@@ -123,7 +125,23 @@ install_store() {
     args+=(--test-skip-engine-compatibility --test-skip-dlopen)
   fi
   log "seeding store with arc-alive-update ${args[*]}"
-  "$PAYLOAD/bin/arc-alive-update" "${args[@]}"
+  if "$PAYLOAD/bin/arc-alive-update" "${args[@]}"; then return 0; fi
+  if [ -L "$STORE_ROOT" ] || { [ -e "$STORE_ROOT" ] && [ "$(stat -f %u "$STORE_ROOT")" != "$(id -u)" ]; }; then
+    fail "Another Mac account owns $(pretty_path "$STORE_ROOT"). Do not open Arc until an administrator deletes that folder, then open this installer again."
+  fi
+  return 1
+}
+
+# Opening a profile with an older engine than last used can damage it.
+check_engine_not_older() {
+  [ "$(marker_value "$DESTAPP" engine)" = replacement ] || return 0
+  local installed new
+  installed="$(engine_version_of_app "$DESTAPP")"
+  new="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$STORE_ROOT/Active/ArcCore.framework/Versions/A/Resources/Info.plist" 2>/dev/null || true)"
+  log "installed engine ${installed:-unknown}, store engine ${new:-unknown}"
+  if [ -n "$installed" ] && [ -n "$new" ] && version_lt "$new" "$installed"; then
+    fail "Arc Alive is installed with a newer engine than this installer has. Get the latest Arc Alive installer."
+  fi
 }
 
 NEED_MB=3000
@@ -182,6 +200,7 @@ log "source $SOURCE, Arc $SOURCE_VERSION ($SOURCE_BUILD)"
 
 install_store "$SOURCE_BUILD" "$SOURCE/Contents/MacOS/Arc" ||
   fail "The Arc Alive update store could not be prepared. Arc was not changed."
+check_engine_not_older
 
 ensure_work
 BUILD_ID="$(build_id "$SOURCE_VERSION" "$SOURCE_BUILD")"

@@ -263,6 +263,17 @@ mv "$DEST" "$WORK/shell-copy.app"
 KEEPALIVE_SOURCE_VERIFIED=1 KEEPALIVE_SKIP_KEYCHAIN_GRANT=1 KEEPALIVE_SKIP_VERIFY=1 \
   "$PAYLOAD/apply.sh" "$OFFICIAL" "$DEST" >/dev/null
 [ "$(sed -n 's/^format: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = 1 ]
+mv "$DEST" "$WORK/format1.app"
+ditto "$WORK/format1.app" "$DEST"
+sed -i '' 's/^engine: .*/engine: replacement/' "$DEST/Contents/Resources/keepalive-install.txt"
+printf 'version: 999.0.0.0\n' > "$DEST/Contents/Resources/keepalive-engine.txt"
+if printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/downgrade.out" 2>&1; then
+  echo "migration onto an older engine was not refused" >&2; exit 1
+fi
+grep -q "newer engine" "$WORK/downgrade.out" || { cat "$WORK/downgrade.out"; exit 1; }
+[ "$(sed -n 's/^format: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = 1 ]
+rm -rf "$DEST"
+mv "$WORK/format1.app" "$DEST"
 printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/migrate.out" 2>&1
 [ "$(sed -n 's/^format: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = 2 ]
 codesign --verify --deep --strict=sideband "$DEST"
