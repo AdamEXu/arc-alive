@@ -1,5 +1,6 @@
 import Foundation
 import ArcAliveUpdateCore
+import ArcAliveUpdater
 
 public struct EnginePackageOptions {
     public var framework: URL
@@ -169,6 +170,15 @@ public struct AssetPackager {
 
         let unpackedSize = try ReleaseFileUtilities.directorySize(at: stagedFramework)
         let treeHash = try FrameworkTreeHash.hash(rootAt: stagedFramework)
+        let extracted = try extractLikeHelper(zipURL, into: staging.appendingPathComponent("round-trip", isDirectory: true), unpackedSize: unpackedSize)
+        guard try FileManager.default.contentsOfDirectory(atPath: extracted.path) == ["ArcCore.framework"] else {
+            throw ReleaseToolError.refusal("engine zip must contain only ArcCore.framework at the top level")
+        }
+        let extractedFramework = try ArtifactVerifier.locateEngineFramework(root: extracted)
+        try verifyRoundTrip(extractedFramework, treeHash: treeHash, unpackedSize: unpackedSize)
+        if signatureVerification == .process {
+            try ArtifactVerifier.verifyBundleSignature(extractedFramework, certificateSHA1: options.certificateSHA1)
+        }
         let size = try ReleaseFileUtilities.fileSize(at: zipURL)
         let sha256 = try ReleaseFileUtilities.sha256File(at: zipURL)
         let metadata = engineMetadata(options: options, size: size, sha256: sha256, unpackedSize: unpackedSize, treeSHA256: treeHash)
@@ -240,6 +250,13 @@ public struct AssetPackager {
 
         let unpackedSize = try ReleaseFileUtilities.directorySize(at: stagedPayload)
         let treeHash = try FrameworkTreeHash.hash(rootAt: stagedPayload)
+        let extracted = try extractLikeHelper(zipURL, into: staging.appendingPathComponent("round-trip", isDirectory: true), unpackedSize: unpackedSize)
+        try verifyRoundTrip(extracted, treeHash: treeHash, unpackedSize: unpackedSize)
+        if signatureVerification == .process {
+            for file in try ReleaseFileUtilities.regularFiles(under: extracted) where ReleaseFileUtilities.isMachO(at: file) {
+                try ArtifactVerifier.verifyLooseMachOSignature(file, certificateSHA1: options.certificateSHA1)
+            }
+        }
         let size = try ReleaseFileUtilities.fileSize(at: zipURL)
         let sha256 = try ReleaseFileUtilities.sha256File(at: zipURL)
         let metadata = makeRuntimeMetadata(options: options, size: size, sha256: sha256, unpackedSize: unpackedSize, treeSHA256: treeHash)
@@ -292,26 +309,18 @@ public struct AssetPackager {
         guard KeyCeremony.isLowercaseHex(options.certificateSHA1, length: 40) else {
             throw ReleaseToolError.invalidInput("certificate SHA-1 must be 40 lowercase hex characters")
         }
-        guard options.rootPublicKeys.count == 2 else {
-            throw ReleaseToolError.invalidInput("exactly two root public keys are required")
-        }
-        for key in options.rootPublicKeys {
-            guard let data = Data(base64Encoded: key), data.count == 32 else {
-                throw ReleaseToolError.invalidInput("root public keys must be base64 encoded 32 byte ed25519 keys")
-            }
-        }
     }
 
     private func validateProductionAnchors(in helper: URL, rootPublicKeys: [String]) throws {
         let data = try Data(contentsOf: helper, options: [.mappedIfSafe])
-        for encoded in rootPublicKeys {
-            guard let raw = Data(base64Encoded: encoded) else {
-                throw ReleaseToolError.invalidInput("root public key is not valid base64")
-            }
-            let encodedData = Data(encoded.utf8)
-            guard data.range(of: encodedData) != nil || data.range(of: raw) != nil else {
-                throw ReleaseToolError.refusal("helper does not contain both production root anchors")
-            }
+        func contains(_ key: String) -> Bool {
+            data.range(of: Data(key.utf8)) != nil || Data(base64Encoded: key).map { data.range(of: $0) != nil } == true
+        }
+        for key in KnownTestAnchors.publicKeys where contains(key) {
+            throw ReleaseToolError.refusal("helper contains the test-only root anchor \(key)")
+        }
+        for key in try RootKeyResolution.resolve(rootPublicKeys) where !contains(key.base64Encoded) {
+            throw ReleaseToolError.refusal("helper does not contain both production root anchors")
         }
     }
 
@@ -353,6 +362,22 @@ public struct AssetPackager {
                 "cert_sha1": certificateSHA1
             ]
         ]
+    }
+
+    private func extractLikeHelper(_ zip: URL, into directory: URL, unpackedSize: UInt64) throws -> URL {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileUtilities.extractZip(zip, into: directory, maximumUnpackedBytes: unpackedSize)
+        return directory
+    }
+
+    private func verifyRoundTrip(_ root: URL, treeHash: String, unpackedSize: UInt64) throws {
+        let extractedSize = try ReleaseFileUtilities.directorySize(at: root)
+        guard extractedSize == unpackedSize else {
+            throw ReleaseToolError.refusal("extracted zip is \(extractedSize) bytes but the staged tree is \(unpackedSize) bytes")
+        }
+        guard try FrameworkTreeHash.hash(rootAt: root) == treeHash else {
+            throw ReleaseToolError.refusal("tree hash of the extracted zip differs from the staged tree")
+        }
     }
 
     private func createDeterministicZip(contentName: String, contentParent: URL, output: URL) throws {

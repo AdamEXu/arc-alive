@@ -1,10 +1,10 @@
 import Foundation
 
-enum StrictJSON {
+public enum StrictJSON {
     // Callers run this only after JSONDecoder accepted the same bytes, so the input is known to be valid JSON.
     // JSONDecoder keeps the first of two duplicate keys while jq and Python keep the last; rejecting duplicates
     // means every parser that inspects a signed document sees the same values the client acts on.
-    static func problem(in data: Data) -> String? {
+    public static func problem(in data: Data) -> String? {
         let bytes = [UInt8](data)
         if bytes.starts(with: [0xEF, 0xBB, 0xBF]) || bytes.contains(0) || String(data: data, encoding: .utf8) == nil {
             return "document must be UTF-8 without a byte order mark"

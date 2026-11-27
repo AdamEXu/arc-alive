@@ -8,6 +8,7 @@ public struct PublishPlanResult {
     public let pagesFiles: [String]
     public let outputDirectory: String?
     public let dryRun: Bool
+    public var assumedPublishedURLs: [String] = []
 }
 
 public enum PublishPlanning {
@@ -21,7 +22,7 @@ public enum PublishPlanning {
         return PublishPlanResult(releaseID: releaseID, channel: "", githubAssets: [], pagesFiles: [output.path], outputDirectory: dryRun ? nil : output.deletingLastPathComponent().path, dryRun: dryRun)
     }
 
-    public static func plan(envelope: URL, payload: URL?, notesHTML: URL, assets: [URL], outputDirectory: URL?, dryRun: Bool) throws -> PublishPlanResult {
+    public static func plan(envelope: URL, payload: URL?, notesHTML: URL, assets: [URL], rootPublicKeys: [String] = [], outputDirectory: URL?, dryRun: Bool, now: Date = Date()) throws -> PublishPlanResult {
         let envelopeData = try Data(contentsOf: envelope)
         let envelopeObject = try ReleaseJSON.object(from: envelopeData, label: "signed manifest envelope")
         guard let payloadText = envelopeObject["payload"] as? String,
@@ -29,27 +30,50 @@ public enum PublishPlanning {
             throw ReleaseToolError.invalidInput("envelope has no valid payload")
         }
         let payloadObject = try ReleaseJSON.object(from: payloadData, label: "signed manifest payload")
-        guard let channel = payloadObject["channel"] as? String,
-              let release = payloadObject["release"] as? [String: Any],
-              let releaseID = release["id"] as? String else {
-            throw ReleaseToolError.invalidInput("signed payload is missing channel or release.id")
+        guard let channel = payloadObject["channel"] as? String else {
+            throw ReleaseToolError.invalidInput("signed payload is missing channel")
         }
+        let verified = try ManifestVerifier(rootKeys: RootKeyResolution.resolve(rootPublicKeys)).verify(
+            envelopeData: envelopeData,
+            context: VerificationContext(now: now, channel: channel)
+        )
+        let releaseID = verified.manifest.release.id
         try validateReleaseID(releaseID)
         let html = try ReleaseNotesRendering.htmlFragment(from: notesHTML)
+        guard html == verified.manifest.release.notesHTML?.html else {
+            throw ReleaseToolError.refusal("release notes in \(notesHTML.path) differ from release.notes_html in the signed manifest")
+        }
         let htmlData = Data(html.utf8)
         let readablePayload = try payload.map { try Data(contentsOf: $0) } ?? payloadData
         guard readablePayload == payloadData else {
             throw ReleaseToolError.refusal("readable payload does not match the signed envelope payload")
         }
-        let manifestPath = "update/v1/\(channel).json"
-        let payloadPath = "update/v1/\(channel).payload.json"
-        let notesPath = "release-notes/\(releaseID).html"
+        let described = verified.manifest.engines.map(\.asset) + verified.manifest.runtimes.map(\.asset)
         let assetNames = try assets.map { url -> String in
             let name = url.lastPathComponent
-            guard name.hasSuffix(".zip") else { throw ReleaseToolError.invalidInput("release asset \(name) must be a zip") }
             guard FileManager.default.fileExists(atPath: url.path) else { throw ReleaseToolError.missingFile(url.path) }
+            let sha256 = try ReleaseFileUtilities.sha256File(at: url)
+            let size = try ReleaseFileUtilities.fileSize(at: url)
+            guard let match = described.first(where: { $0.sha256 == sha256 }) else {
+                throw ReleaseToolError.refusal("release asset \(name) does not match any asset SHA-256 in the signed manifest")
+            }
+            guard match.size == size else {
+                throw ReleaseToolError.refusal("release asset \(name) size \(size) differs from the signed size \(match.size)")
+            }
+            guard match.urls.contains(where: { URL(string: $0)?.lastPathComponent == name }) else {
+                throw ReleaseToolError.refusal("release asset \(name) is not the file name used by its signed download URLs \(match.urls.joined(separator: ", "))")
+            }
             return name
         }
+        let target = [
+            verified.manifest.engine(serial: verified.manifest.release.engineSerial)?.asset,
+            verified.manifest.runtime(serial: verified.manifest.release.runtimeSerial)?.asset
+        ].compactMap { $0 }
+        let given = Set(try assets.map { try ReleaseFileUtilities.sha256File(at: $0) })
+        let alreadyPublished = target.filter { !given.contains($0.sha256) }.flatMap(\.urls)
+        let manifestPath = "docs/update/v1/\(channel).json"
+        let payloadPath = "docs/update/v1/\(channel).payload.json"
+        let notesPath = "docs/release-notes/\(releaseID).html"
         if let outputDirectory, !dryRun {
             let manifestOut = outputDirectory.appendingPathComponent(manifestPath)
             let payloadOut = outputDirectory.appendingPathComponent(payloadPath)
@@ -67,7 +91,8 @@ public enum PublishPlanning {
             githubAssets: assetNames,
             pagesFiles: [manifestPath, payloadPath, notesPath],
             outputDirectory: dryRun ? nil : outputDirectory?.path,
-            dryRun: dryRun
+            dryRun: dryRun,
+            assumedPublishedURLs: alreadyPublished
         )
     }
 
@@ -80,6 +105,7 @@ public enum PublishPlanning {
             "pages_files": result.pagesFiles,
             "output_directory": result.outputDirectory ?? NSNull(),
             "dry_run": result.dryRun,
+            "target_assets_not_given_must_already_exist": result.assumedPublishedURLs,
             "push_performed": false
         ])
     }
@@ -170,20 +196,39 @@ public enum ReleaseNotesRendering {
     }
 
     static func renderInline(_ input: String) throws -> String {
+        guard !input.unicodeScalars.contains(where: { $0 == placeholderOpen || $0 == placeholderClose }) else {
+            throw ReleaseToolError.invalidInput("release notes must not contain private-use characters U+E000 or U+E001")
+        }
+        var protected: [String] = []
+        func protect(_ html: String) -> String {
+            protected.append(html)
+            return "\(Character(placeholderOpen))\(protected.count - 1)\(Character(placeholderClose))"
+        }
         var text = input
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\"", with: "&quot;")
-        text = try replace(pattern: "`([^`]+)`", in: text) { first, _ in "<code>\(first)</code>" }
-        text = try replace(pattern: "\\[([^\\]]+)\\]\\((https://[^\\s)]+)\\)", in: text) { text, target in
+        text = try replace(pattern: "`([^`]+)`", in: text) { first, _ in protect("<code>\(first)</code>") }
+        text = try replace(pattern: "\\[([^\\]]+)\\]\\((https://[^\\s)]+)\\)", in: text) { label, target in
             let decodedTarget = target.replacingOccurrences(of: "&amp;", with: "&")
-            guard URLComponents(string: decodedTarget)?.scheme == "https", URLComponents(string: decodedTarget)?.host?.isEmpty == false else {
+            guard let components = URLComponents(string: decodedTarget), components.scheme == "https", components.host?.isEmpty == false else {
                 throw ReleaseToolError.invalidInput("markdown link target must be HTTPS: \(decodedTarget)")
             }
-            return "<a href=\"\(target)\">\(text)</a>"
+            return protect("<a href=\"\(target)\">\(try renderEmphasis(label))</a>")
         }
-        text = try replace(pattern: "\\*\\*([^*]+)\\*\\*", in: text) { first, _ in "<strong>\(first)</strong>" }
+        text = try renderEmphasis(text)
+        for (index, html) in protected.enumerated().reversed() {
+            text = text.replacingOccurrences(of: "\(Character(placeholderOpen))\(index)\(Character(placeholderClose))", with: html)
+        }
+        return text
+    }
+
+    private static let placeholderOpen = Unicode.Scalar(0xE000)!
+    private static let placeholderClose = Unicode.Scalar(0xE001)!
+
+    static func renderEmphasis(_ input: String) throws -> String {
+        var text = try replace(pattern: "\\*\\*([^*]+)\\*\\*", in: input) { first, _ in "<strong>\(first)</strong>" }
         text = try replace(pattern: "\\*([^*]+)\\*", in: text) { first, _ in "<em>\(first)</em>" }
         return text
     }

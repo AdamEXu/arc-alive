@@ -125,11 +125,7 @@ public enum ReleaseFileUtilities {
         try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
     }
 
-    public static func writePrivateNewFile(_ data: Data, to url: URL, overwrite: Bool) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if overwrite, FileManager.default.fileExists(atPath: url.path) {
-            try FileManager.default.removeItem(at: url)
-        }
+    public static func writePrivateNewFile(_ data: Data, to url: URL) throws {
         let flags = O_WRONLY | O_CREAT | O_EXCL
         let descriptor = open(url.path, flags, 0o600)
         guard descriptor >= 0 else {
@@ -191,6 +187,9 @@ public enum ReleaseJSON {
 
     public static func object(from data: Data, label: String) throws -> [String: Any] {
         let value = try JSONSerialization.jsonObject(with: data)
+        if let problem = StrictJSON.problem(in: data) {
+            throw ReleaseToolError.invalidInput("\(label): \(problem)")
+        }
         guard let object = value as? [String: Any] else {
             throw ReleaseToolError.invalidInput("\(label) must be a JSON object")
         }

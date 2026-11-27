@@ -33,29 +33,38 @@ public enum KeyCeremony {
     public static func generate(
         outputDirectory: URL,
         repositoryRoot: URL? = nil,
-        overwrite: Bool = false,
         now: Date = Date()
     ) throws -> KeyCeremonyResult {
-        let repo = repositoryRoot ?? findRepositoryRoot(containing: URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true))
-        if let repo {
+        let outputPath = canonicalPath(outputDirectory)
+        let repositories = [
+            repositoryRoot ?? findRepositoryRoot(containing: URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)),
+            findRepositoryRoot(containing: outputDirectory)
+        ].compactMap { $0 }
+        for repo in repositories {
             let repoPath = canonicalPath(repo)
-            let outputPath = canonicalPath(outputDirectory)
             guard outputPath != repoPath, !outputPath.hasPrefix(repoPath + "/") else {
                 throw ReleaseToolError.refusal("private keys must not be written inside the repository at \(repoPath)")
             }
+        }
+
+        let rootFileURLs = (1...2).map { outputDirectory.appendingPathComponent("root-\($0).ed25519.json") }
+        let releaseFile = outputDirectory.appendingPathComponent("release.ed25519.json")
+        for file in rootFileURLs + [releaseFile] where FileManager.default.fileExists(atPath: file.path) {
+            throw ReleaseToolError.refusal("\(file.path) already exists; key files are never overwritten. Use an empty folder")
+        }
+        if !FileManager.default.fileExists(atPath: outputDirectory.path) {
+            try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
 
         let roots = try (1...2).map { index in
             try makeKeyMaterial(kind: "root\(index)", now: now)
         }
         let release = try makeKeyMaterial(kind: "release", now: now)
-        let rootFiles = try roots.enumerated().map { index, material in
-            let file = outputDirectory.appendingPathComponent("root-\(index + 1).ed25519.json")
-            try writeKeyFile(material, to: file, overwrite: overwrite)
+        let rootFiles = try zip(roots, rootFileURLs).map { material, file in
+            try writeKeyFile(material, to: file)
             return file.path
         }
-        let releaseFile = outputDirectory.appendingPathComponent("release.ed25519.json")
-        try writeKeyFile(release, to: releaseFile, overwrite: overwrite)
+        try writeKeyFile(release, to: releaseFile)
         let rootPublicKeys = roots.map { $0.publicKey.base64Encoded }
         let trustAnchors = trustAnchorsSwift(rootPublicKeys)
         return KeyCeremonyResult(
@@ -88,6 +97,9 @@ public enum KeyCeremony {
         if version != nil, bumpFrom != nil {
             throw ReleaseToolError.invalidInput("use either --version or --bump-from, not both")
         }
+        if version == nil, bumpFrom == nil {
+            throw ReleaseToolError.usage("pass --bump-from with the currently published delegation or manifest envelope, or --version 1 for the very first delegation")
+        }
         let root = try readPrivateKey(at: rootKeyFile, expectedKindPrefix: "root")
         let releaseKeys = try releaseKeyFiles.map { try readPrivateKey(at: $0, expectedKindPrefix: "release") }
         var seen = Set<String>()
@@ -106,15 +118,24 @@ public enum KeyCeremony {
         }
 
         let delegationVersion: UInt64
+        var revoked = revokedKeyIDs
         if let bumpFrom {
             let previous = try delegationPayloadObject(at: bumpFrom)
             guard let previousVersion = uint64Value(previous["version"]) else {
                 throw ReleaseToolError.invalidInput("previous delegation has no positive integer version")
             }
             delegationVersion = previousVersion + 1
+            let previousRevoked = previous["revoked"] as? [String] ?? []
+            for keyID in previousRevoked where !revoked.contains(keyID) {
+                guard !seen.contains(keyID) else {
+                    throw ReleaseToolError.invalidInput("release key \(keyID) was revoked by the previous delegation and cannot be delegated again")
+                }
+                revoked.append(keyID)
+            }
         } else {
             delegationVersion = version ?? 1
         }
+        revoked.sort()
         guard delegationVersion > 0 else {
             throw ReleaseToolError.invalidInput("delegation version must be positive")
         }
@@ -135,7 +156,7 @@ public enum KeyCeremony {
                     "ed25519": key.publicKey.base64Encoded
                 ] as [String: Any]
             },
-            "revoked": revokedKeyIDs
+            "revoked": revoked
         ]
         let payloadData = try CanonicalJSON.encode(payload)
         let signature = try root.privateKey.signature(for: payloadData)
@@ -151,13 +172,17 @@ public enum KeyCeremony {
             issued: wholeSecond,
             expires: expires,
             releaseKeyIDs: releaseKeys.map(\.keyID),
-            revokedKeyIDs: revokedKeyIDs,
+            revokedKeyIDs: revoked,
             signedObject: signed,
             outputFile: outputFile?.path
         )
     }
 
     public static func readPrivateKey(at url: URL, expectedKindPrefix: String? = nil) throws -> ReleasePrivateKey {
+        if let mode = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.posixPermissions] as? NSNumber,
+           mode.intValue & 0o077 != 0 {
+            throw ReleaseToolError.refusal("key file \(url.path) is readable by other users; run chmod 600 on it")
+        }
         let object = try ReleaseJSON.object(at: url, label: "key file")
         guard (object["format"] as? NSNumber)?.intValue == 1 else {
             throw ReleaseToolError.invalidInput("key file \(url.path) must have format 1")
@@ -196,17 +221,13 @@ public enum KeyCeremony {
     }
 
     public static func findRepositoryRoot(containing url: URL) -> URL? {
-        var current = url.standardizedFileURL
-        if !FileManager.default.fileExists(atPath: current.path, isDirectory: nil) {
-            current = current.deletingLastPathComponent()
-        }
+        var current = URL(fileURLWithPath: canonicalPath(url), isDirectory: true)
         while true {
             if FileManager.default.fileExists(atPath: current.appendingPathComponent(".git").path) {
                 return current
             }
-            let parent = current.deletingLastPathComponent()
-            if parent.path == current.path { return nil }
-            current = parent
+            guard current.path != "/" else { return nil }
+            current = current.deletingLastPathComponent().standardizedFileURL
         }
     }
 
@@ -232,7 +253,10 @@ public enum KeyCeremony {
     }
 
     static func delegationPayloadObject(at url: URL) throws -> [String: Any] {
-        let object = try ReleaseJSON.object(at: url, label: "delegation")
+        var object = try ReleaseJSON.object(at: url, label: "delegation")
+        if let embedded = object["delegation"] as? [String: Any] {
+            object = embedded
+        }
         if let payloadBase64 = object["payload"] as? String,
            let payloadData = Data(base64Encoded: payloadBase64) {
             return try ReleaseJSON.object(from: payloadData, label: "signed delegation payload")
@@ -261,8 +285,7 @@ public enum KeyCeremony {
 
     private static func writeKeyFile(
         _ material: (kind: String, keyID: String, privateKey: Curve25519.Signing.PrivateKey, publicKey: Ed25519PublicKey, created: Date),
-        to url: URL,
-        overwrite: Bool
+        to url: URL
     ) throws {
         let object: [String: Any] = [
             "format": 1,
@@ -272,6 +295,6 @@ public enum KeyCeremony {
             "ed25519_public": material.publicKey.base64Encoded,
             "created": RFC3339.format(Date(timeIntervalSince1970: floor(material.created.timeIntervalSince1970)))
         ]
-        try ReleaseFileUtilities.writePrivateNewFile(CanonicalJSON.encode(object), to: url, overwrite: overwrite)
+        try ReleaseFileUtilities.writePrivateNewFile(CanonicalJSON.encode(object), to: url)
     }
 }

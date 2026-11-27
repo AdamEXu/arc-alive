@@ -22,7 +22,7 @@ let package = Package(
         ),
         .target(
             name: "ArcAliveReleaseTool",
-            dependencies: ["ArcAliveUpdateCore"]
+            dependencies: ["ArcAliveUpdateCore", "ArcAliveUpdater"]
         ),
         .executableTarget(
             name: "arc-alive-release",

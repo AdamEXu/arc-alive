@@ -53,6 +53,7 @@ import ArcAliveUpdateCore
     let first = try KeyCeremony.signDelegation(
         rootKeyFile: rootKey,
         releaseKeyFiles: [releaseKey],
+        version: 1,
         lifetimeMonths: 18,
         issued: issued,
         outputFile: signedFile
@@ -87,6 +88,7 @@ import ArcAliveUpdateCore
     releaseExpectThrows(try KeyCeremony.signDelegation(
         rootKeyFile: rootKey,
         releaseKeyFiles: [releaseKey],
+        version: 1,
         lifetimeMonths: 6,
         issued: issued
     )) { error in

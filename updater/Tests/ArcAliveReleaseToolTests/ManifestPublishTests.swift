@@ -18,7 +18,8 @@ import ArcAliveUpdateCore
         payloadOutput: nil,
         serial: 100,
         dryRun: false,
-        now: Date()
+        now: Date(),
+        initialRelease: true
     )
     releaseExpectEqual(result.serial, 100)
     releaseExpectEqual(result.channel, "beta")
@@ -80,7 +81,8 @@ import ArcAliveUpdateCore
         payloadOutput: nil,
         serial: 200,
         dryRun: false,
-        now: Date()
+        now: Date(),
+        initialRelease: true
     )
     let second = root.appendingPathComponent("beta-held.json")
     let result = try ManifestAuthoring.mutate(
@@ -109,7 +111,9 @@ import ArcAliveUpdateCore
 @Test func publishPlanWritesPagesLayoutAndDryRunWritesNothing() throws {
     let root = try releaseTemporaryDirectory("publish-plan")
     defer { try? FileManager.default.removeItem(at: root) }
-    let fixture = try makeManifestFixture(root: root)
+    let asset = root.appendingPathComponent("engine-2026112601.zip")
+    try Data("not a real zip, only a publish plan fixture".utf8).write(to: asset)
+    let fixture = try makeManifestFixture(root: root, engineAsset: asset)
     let envelope = root.appendingPathComponent("beta.json")
     _ = try ManifestAuthoring.update(
         descriptionFile: fixture.descriptionFile,
@@ -121,28 +125,29 @@ import ArcAliveUpdateCore
         payloadOutput: nil,
         serial: 300,
         dryRun: false,
-        now: Date()
+        now: Date(),
+        initialRelease: true
     )
-    let asset = root.appendingPathComponent("engine-2026112601.zip")
-    try Data("not a real zip, only a publish plan fixture".utf8).write(to: asset)
     let pages = root.appendingPathComponent("pages", isDirectory: true)
     let plan = try PublishPlanning.plan(
         envelope: envelope,
         payload: root.appendingPathComponent("beta.payload.json"),
         notesHTML: fixture.notesFile,
         assets: [asset],
+        rootPublicKeys: fixture.rootPublicKeys,
         outputDirectory: pages,
         dryRun: false
     )
     releaseExpectEqual(plan.githubAssets, [asset.lastPathComponent])
     releaseExpectEqual(plan.pagesFiles, [
-        "update/v1/beta.json",
-        "update/v1/beta.payload.json",
-        "release-notes/2026.48.1.html"
+        "docs/update/v1/beta.json",
+        "docs/update/v1/beta.payload.json",
+        "docs/release-notes/2026.48.1.html"
     ])
-    releaseExpectTrue(FileManager.default.fileExists(atPath: pages.appendingPathComponent("update/v1/beta.json").path))
-    releaseExpectTrue(FileManager.default.fileExists(atPath: pages.appendingPathComponent("update/v1/beta.payload.json").path))
-    releaseExpectTrue(FileManager.default.fileExists(atPath: pages.appendingPathComponent("release-notes/2026.48.1.html").path))
+    releaseExpectEqual(plan.assumedPublishedURLs, ["https://github.com/AdamEXu/arc-keepalive/releases/download/runtime-14/runtime-14.zip"])
+    releaseExpectTrue(FileManager.default.fileExists(atPath: pages.appendingPathComponent("docs/update/v1/beta.json").path))
+    releaseExpectTrue(FileManager.default.fileExists(atPath: pages.appendingPathComponent("docs/update/v1/beta.payload.json").path))
+    releaseExpectTrue(FileManager.default.fileExists(atPath: pages.appendingPathComponent("docs/release-notes/2026.48.1.html").path))
 
     let dryPages = root.appendingPathComponent("dry-pages", isDirectory: true)
     let dryPlan = try PublishPlanning.plan(
@@ -150,11 +155,12 @@ import ArcAliveUpdateCore
         payload: nil,
         notesHTML: fixture.notesFile,
         assets: [asset],
+        rootPublicKeys: fixture.rootPublicKeys,
         outputDirectory: dryPages,
         dryRun: true
     )
     releaseExpectTrue(dryPlan.dryRun)
-    releaseExpectTrue(!FileManager.default.fileExists(atPath: dryPages.appendingPathComponent("update/v1/beta.json").path))
+    releaseExpectTrue(!FileManager.default.fileExists(atPath: dryPages.appendingPathComponent("docs/update/v1/beta.json").path))
 }
 
 @Test func manifestAndPublishCLIReturnJSON() throws {
@@ -171,6 +177,7 @@ import ArcAliveUpdateCore
         "--root-public-key", fixture.rootPublicKeys[1],
         "--output", output.path,
         "--serial", "400",
+        "--initial",
         "--dry-run"
     ])
     let object = try releaseRequire(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
@@ -213,7 +220,7 @@ struct ManifestFixture {
     var runtimeSerial: UInt64
 }
 
-func makeManifestFixture(root: URL) throws -> ManifestFixture {
+func makeManifestFixture(root: URL, engineAsset: URL? = nil) throws -> ManifestFixture {
     let repository = root.appendingPathComponent("repo", isDirectory: true)
     try FileManager.default.createDirectory(at: repository.appendingPathComponent(".git"), withIntermediateDirectories: true)
     let generated = try KeyCeremony.generate(outputDirectory: root.appendingPathComponent("keys", isDirectory: true), repositoryRoot: repository)
@@ -222,6 +229,7 @@ func makeManifestFixture(root: URL) throws -> ManifestFixture {
     _ = try KeyCeremony.signDelegation(
         rootKeyFile: URL(fileURLWithPath: generated.rootKeyFiles[0]),
         releaseKeyFiles: [releaseKeyFile],
+        version: 1,
         lifetimeMonths: 18,
         outputFile: delegationFile
     )
@@ -231,7 +239,14 @@ func makeManifestFixture(root: URL) throws -> ManifestFixture {
     let runtimeSerial: UInt64 = 14
     let engineMetadata = root.appendingPathComponent("engine.json")
     let runtimeMetadata = root.appendingPathComponent("runtime.json")
-    try writeJSONObject(engineMetadataObject(serial: engineSerial), to: engineMetadata)
+    var engineObject = engineMetadataObject(serial: engineSerial)
+    if let engineAsset {
+        var asset = assetObject()
+        asset["sha256"] = try ReleaseFileUtilities.sha256File(at: engineAsset)
+        asset["size"] = try ReleaseFileUtilities.fileSize(at: engineAsset)
+        engineObject["asset"] = asset
+    }
+    try writeJSONObject(engineObject, to: engineMetadata)
     try writeJSONObject(runtimeMetadataObject(serial: runtimeSerial), to: runtimeMetadata)
     let description: [String: Any] = [
         "channel": "beta",

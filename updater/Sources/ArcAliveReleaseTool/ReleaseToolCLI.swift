@@ -34,15 +34,13 @@ public enum ArcAliveReleaseToolCLI {
         case "generate":
             let options = try CLIParser.parse(
                 rest,
-                valueOptions: ["output", "repo-root"],
-                flagOptions: ["force"]
+                valueOptions: ["output", "repo-root"]
             )
             try CLIParser.requireNoPositional(options)
             let output = URL(fileURLWithPath: try options.required("output"))
             let result = try KeyCeremony.generate(
                 outputDirectory: output,
-                repositoryRoot: options.url("repo-root"),
-                overwrite: options.flags.contains("force")
+                repositoryRoot: options.url("repo-root")
             )
             return try ReleaseJSON.outputObject([
                 "ok": true,
@@ -115,6 +113,9 @@ public enum ArcAliveReleaseToolCLI {
                 ]
             )
             try CLIParser.requireNoPositional(options)
+            guard !options.allValues("arc-binary").isEmpty, options.value("check-engine-script") != nil else {
+                throw ReleaseToolError.usage("package engine requires --check-engine-script and at least one --arc-binary so check-engine.sh runs before publishing")
+            }
             let shellFormats = try options.uint64List("shell-format").map(Int.init)
             let arcBuilds = try options.uint64List("arc-build")
             let package = try AssetPackager().packageEngine(EnginePackageOptions(
@@ -178,9 +179,11 @@ public enum ArcAliveReleaseToolCLI {
         let options = try CLIParser.parse(rest, valueOptions: [
             "description", "payload", "existing", "delegation", "release-key", "root-public-key", "output", "payload-output",
             "serial", "issued", "expires", "rollout-percent", "hold", "channel"
-        ], flagOptions: ["dry-run"])
+        ], flagOptions: ["dry-run", "initial"])
         try CLIParser.requireNoPositional(options)
         let dryRun = options.flags.contains("dry-run")
+        let initialRelease = options.flags.contains("initial")
+        let rolloutPercent = try options.value("rollout-percent").map { try StrictValue.rolloutPercent(text: $0, field: "--rollout-percent") }
         switch command {
         case "propose":
             let result = try ManifestAuthoring.propose(ManifestProposeOptions(
@@ -190,7 +193,8 @@ public enum ArcAliveReleaseToolCLI {
                 issued: try optionalDate(options, "issued") ?? Date(),
                 expires: try optionalDate(options, "expires"),
                 output: options.url("output"),
-                dryRun: dryRun
+                dryRun: dryRun,
+                initialRelease: initialRelease
             ))
             return try ReleaseJSON.outputObject([
                 "ok": true, "output": result.output ?? NSNull(), "serial": result.serial,
@@ -210,7 +214,8 @@ public enum ArcAliveReleaseToolCLI {
                 serial: try optionalUInt64(options, "serial"),
                 expires: try optionalDate(options, "expires"),
                 dryRun: dryRun,
-                now: try optionalDate(options, "issued") ?? Date()
+                now: try optionalDate(options, "issued") ?? Date(),
+                initialRelease: initialRelease
             )
             return try signOutput(result)
         case "promote", "hold":
@@ -221,7 +226,7 @@ public enum ArcAliveReleaseToolCLI {
                 rootPublicKeys: options.allValues("root-public-key"),
                 output: try options.requiredURL("output"),
                 payloadOutput: options.url("payload-output"),
-                rolloutPercent: command == "promote" ? (options.value("rollout-percent").flatMap(Int.init) ?? 100) : options.value("rollout-percent").flatMap(Int.init),
+                rolloutPercent: command == "promote" ? (rolloutPercent ?? 100) : rolloutPercent,
                 holdSerials: try options.uint64List("hold"),
                 channel: options.value("channel"),
                 serial: try optionalUInt64(options, "serial"),
@@ -242,7 +247,8 @@ public enum ArcAliveReleaseToolCLI {
             rootPublicKeys: options.allValues("root-public-key"),
             output: output,
             payloadOutput: options.url("payload-output"),
-            dryRun: dryRun
+            dryRun: dryRun,
+            initialRelease: options.flags.contains("initial")
         )
     }
 
@@ -256,7 +262,8 @@ public enum ArcAliveReleaseToolCLI {
             "release_id": result.releaseID,
             "signer_keyid": result.signerKeyID,
             "dry_run": result.dryRun,
-            "client_equivalent_verification": true
+            "client_equivalent_verification": true,
+            "warnings": result.warnings
         ])
     }
 
@@ -279,7 +286,7 @@ public enum ArcAliveReleaseToolCLI {
         guard arguments.first == "plan" else {
             throw ReleaseToolError.usage("usage: arc-alive-release publish plan --envelope FILE --notes-html FILE --asset ZIP ... [--output-dir DIR] [--dry-run]")
         }
-        let options = try CLIParser.parse(Array(arguments.dropFirst()), valueOptions: ["envelope", "payload", "notes-html", "asset", "output-dir"], flagOptions: ["dry-run"])
+        let options = try CLIParser.parse(Array(arguments.dropFirst()), valueOptions: ["envelope", "payload", "notes-html", "asset", "output-dir", "root-public-key"], flagOptions: ["dry-run"])
         try CLIParser.requireNoPositional(options)
         let assets = options.allValues("asset").map { URL(fileURLWithPath: $0) }
         guard !assets.isEmpty else { throw ReleaseToolError.usage("publish plan requires at least one --asset") }
@@ -288,6 +295,7 @@ public enum ArcAliveReleaseToolCLI {
             payload: options.url("payload"),
             notesHTML: try options.requiredURL("notes-html"),
             assets: assets,
+            rootPublicKeys: options.allValues("root-public-key"),
             outputDirectory: options.url("output-dir"),
             dryRun: options.flags.contains("dry-run")
         )
@@ -346,16 +354,16 @@ public enum ArcAliveReleaseToolCLI {
     static func usage() -> String {
         """
         usage: arc-alive-release <command> [options]
-          keys generate --output DIR [--force]
-          keys delegation --root-key FILE --release-key FILE [--version N | --bump-from FILE] [--lifetime-months 18] [--revoke KEYID] [--output FILE]
-          package engine --framework DIR --output-dir DIR --serial N --name NAME --chromium V --min-macos V --runtime-min N --cert-sha1 HEX [options]
+          keys generate --output DIR
+          keys delegation --root-key FILE --release-key FILE (--version 1 | --bump-from FILE) [--lifetime-months 18] [--revoke KEYID] [--output FILE]
+          package engine --framework DIR --output-dir DIR --serial N --name NAME --chromium V --min-macos V --runtime-min N --cert-sha1 HEX --check-engine-script FILE --arc-binary FILE [options]
           package runtime --payload DIR --output-dir DIR --serial N --version V --cert-sha1 HEX --root-public-key B64 --root-public-key B64 [options]
-          manifest propose --description FILE [--existing FILE] [--serial N] [--output FILE] [--dry-run]
-          manifest sign --payload FILE --delegation FILE --release-key FILE --root-public-key B64 --root-public-key B64 --output FILE [--existing FILE] [--dry-run]
-          manifest update --description FILE --delegation FILE --release-key FILE --root-public-key B64 --root-public-key B64 --output FILE [--existing FILE] [--dry-run]
+          manifest propose --description FILE (--existing FILE | --initial) [--serial N] [--output FILE] [--dry-run]
+          manifest sign --payload FILE --delegation FILE --release-key FILE --root-public-key B64 --root-public-key B64 --output FILE (--existing FILE | --initial) [--dry-run]
+          manifest update --description FILE --delegation FILE --release-key FILE --root-public-key B64 --root-public-key B64 --output FILE (--existing FILE | --initial) [--dry-run]
           manifest promote|hold --existing FILE --delegation FILE --release-key FILE --root-public-key B64 --root-public-key B64 --output FILE [--rollout-percent N] [--hold SERIAL] [--dry-run]
           notes render --input FILE --release-id ID --output FILE [--dry-run]
-          publish plan --envelope FILE --notes-html FILE --asset ZIP [--asset ZIP] [--output-dir DIR] [--dry-run]
+          publish plan --envelope FILE --notes-html FILE --asset ZIP [--asset ZIP] --root-public-key B64 --root-public-key B64 [--output-dir REPO] [--dry-run]
         """
     }
 }

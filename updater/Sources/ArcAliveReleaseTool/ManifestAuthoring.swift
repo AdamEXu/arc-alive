@@ -10,8 +10,9 @@ public struct ManifestProposeOptions {
     public var expires: Date?
     public var output: URL?
     public var dryRun: Bool
+    public var initialRelease: Bool
 
-    public init(descriptionFile: URL, existingEnvelope: URL? = nil, serial: UInt64? = nil, issued: Date = Date(), expires: Date? = nil, output: URL? = nil, dryRun: Bool = false) {
+    public init(descriptionFile: URL, existingEnvelope: URL? = nil, serial: UInt64? = nil, issued: Date = Date(), expires: Date? = nil, output: URL? = nil, dryRun: Bool = false, initialRelease: Bool = false) {
         self.descriptionFile = descriptionFile
         self.existingEnvelope = existingEnvelope
         self.serial = serial
@@ -19,6 +20,7 @@ public struct ManifestProposeOptions {
         self.expires = expires
         self.output = output
         self.dryRun = dryRun
+        self.initialRelease = initialRelease
     }
 }
 
@@ -32,8 +34,9 @@ public struct ManifestSignOptions {
     public var payloadOutput: URL?
     public var dryRun: Bool
     public var now: Date
+    public var initialRelease: Bool
 
-    public init(payloadFile: URL, existingEnvelope: URL? = nil, delegationFile: URL, releaseKeyFile: URL, rootPublicKeys: [String], output: URL, payloadOutput: URL? = nil, dryRun: Bool = false, now: Date = Date()) {
+    public init(payloadFile: URL, existingEnvelope: URL? = nil, delegationFile: URL, releaseKeyFile: URL, rootPublicKeys: [String], output: URL, payloadOutput: URL? = nil, dryRun: Bool = false, now: Date = Date(), initialRelease: Bool = false) {
         self.payloadFile = payloadFile
         self.existingEnvelope = existingEnvelope
         self.delegationFile = delegationFile
@@ -43,6 +46,7 @@ public struct ManifestSignOptions {
         self.payloadOutput = payloadOutput
         self.dryRun = dryRun
         self.now = now
+        self.initialRelease = initialRelease
     }
 }
 
@@ -63,10 +67,12 @@ public struct ManifestSignResult {
     public let releaseID: String
     public let signerKeyID: String
     public let dryRun: Bool
+    public let warnings: [String]
 }
 
 struct ExistingManifestInfo {
     var payload: [String: Any]
+    var channel: String
     var serial: UInt64
     var releaseBuild: UInt64
     var releaseEngine: UInt64
@@ -75,10 +81,14 @@ struct ExistingManifestInfo {
 }
 
 public enum ManifestAuthoring {
+    static let minimumManifestLifetime: TimeInterval = 30 * 24 * 60 * 60
+    static let delegationRenewalWindow: TimeInterval = 120 * 24 * 60 * 60
+
     public static func propose(_ options: ManifestProposeOptions) throws -> ManifestProposalResult {
         let issued = wholeSecond(options.issued)
         let descriptionObject = try ReleaseJSON.object(at: options.descriptionFile, label: "release description")
         let base = options.descriptionFile.deletingLastPathComponent()
+        try requireExistingOrInitial(options.existingEnvelope, initialRelease: options.initialRelease)
         let existing = try options.existingEnvelope.map { try readExistingEnvelope(at: $0) }
         let built = try buildPayload(from: descriptionObject, base: base, existing: existing, requestedSerial: options.serial, issued: issued, expires: options.expires)
         let data = try CanonicalJSON.encode(built)
@@ -100,24 +110,23 @@ public enum ManifestAuthoring {
         return try signPayload(payloadObject, options: options)
     }
 
-    public static func update(descriptionFile: URL, existingEnvelope: URL?, delegationFile: URL, releaseKeyFile: URL, rootPublicKeys: [String], output: URL, payloadOutput: URL?, serial: UInt64?, expires: Date? = nil, dryRun: Bool, now: Date = Date()) throws -> ManifestSignResult {
-        let proposal = try propose(ManifestProposeOptions(descriptionFile: descriptionFile, existingEnvelope: existingEnvelope, serial: serial, issued: now, expires: expires, output: nil, dryRun: true))
-        let signOptions = ManifestSignOptions(payloadFile: descriptionFile, existingEnvelope: existingEnvelope, delegationFile: delegationFile, releaseKeyFile: releaseKeyFile, rootPublicKeys: rootPublicKeys, output: output, payloadOutput: payloadOutput, dryRun: dryRun, now: now)
+    public static func update(descriptionFile: URL, existingEnvelope: URL?, delegationFile: URL, releaseKeyFile: URL, rootPublicKeys: [String], output: URL, payloadOutput: URL?, serial: UInt64?, expires: Date? = nil, dryRun: Bool, now: Date = Date(), initialRelease: Bool = false) throws -> ManifestSignResult {
+        let proposal = try propose(ManifestProposeOptions(descriptionFile: descriptionFile, existingEnvelope: existingEnvelope, serial: serial, issued: now, expires: expires, output: nil, dryRun: true, initialRelease: initialRelease))
+        let signOptions = ManifestSignOptions(payloadFile: descriptionFile, existingEnvelope: existingEnvelope, delegationFile: delegationFile, releaseKeyFile: releaseKeyFile, rootPublicKeys: rootPublicKeys, output: output, payloadOutput: payloadOutput, dryRun: dryRun, now: now, initialRelease: initialRelease)
         return try signPayload(proposal.payload, options: signOptions)
     }
 
     public static func mutate(existingEnvelope: URL, delegationFile: URL, releaseKeyFile: URL, rootPublicKeys: [String], output: URL, payloadOutput: URL?, rolloutPercent: Int?, holdSerials: [UInt64], channel: String?, serial: UInt64?, dryRun: Bool, now: Date = Date()) throws -> ManifestSignResult {
-        var payload = try readExistingEnvelope(at: existingEnvelope).payload
+        let existing = try readExistingEnvelope(at: existingEnvelope)
+        var payload = existing.payload
+        if let channel, channel != existing.channel {
+            throw ReleaseToolError.refusal("promote and hold keep the channel of --existing (\(existing.channel)); to publish this release on \(channel), run manifest update with a \(channel) description and --existing set to the current \(channel) envelope")
+        }
         let oldSerial = uint64(payload["serial"]) ?? 0
         let newSerial = try safeSerial(requested: serial, existing: oldSerial, now: now)
         payload["serial"] = newSerial
         payload["issued"] = RFC3339.format(wholeSecond(now))
         payload["expires"] = RFC3339.format(wholeSecond(now).addingTimeInterval(60 * 24 * 60 * 60))
-        if let channel {
-            guard channel == "stable" || channel == "beta" else { throw ReleaseToolError.invalidInput("channel must be stable or beta") }
-            payload["channel"] = channel
-            payload["manifest_urls"] = UpdateEndpoints.compiledInManifestURLs(channel: channel)
-        }
         var release = try requiredDictionary(payload["release"], field: "release")
         if let rolloutPercent {
             guard (0...100).contains(rolloutPercent) else { throw ReleaseToolError.invalidInput("rollout percent must be 0 to 100") }
@@ -125,7 +134,7 @@ public enum ManifestAuthoring {
         }
         payload["release"] = release
         if !holdSerials.isEmpty {
-            var holds = payload["holds"] as? [UInt64] ?? (payload["holds"] as? [NSNumber])?.map(\.uint64Value) ?? []
+            var holds = try StrictValue.serialList(payload["holds"], field: "existing holds")
             for serial in holdSerials where !holds.contains(serial) {
                 holds.append(serial)
             }
@@ -136,6 +145,8 @@ public enum ManifestAuthoring {
     }
 
     static func signPayload(_ payloadObject: [String: Any], options: ManifestSignOptions) throws -> ManifestSignResult {
+        try requireExistingOrInitial(options.existingEnvelope, initialRelease: options.initialRelease)
+        let roots = try RootKeyResolution.resolve(options.rootPublicKeys)
         let existing = try options.existingEnvelope.map { try readExistingEnvelope(at: $0) }
         let payloadData = try CanonicalJSON.encode(payloadObject)
         guard let channel = payloadObject["channel"] as? String, !channel.isEmpty else {
@@ -145,10 +156,16 @@ public enum ManifestAuthoring {
             throw ReleaseToolError.invalidInput("manifest payload serial is missing")
         }
         if let existing {
+            guard existing.channel == channel else {
+                throw ReleaseToolError.refusal("--existing is the \(existing.channel) envelope but the payload is for \(channel); serials and targets are only comparable within one channel")
+            }
             guard serial > existing.serial else {
                 throw ReleaseToolError.refusal("manifest serial \(serial) would reuse or decrease the existing serial \(existing.serial)")
             }
             let release = try requiredDictionary(payloadObject["release"], field: "release")
+            guard (uint64(release["build"]) ?? 0) >= existing.releaseBuild else {
+                throw ReleaseToolError.refusal("release build must not decrease")
+            }
             guard (uint64(release["engine"]) ?? 0) >= existing.releaseEngine else {
                 throw ReleaseToolError.refusal("target engine serial must not decrease")
             }
@@ -173,13 +190,6 @@ public enum ManifestAuthoring {
             ]]
         ]
         let envelopeData = try CanonicalJSON.encode(envelope)
-        let roots = try options.rootPublicKeys.map { encoded -> Ed25519PublicKey in
-            guard let data = Data(base64Encoded: encoded) else { throw ReleaseToolError.invalidInput("root public key is not valid base64") }
-            return try Ed25519PublicKey(rawRepresentation: data)
-        }
-        guard roots.count == 2 else {
-            throw ReleaseToolError.invalidInput("exactly two root public keys are required for client-equivalent verification")
-        }
         let verified = try ManifestVerifier(rootKeys: roots).verify(
             envelopeData: envelopeData,
             context: VerificationContext(
@@ -189,6 +199,14 @@ public enum ManifestAuthoring {
                 highestAcceptedDelegationVersion: existing?.delegationVersion ?? 0
             )
         )
+        let signedAt = wholeSecond(options.now)
+        guard verified.manifest.expires.timeIntervalSince(signedAt) >= minimumManifestLifetime else {
+            throw ReleaseToolError.refusal("manifest expires \(RFC3339.format(verified.manifest.expires)), less than 30 days after signing")
+        }
+        var warnings: [String] = []
+        if verified.delegation.expires.timeIntervalSince(signedAt) < delegationRenewalWindow {
+            warnings.append("delegation expires \(RFC3339.format(verified.delegation.expires)); renew it with a root key now (RELEASING.md section 2)")
+        }
         let payloadOutput = options.payloadOutput ?? defaultPayloadOutput(for: options.output)
         if !options.dryRun {
             try ReleaseFileUtilities.atomicWrite(envelopeData, to: options.output)
@@ -201,7 +219,8 @@ public enum ManifestAuthoring {
             channel: channel,
             releaseID: verified.manifest.release.id,
             signerKeyID: verified.signerKeyID,
-            dryRun: options.dryRun
+            dryRun: options.dryRun,
+            warnings: warnings
         )
     }
 
@@ -219,10 +238,17 @@ public enum ManifestAuthoring {
         let notes = try ReleaseNotesRendering.htmlFragment(from: notesPath)
         let engineSerial = try requiredUInt64(releaseInput["engine"], field: "release.engine")
         let runtimeSerial = try requiredUInt64(releaseInput["runtime"], field: "release.runtime")
-        let rollout = (releaseInput["rollout_percent"] as? NSNumber)?.intValue ?? 100
-        guard (0...100).contains(rollout) else { throw ReleaseToolError.invalidInput("release.rollout_percent must be 0 to 100") }
+        guard releaseInput["rollout_percent"] != nil else {
+            throw ReleaseToolError.invalidInput("release.rollout_percent is required")
+        }
+        let rollout = try StrictValue.rolloutPercent(releaseInput["rollout_percent"], field: "release.rollout_percent")
+        let critical = try StrictValue.optionalBool(releaseInput["critical"], field: "release.critical", default: false)
+        let holds = try StrictValue.serialList(description["holds"], field: "holds")
         let serial = try safeSerial(requested: requestedSerial, existing: existing?.serial ?? 0, now: issued)
         if let existing {
+            guard existing.channel == channel else {
+                throw ReleaseToolError.refusal("--existing is the \(existing.channel) envelope but the description is for \(channel)")
+            }
             guard build > existing.releaseBuild else {
                 throw ReleaseToolError.refusal("release build \(build) would reuse or decrease the existing build \(existing.releaseBuild)")
             }
@@ -245,7 +271,7 @@ public enum ManifestAuthoring {
             "engine": engineSerial,
             "runtime": runtimeSerial,
             "rollout_percent": rollout,
-            "critical": (releaseInput["critical"] as? Bool) ?? false
+            "critical": critical
         ]
         let expiry = expires ?? issued.addingTimeInterval(60 * 24 * 60 * 60)
         return [
@@ -260,7 +286,7 @@ public enum ManifestAuthoring {
             "release": release,
             "engines": engineEntries,
             "runtimes": runtimeEntries,
-            "holds": description["holds"] as? [UInt64] ?? (description["holds"] as? [NSNumber])?.map(\.uint64Value) ?? [],
+            "holds": holds,
             "rollback": description["rollback"] ?? NSNull()
         ]
     }
@@ -315,14 +341,27 @@ public enum ManifestAuthoring {
             delegationVersion = uint64(delegationPayload["version"]) ?? 0
         }
         let release = payload["release"] as? [String: Any] ?? [:]
+        guard let channel = payload["channel"] as? String, !channel.isEmpty else {
+            throw ReleaseToolError.invalidInput("existing manifest payload has no channel")
+        }
         return ExistingManifestInfo(
             payload: payload,
+            channel: channel,
             serial: uint64(payload["serial"]) ?? 0,
             releaseBuild: uint64(release["build"]) ?? uint64(release["engine"]) ?? 0,
             releaseEngine: uint64(release["engine"]) ?? 0,
             releaseRuntime: uint64(release["runtime"]) ?? 0,
             delegationVersion: delegationVersion
         )
+    }
+
+    static func requireExistingOrInitial(_ existing: URL?, initialRelease: Bool) throws {
+        if existing == nil, !initialRelease {
+            throw ReleaseToolError.usage("pass --existing with the currently published envelope for this channel, or --initial for the first manifest of a channel")
+        }
+        if existing != nil, initialRelease {
+            throw ReleaseToolError.usage("--initial and --existing cannot be combined")
+        }
     }
 
     static func safeSerial(requested: UInt64?, existing: UInt64, now: Date) throws -> UInt64 {
