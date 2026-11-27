@@ -309,6 +309,30 @@ final class EventCollector: @unchecked Sendable {
     }
 
     @Test
+    func crashAfterGenerationRenameRecoversToStaged() async throws {
+        let fixture = try makeEndToEndFixture(name: "crash-after-rename")
+        defer { fixture.server.stop() }
+        let crashing = fixture.coordinator()
+        crashing.crashFaultPoint = .afterGenerationRename
+        do {
+            _ = try await crashing.check(manual: true)
+            Issue.record("fault injection should stop the first check")
+        } catch {
+        }
+        let layout = StoreLayout(root: fixture.store)
+        requireTrue(FileManager.default.fileExists(atPath: layout.generationDirectory(2).path))
+        var status = try fixture.coordinator().status()
+        requireEqual(status.state, "verifying")
+        requireTrue(status.transaction != nil)
+
+        let outcome = try await fixture.coordinator().check(manual: true)
+        requireEqual(outcome.result, "update_staged")
+        status = try fixture.coordinator().status()
+        requireEqual(status.state, "staged")
+        requireEqual(status.stagedGeneration, 2)
+    }
+
+    @Test
     func noStageRecordsAvailableUpdateWithoutDownloading() async throws {
         let fixture = try makeEndToEndFixture(name: "no-stage")
         defer { fixture.server.stop() }
@@ -454,6 +478,7 @@ final class EventCollector: @unchecked Sendable {
         requireEqual(outcome.result, "no_update")
         requireEqual(outcome.reason, "held")
         requireTrue(!FileManager.default.fileExists(atPath: layout.generationDirectory(2).path))
+        requireTrue(!FileManager.default.fileExists(atPath: layout.engineDirectory(serial: 2_026_112_601).path))
         let status = try fixture.coordinator().status()
         requireEqual(status.state, "idle")
         requireEqual(status.stagedGeneration, nil)

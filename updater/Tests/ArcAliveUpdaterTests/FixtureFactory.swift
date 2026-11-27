@@ -25,7 +25,8 @@ final class KeychainSerialization {
     private let descriptor: Int32
 
     init() throws {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent("arc-alive-u4-keychain.lock").path
+        let base = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.temporaryDirectory
+        let path = base.appendingPathComponent("arc-alive-u4-keychain.lock").path
         descriptor = open(path, O_RDWR | O_CREAT, 0o600)
         guard descriptor >= 0 else { throw TestFailure(description: "cannot open keychain lock") }
         if flock(descriptor, LOCK_EX) != 0 {

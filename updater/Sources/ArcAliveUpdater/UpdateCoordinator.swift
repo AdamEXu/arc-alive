@@ -727,7 +727,11 @@ public final class UpdateCoordinator {
         if let notesHTML = display.notesHTML {
             release["notes_html"] = notesHTML
         }
-        let firstAssetURL = candidate.engine.asset.urls.first ?? candidate.runtime.asset.urls.first ?? ""
+        let engineIsMissing = !FileManager.default.fileExists(atPath: layout.engineDirectory(serial: candidate.engine.serial).path)
+        let runtimeIsMissing = !FileManager.default.fileExists(atPath: layout.runtimeDirectory(serial: candidate.runtime.serial).path)
+        let firstAssetURL = engineIsMissing
+            ? (candidate.engine.asset.urls.first ?? "")
+            : runtimeIsMissing ? (candidate.runtime.asset.urls.first ?? "") : (candidate.engine.asset.urls.first ?? candidate.runtime.asset.urls.first ?? "")
         eventEmitter?.emit("update_found", fields: [
             "release": release,
             "engine": [
@@ -846,7 +850,24 @@ public final class UpdateCoordinator {
         }
         state.stagedGeneration = nil
         state.stagedReleaseID = nil
+        if metadata.engineSerial == heldSerial {
+            discardArtifactIfUnreferenced(kind: .engine, serial: heldSerial)
+        }
+        if metadata.runtimeSerial == heldSerial {
+            discardArtifactIfUnreferenced(kind: .runtime, serial: heldSerial)
+        }
         options.logger?.log("held_staged_generation_discarded", details: ["generation": String(number), "serial": String(heldSerial)])
+    }
+
+    private func discardArtifactIfUnreferenced(kind: ArtifactKind, serial: UInt64) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: layout.generationsDirectory.path)) ?? []
+        for name in names {
+            guard let number = Int(name),
+                  let metadata = try? generationMetadata(number: number) else { continue }
+            if kind == .engine, metadata.engineSerial == serial { return }
+            if kind == .runtime, metadata.runtimeSerial == serial { return }
+        }
+        try? FileManager.default.removeItem(at: artifactDirectory(kind: kind, serial: serial))
     }
 
     private func writeArtifactMetadataIfMissing(engine: EngineDescriptor, runtime: RuntimeDescriptor) throws {
