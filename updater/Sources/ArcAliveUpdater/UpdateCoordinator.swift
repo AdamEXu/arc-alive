@@ -1023,15 +1023,9 @@ public final class UpdateCoordinator {
         case .offline: return "offline"
         case .manifestUnavailable: return "manifest_invalid"
         case .downloadFailed, .downloadSizeMismatch, .httpStatus, .unexpectedHTTPResponse: return "download_failed"
-        case .sha256Mismatch: return "sha256_mismatch"
-        case .treeHashMismatch: return "tree_hash_mismatch"
-        case .unpackedSizeExceeded: return "unpacked_size_exceeded"
-        case .processFailed: return "process_failed"
-        case .verificationFailed: return "verification_failed"
-        case .engineLoadCheckCrashed: return "engine_load_check_crashed"
-        case .unsupportedAssetFormat: return "unsupported_asset_format"
+        case .sha256Mismatch, .treeHashMismatch, .unpackedSizeExceeded, .processFailed, .verificationFailed, .engineLoadCheckCrashed, .unsupportedAssetFormat: return "verification_failed"
         case .cancelled: return "cancelled"
-        case .insecureURL, .forbiddenHost, .invalidURL: return "invalid_download_url"
+        case .insecureURL, .forbiddenHost, .invalidURL: return "download_failed"
         case .corruptState, .missingFile, .commandUnavailable: return "error"
         }
     }

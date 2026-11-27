@@ -610,7 +610,7 @@ final class EventCollector: @unchecked Sendable {
                 requireTrue(String(describing: error).contains("SHA-256 mismatch"), "unexpected error \(error)")
             }
             let status = try fixture.coordinator().status()
-            requireEqual(status.lastError, "sha256_mismatch")
+            requireEqual(status.lastError, "verification_failed")
             let state = try StateStore.loadState(layout: StoreLayout(root: fixture.store))
             requireEqual(state.sha256MismatchAttempts[manifestKey]?[fixture.engineAsset.sha256], attempt)
             requireEqual(state.refusedAssetHashes[manifestKey]?.contains(fixture.engineAsset.sha256) ?? false, attempt == 2)
