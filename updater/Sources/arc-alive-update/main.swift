@@ -18,9 +18,9 @@ struct CLIConfiguration {
     var channel = "stable"
     var manifestURLs: [String] = []
     var logFile = UpdateLogger.defaultFile()
+    #if TESTING
     var checkEngineScript: URL?
     var arcBinary: URL?
-    #if TESTING
     var allowInsecureLocalhost = false
     var skipSignatureVerification = false
     var skipEngineCompatibility = false
@@ -104,11 +104,11 @@ func parseArguments(_ arguments: [String]) throws -> CLIConfiguration {
         #endif
         case "--log-file":
             configuration.logFile = URL(fileURLWithPath: try value(argument))
+        #if TESTING
         case "--check-engine-script":
             configuration.checkEngineScript = URL(fileURLWithPath: try value(argument))
         case "--arc-binary":
             configuration.arcBinary = URL(fileURLWithPath: try value(argument))
-        #if TESTING
         case "--test-skip-signature-verification":
             configuration.skipSignatureVerification = true
         case "--test-skip-engine-compatibility":
@@ -143,8 +143,6 @@ func usage() -> String {
       --channel NAME                  stable or beta, default stable
       --manifest-url URL              override manifest URL, fallback order preserved
       --log-file PATH                 update log path
-      --check-engine-script PATH      engine compatibility script
-      --arc-binary PATH               reference Arc binary for compatibility checks
     """
     #if TESTING
     text += """
@@ -157,6 +155,8 @@ func usage() -> String {
         --test-skip-engine-compatibility
                                         skip engine compatibility verification in test builds
         --test-skip-dlopen              skip the isolated engine load check in test builds
+        --check-engine-script PATH      engine compatibility script
+        --arc-binary PATH               reference Arc binary for compatibility checks
     """
     #endif
     return text
@@ -228,9 +228,15 @@ func makeCoordinator(_ configuration: CLIConfiguration) throws -> UpdateCoordina
         http.resourceTimeout = 30
     }
     #endif
+    var checkEngineScript = defaultCheckEngineScript()
+    var arcBinary = defaultArcBinary()
+    #if TESTING
+    checkEngineScript = configuration.checkEngineScript ?? checkEngineScript
+    arcBinary = configuration.arcBinary ?? arcBinary
+    #endif
     let tools = VerificationTools(
-        checkEngineScript: configuration.checkEngineScript ?? defaultCheckEngineScript(),
-        arcBinary: configuration.arcBinary ?? defaultArcBinary(),
+        checkEngineScript: checkEngineScript,
+        arcBinary: arcBinary,
         verifyCodeSignatures: !skipSignatureVerification,
         verifyEngineCompatibility: !skipEngineCompatibility,
         performDLCheck: !skipDLLoadCheck,
