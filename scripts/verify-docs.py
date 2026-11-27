@@ -273,6 +273,16 @@ def notes_file_for(docs, notes_url, release_id):
     return docs.joinpath(*pure.parts)
 
 
+def check_manifest_endpoints(payload, channel):
+    urls = payload.get("manifest_urls")
+    expected = [
+        f"https://arc.axu.dev/update/v1/{channel}.json",
+        f"https://raw.githubusercontent.com/AdamEXu/arc-alive/pages/update/v1/{channel}.json",
+    ]
+    if not isinstance(urls, list) or len(urls) < 2 or urls[:2] != expected:
+        fail(f"manifest endpoint check failed for {channel}: first URLs must be the Cloudflare Pages URL followed by the raw pages-branch fallback")
+
+
 def check_payload_sidecar(docs, channel, envelope_path, payload_data):
     sidecar = docs / "update" / "v1" / f"{channel}.payload.json"
     if not sidecar.is_file():
@@ -379,6 +389,7 @@ def verify_docs(args):
                 fail(f"manifest expiry check failed for {channel}: expires {format_time(manifest_expires)}, less than 30 days away")
             if delegation_expiry - now < timedelta(days=120):
                 fail(f"delegation expiry check failed for {channel}: expires {format_time(delegation_expiry)}, less than 120 days away")
+        check_manifest_endpoints(payload, channel)
         check_payload_sidecar(docs, channel, envelope_path, payload_data)
         notes_path = check_notes(docs, payload)
         monotonic = compare_previous(channel, payload, delegation_version, args.previous_docs.resolve() if args.previous_docs else None)
