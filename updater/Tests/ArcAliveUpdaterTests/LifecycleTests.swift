@@ -26,8 +26,7 @@ struct LifecycleFixture {
             relaunchAppearanceTimeout: 0.05,
             supervisorHandoffTimeout: 0.3,
             relaunchRetryDelays: [0.01, 0.02],
-            relaunchRetryTimeout: 0.06,
-            stableLaunchInterval: 0.08
+            relaunchRetryTimeout: 0.06
         ))
     }
 }
@@ -630,35 +629,69 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     }
 
     @Test
-    func superviseResetsCrashCountAfterAStableLaunch() throws {
-        let fixture = try makeLifecycleFixture(name: "u5-supervise-stable-reset")
+    func superviseRollsBackALaunchThatCrashesLateAfterAnEarlierDeath() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-supervise-late-crash-loop")
         _ = try activateFixture(fixture)
         var state = try StateStore.loadState(layout: fixture.layout)
         state.activation?.launchCrashes = 1
         try StateStore.saveState(state, layout: fixture.layout)
-        let log = fixture.root.appendingPathComponent("update.log")
         let started = Date()
-        let lifecycle = UpdateLifecycle(storeRoot: fixture.store, options: LifecycleOptions(
-            logger: UpdateLogger(file: log),
-            profileDirectory: fixture.profile,
-            userStateFile: fixture.userStateFile,
-            backupRoot: fixture.backupRoot,
-            pollInterval: 0.01,
-            openArc: {},
-            processExists: { _ in
-                if Date().timeIntervalSince(started) < 0.12 { return true }
+        let output = try fixture.lifecycle(openArc: {}, processExists: { _ in
+            Date().timeIntervalSince(started) < 0.3
+        }).supervise(pid: 123)
+        requireEqual(output.result, "rolled_back")
+        requireEqual(output.reason, "two_launches_died")
+        try requireActive(fixture.layout, "Generations/1")
+    }
+
+    @Test
+    func superviseDoesNotLaunchASecondArcWhenOpenFailsButArcStarted() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-supervise-open-error-arc-running")
+        _ = try activateFixture(fixture)
+        var opens = 0
+        let output = try fixture.lifecycle(openArc: {
+            opens += 1
+            throw POSIXError(.ECONNABORTED)
+        }, processExists: { pid in
+            if pid == 124 {
                 try? UserStateStore.update(at: fixture.userStateFile) { $0.cleanExit = true }
-                return false
-            },
-            findArcProcess: { _ in nil },
-            stableLaunchInterval: 0.05
-        ))
-        let output = try lifecycle.supervise(pid: 123)
+            }
+            return false
+        }, findArcProcess: { _ in opens >= 1 ? 124 : nil }).supervise(pid: 123)
         requireEqual(output.result, "clean_exit")
-        state = try StateStore.loadState(layout: fixture.layout)
-        requireEqual(state.activation?.launchCrashes, 0)
-        let text = String(decoding: try Data(contentsOf: log), as: UTF8.self)
-        requireTrue(text.contains("reason=launch_stable"))
+        requireEqual(opens, 1)
+    }
+
+    @Test
+    func superviseNoticesASupervisedProcessThatBecameAZombie() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-supervise-zombie")
+        _ = try activateFixture(fixture)
+        var child = pid_t()
+        var argv: [UnsafeMutablePointer<CChar>?] = [strdup("/usr/bin/true"), nil]
+        requireEqual(posix_spawn(&child, "/usr/bin/true", nil, nil, &argv, environ), 0)
+        free(argv[0])
+        defer { waitpid(child, nil, 0) }
+        usleep(300_000)
+        requireEqual(kill(child, 0), 0)
+        let output = try fixture.lifecycle(openArc: {}).supervise(pid: child)
+        requireEqual(output.result, "rolled_back")
+    }
+
+    @Test
+    func rollbackAfterTwoDeathsRetriesTheReopen() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-supervise-rollback-reopen-retry")
+        _ = try activateFixture(fixture)
+        var state = try StateStore.loadState(layout: fixture.layout)
+        state.activation?.launchCrashes = 1
+        try StateStore.saveState(state, layout: fixture.layout)
+        var opens = 0
+        let output = try fixture.lifecycle(openArc: {
+            opens += 1
+            if opens == 1 { throw POSIXError(.ECONNABORTED) }
+        }, processExists: { _ in false }).supervise(pid: 123)
+        requireEqual(output.result, "rolled_back")
+        requireEqual(opens, 2)
+        try requireActive(fixture.layout, "Generations/1")
     }
 
     @Test

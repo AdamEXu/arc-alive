@@ -20,7 +20,6 @@ public struct LifecycleOptions {
     public var supervisorHandoffTimeout: TimeInterval
     public var relaunchRetryDelays: [TimeInterval]
     public var relaunchRetryTimeout: TimeInterval
-    public var stableLaunchInterval: TimeInterval
 
     public init(
         logger: UpdateLogger? = nil,
@@ -40,8 +39,7 @@ public struct LifecycleOptions {
         relaunchAppearanceTimeout: TimeInterval = 15,
         supervisorHandoffTimeout: TimeInterval = 60,
         relaunchRetryDelays: [TimeInterval] = [0.5, 1, 2, 4, 4, 4, 4, 4, 4],
-        relaunchRetryTimeout: TimeInterval = 30,
-        stableLaunchInterval: TimeInterval = 15
+        relaunchRetryTimeout: TimeInterval = 30
     ) {
         self.logger = logger
         self.now = now
@@ -61,7 +59,6 @@ public struct LifecycleOptions {
         self.supervisorHandoffTimeout = supervisorHandoffTimeout
         self.relaunchRetryDelays = relaunchRetryDelays
         self.relaunchRetryTimeout = relaunchRetryTimeout
-        self.stableLaunchInterval = stableLaunchInterval
     }
 }
 
@@ -408,7 +405,6 @@ public final class UpdateLifecycle {
         return try withExtendedLifetime(supervisorLock) {
             try UserStateStore.update(at: options.userStateFile) { $0.cleanExit = false }
             var supervised: Int32? = pid
-            var supervisedSince = options.now()
             while true {
                 if let supervised {
                     while processExists(supervised) {
@@ -418,10 +414,6 @@ public final class UpdateLifecycle {
                         }
                         if activation.commitStartedAt != nil {
                             return LifecycleOutput(command: "supervise", result: "commit_in_progress", state: state.phase, generation: activation.toGeneration)
-                        }
-                        if activation.launchCrashes > 0,
-                           options.now().timeIntervalSince(supervisedSince) >= options.stableLaunchInterval {
-                            try resetProbationLaunchCrashes(reason: "launch_stable")
                         }
                         usleep(useconds_t(max(0.01, options.pollInterval) * 1_000_000))
                     }
@@ -440,11 +432,10 @@ public final class UpdateLifecycle {
                     options.logger?.log("probation_supervision_moved", details: ["from": String(previous), "to": String(survivor)])
                     try writeSupervisedPID(survivor)
                     supervised = survivor
-                    supervisedSince = options.now()
                     continue
                 }
 
-                switch try recordProbationLaunchDeath() {
+                switch try recordProbationLaunchDeath(previous: supervised ?? pid) {
                 case .finished(let output):
                     return output
                 case .relaunch:
@@ -452,7 +443,6 @@ public final class UpdateLifecycle {
                     case .found(let next):
                         try writeSupervisedPID(next)
                         supervised = next
-                        supervisedSince = options.now()
                         continue
                     case .startedWithoutProcess:
                         if (try? RunLock(layout: layout, mode: .exclusive)) == nil {
@@ -479,7 +469,7 @@ public final class UpdateLifecycle {
         case finished(LifecycleOutput)
     }
 
-    private func recordProbationLaunchDeath() throws -> LaunchDeathOutcome {
+    private func recordProbationLaunchDeath(previous: Int32) throws -> LaunchDeathOutcome {
         let updateLock = try UpdateLock(layout: layout)
         defer { _ = updateLock }
         var state = try StateStore.loadState(layout: layout)
@@ -508,7 +498,11 @@ public final class UpdateLifecycle {
         state.rollback = rollback
         try StateStore.saveState(state, layout: layout)
         try performRollbackLocked(state: &state, rollback: rollback)
-        try openArcApplication()
+        do {
+            try openArcWithRetry(excluding: previous)
+        } catch {
+            options.logger?.log("rollback_reopen_failed", details: ["error": String(describing: error)])
+        }
         return .finished(LifecycleOutput(command: "supervise", result: "rolled_back", state: .idle, generation: rollback.toGeneration, fromGeneration: rollback.fromGeneration, toGeneration: rollback.toGeneration, releaseID: rollback.releaseID, reason: rollback.reason))
     }
 
@@ -584,6 +578,10 @@ public final class UpdateLifecycle {
         while true {
             round += 1
             for method in relaunchMethods(round: round) {
+                if let running = arcProcess(excluding: previous) {
+                    options.logger?.log("probation_relaunch_attempt", details: ["method": "none", "round": String(round), "outcome": "already_running", "pid": String(running)])
+                    return .found(running)
+                }
                 let result = scanRelaunch(method: method, excluding: previous)
                 var details = ["method": method.rawValue, "round": String(round)]
                 switch result {
@@ -614,6 +612,28 @@ public final class UpdateLifecycle {
         }
     }
 
+    private func openArcWithRetry(excluding previous: Int32?) throws {
+        let retryDeadline = options.now().addingTimeInterval(options.relaunchRetryTimeout)
+        var round = 0
+        var lastError: Error = POSIXError(.EIO)
+        while true {
+            round += 1
+            for method in relaunchMethods(round: round) {
+                if arcProcess(excluding: previous ?? 0) != nil { return }
+                do {
+                    try openArcApplication(method: method)
+                    return
+                } catch {
+                    lastError = error
+                    options.logger?.log("arc_open_attempt_failed", details: ["method": method.rawValue, "round": String(round), "error": String(describing: error)])
+                }
+            }
+            guard options.now() < retryDeadline else { throw lastError }
+            let delays = options.relaunchRetryDelays.isEmpty ? [0.5] : options.relaunchRetryDelays
+            usleep(useconds_t(max(0.01, delays[min(round - 1, delays.count - 1)]) * 1_000_000))
+        }
+    }
+
     private func relaunchMethods(round: Int) -> [ArcLaunchMethod] {
         if options.openArc != nil { return [.injected] }
         var methods: [ArcLaunchMethod] = [.openPath]
@@ -631,7 +651,10 @@ public final class UpdateLifecycle {
         while true {
             if found == nil { found = arcProcess(excluding: previous) }
             if deadline == nil, attempt.finished {
-                if let error = attempt.error { return .failed(error) }
+                if let error = attempt.error {
+                    if let found { return .found(found) }
+                    return .failed(error)
+                }
                 deadline = options.now().addingTimeInterval(options.relaunchAppearanceTimeout)
             }
             if let found, deadline != nil { return .found(found) }
@@ -751,7 +774,7 @@ public final class UpdateLifecycle {
         }
         let requestedAt = options.now()
         try UserStateStore.update(at: options.userStateFile) { $0.relaunchRequestedAt = requestedAt }
-        try openArcApplication()
+        try openArcWithRetry(excluding: waitPID)
         return LifecycleOutput(command: "relaunch", result: "relaunched")
     }
 
@@ -1410,8 +1433,12 @@ public final class UpdateLifecycle {
         if let processExists = options.processExists {
             return processExists(pid)
         }
-        if kill(pid, 0) == 0 { return true }
-        return errno == EPERM
+        guard kill(pid, 0) == 0 else { return errno == EPERM }
+        // kill(2) succeeds on an unreaped zombie; proc_pidinfo does not.
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        if proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) <= 0, errno == ESRCH { return false }
+        return true
     }
 
     private func openArcApplication(method: ArcLaunchMethod = .openPath) throws {
@@ -1436,13 +1463,45 @@ public final class UpdateLifecycle {
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw POSIXError(.ENOENT)
         }
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+        var noSignals = sigset_t()
+        var allSignals = sigset_t()
+        sigemptyset(&noSignals)
+        sigfillset(&allSignals)
+        sigdelset(&allSignals, SIGKILL)
+        sigdelset(&allSignals, SIGSTOP)
+        posix_spawnattr_setsigmask(&attributes, &noSignals)
+        posix_spawnattr_setsigdefault(&attributes, &allSignals)
+        Self.disclaimResponsibility(&attributes)
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
         var pid = pid_t()
         var argv: [UnsafeMutablePointer<CChar>?] = [strdup(executable.path), nil]
-        let status = posix_spawn(&pid, executable.path, nil, nil, &argv, environ)
+        let status = posix_spawn(&pid, executable.path, &actions, &attributes, &argv, environ)
         free(argv[0])
         guard status == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: status) ?? .EIO)
         }
+        let child = pid
+        Thread {
+            var exitStatus: Int32 = 0
+            while waitpid(child, &exitStatus, 0) < 0, errno == EINTR {}
+        }.start()
+    }
+
+    /// Without this, TCC attributes the spawned Arc to the supervisor's responsible process (the Arc that
+    /// died), as LaunchServices would not. Chromium's base::LaunchProcess uses the same private call.
+    private static func disclaimResponsibility(_ attributes: inout posix_spawnattr_t?) {
+        typealias Disclaim = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_spawnattrs_setdisclaim") else { return }
+        _ = unsafeBitCast(symbol, to: Disclaim.self)(&attributes, 1)
     }
 
     private func writeRelaunchRequest(_ request: RelaunchRequest, to url: URL) throws {
