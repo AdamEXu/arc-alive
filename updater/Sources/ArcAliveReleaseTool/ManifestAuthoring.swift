@@ -100,8 +100,8 @@ public enum ManifestAuthoring {
         return try signPayload(payloadObject, options: options)
     }
 
-    public static func update(descriptionFile: URL, existingEnvelope: URL?, delegationFile: URL, releaseKeyFile: URL, rootPublicKeys: [String], output: URL, payloadOutput: URL?, serial: UInt64?, dryRun: Bool, now: Date = Date()) throws -> ManifestSignResult {
-        let proposal = try propose(ManifestProposeOptions(descriptionFile: descriptionFile, existingEnvelope: existingEnvelope, serial: serial, issued: now, output: nil, dryRun: true))
+    public static func update(descriptionFile: URL, existingEnvelope: URL?, delegationFile: URL, releaseKeyFile: URL, rootPublicKeys: [String], output: URL, payloadOutput: URL?, serial: UInt64?, expires: Date? = nil, dryRun: Bool, now: Date = Date()) throws -> ManifestSignResult {
+        let proposal = try propose(ManifestProposeOptions(descriptionFile: descriptionFile, existingEnvelope: existingEnvelope, serial: serial, issued: now, expires: expires, output: nil, dryRun: true))
         let signOptions = ManifestSignOptions(payloadFile: descriptionFile, existingEnvelope: existingEnvelope, delegationFile: delegationFile, releaseKeyFile: releaseKeyFile, rootPublicKeys: rootPublicKeys, output: output, payloadOutput: payloadOutput, dryRun: dryRun, now: now)
         return try signPayload(proposal.payload, options: signOptions)
     }
@@ -216,8 +216,7 @@ public enum ManifestAuthoring {
         let notesFile = try requiredString(releaseInput["notes_html_file"], field: "release.notes_html_file")
         let notesURLText = try requiredString(releaseInput["notes_url"], field: "release.notes_url")
         let notesPath = resolvePath(notesFile, base: base)
-        let notes = String(decoding: try Data(contentsOf: notesPath), as: UTF8.self)
-        _ = try ReleaseNotesHTML(validating: notes)
+        let notes = try ReleaseNotesRendering.htmlFragment(from: notesPath)
         let engineSerial = try requiredUInt64(releaseInput["engine"], field: "release.engine")
         let runtimeSerial = try requiredUInt64(releaseInput["runtime"], field: "release.runtime")
         let rollout = (releaseInput["rollout_percent"] as? NSNumber)?.intValue ?? 100
@@ -277,6 +276,13 @@ public enum ManifestAuthoring {
             var asset = try requiredDictionary(entry["asset"], field: "asset")
             guard let urls = reference["urls"] as? [String], !urls.isEmpty else {
                 throw ReleaseToolError.invalidInput("\(key) entry for \(metadataPath) needs nonempty urls")
+            }
+            for urlText in urls {
+                guard let components = URLComponents(string: urlText),
+                      components.scheme?.lowercased() == "https",
+                      components.host?.lowercased() == "github.com" else {
+                    throw ReleaseToolError.invalidInput("asset URLs must be HTTPS GitHub Release URLs: \(urlText)")
+                }
             }
             asset["urls"] = urls
             entry["asset"] = asset

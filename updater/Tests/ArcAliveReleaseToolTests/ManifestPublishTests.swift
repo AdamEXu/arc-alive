@@ -180,6 +180,29 @@ import ArcAliveUpdateCore
     releaseExpectTrue(!FileManager.default.fileExists(atPath: output.path))
 }
 
+
+@Test func markdownNotesRenderIntoValidatedHTMLAndManifest() throws {
+    let root = try releaseTemporaryDirectory("markdown-notes")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let markdown = root.appendingPathComponent("notes.md")
+    try Data("""
+    # Arc Alive 2026.48.1
+
+    - Chromium **159.0.8154.34**
+    - Fixes `update` recovery
+    - [Details](https://arc.axu.dev/release-notes/2026.48.1.html)
+    """.utf8).write(to: markdown)
+    let output = root.appendingPathComponent("notes.html")
+    let result = try PublishPlanning.renderNotes(input: markdown, output: output, releaseID: "2026.48.1", dryRun: false)
+    releaseExpectEqual(result.releaseID, "2026.48.1")
+    let html = String(decoding: try Data(contentsOf: output), as: UTF8.self)
+    releaseExpectTrue(html.contains("<h1>Arc Alive 2026.48.1</h1>"))
+    releaseExpectTrue(html.contains("<strong>159.0.8154.34</strong>"))
+    releaseExpectTrue(html.contains("<code>update</code>"))
+    releaseExpectTrue(html.contains("href=\"https://arc.axu.dev/release-notes/2026.48.1.html\""))
+    _ = try ReleaseNotesHTML(validating: html)
+}
+
 struct ManifestFixture {
     var descriptionFile: URL
     var notesFile: URL

@@ -208,7 +208,9 @@ public enum ArcAliveReleaseToolCLI {
                 output: try options.requiredURL("output"),
                 payloadOutput: options.url("payload-output"),
                 serial: try optionalUInt64(options, "serial"),
-                dryRun: dryRun
+                expires: try optionalDate(options, "expires"),
+                dryRun: dryRun,
+                now: try optionalDate(options, "issued") ?? Date()
             )
             return try signOutput(result)
         case "promote", "hold":

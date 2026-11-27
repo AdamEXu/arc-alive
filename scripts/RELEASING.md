@@ -175,7 +175,7 @@ Create a small JSON file such as `release-description.json`:
 }
 ```
 
-Relative paths are resolved relative to the description file. `rollback` is normally null. When used it has the form:
+`notes_html_file` may point at either a Markdown source file or an HTML fragment in the allowed subset. Relative paths are resolved relative to the description file. `rollback` is normally null. When used it has the form:
 
 ```json
 {"from": 2026112602, "to": 2026112601}
@@ -258,11 +258,11 @@ scripts/manifest.sh promote \
 
 ## 8. Release notes
 
-Validate and copy a notes HTML file:
+Render a notes Markdown file as validated HTML. HTML input is also accepted if it already uses the allowed subset:
 
 ```sh
 scripts/release-notes.sh \
-  --input notes/2026.48.1.html \
+  --input notes/2026.48.1.md \
   --release-id 2026.48.1 \
   --output release-notes/2026.48.1.html
 ```
