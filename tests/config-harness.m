@@ -12,6 +12,7 @@ void KAInstallFirestore(void) {}
 void KAInstallFlags(void) {}
 void KAInstallUpdates(void) {}
 void KAInstallBundleHygiene(void) {}
+void KAInstallImportCleanup(void) {}
 
 int main(int argc, char **argv) {
     @autoreleasepool {

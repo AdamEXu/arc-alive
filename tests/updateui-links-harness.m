@@ -25,6 +25,7 @@ void KAInstallFirestore(void) {}
 void KAInstallFlags(void) {}
 void KAInstallUpdates(void) {}
 void KAInstallBundleHygiene(void) {}
+void KAInstallImportCleanup(void) {}
 
 @interface LoadParams : NSObject
 @property(strong) NSURL *url;
