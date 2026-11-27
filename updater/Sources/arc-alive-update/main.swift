@@ -339,12 +339,17 @@ func makeInstaller(_ configuration: CLIConfiguration) throws -> StoreInstaller {
 
 
 func makeLifecycle(_ configuration: CLIConfiguration) throws -> UpdateLifecycle {
+    let parts = try makeVerificationParts(configuration)
     var options = LifecycleOptions(
         logger: UpdateLogger(file: configuration.logFile),
         profileDirectory: configuration.profileDirectory,
         userStateFile: configuration.userStateFile,
         backupRoot: configuration.backupRoot,
-        arcApplication: configuration.arcApplication
+        arcApplication: configuration.arcApplication,
+        channel: configuration.channel,
+        manifestURLs: configuration.manifestURLs.isEmpty ? nil : configuration.manifestURLs,
+        rootKeys: parts.rootKeys,
+        http: parts.http
     )
     #if TESTING
     if let openExecutable = configuration.openExecutable {

@@ -186,6 +186,7 @@ public struct ReleaseDescriptor: Equatable, Sendable {
     public let engineSerial: UInt64
     public let runtimeSerial: UInt64
     public let rolloutPercent: Int
+    public let rolloutAppliesToManualChecks: Bool
     public let critical: Bool
     public let build: UInt64
     public let title: String

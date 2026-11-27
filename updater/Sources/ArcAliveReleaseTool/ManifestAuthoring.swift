@@ -68,6 +68,14 @@ public struct ManifestSignResult {
     public let signerKeyID: String
     public let dryRun: Bool
     public let warnings: [String]
+    public let rolloutPercent: Int
+    public let rolloutAppliesToManualChecks: Bool
+    public let engineSerial: UInt64
+    public let runtimeSerial: UInt64
+    public let holds: [UInt64]
+    public let rollback: [String: UInt64]?
+    public let delegationVersion: UInt64
+    public let expires: Date
 }
 
 struct ExistingManifestInfo {
@@ -220,7 +228,15 @@ public enum ManifestAuthoring {
             releaseID: verified.manifest.release.id,
             signerKeyID: verified.signerKeyID,
             dryRun: options.dryRun,
-            warnings: warnings
+            warnings: warnings,
+            rolloutPercent: verified.manifest.release.rolloutPercent,
+            rolloutAppliesToManualChecks: verified.manifest.release.rolloutAppliesToManualChecks,
+            engineSerial: verified.manifest.release.engineSerial,
+            runtimeSerial: verified.manifest.release.runtimeSerial,
+            holds: verified.manifest.holds,
+            rollback: verified.manifest.rollback.map { ["from": $0.from, "to": $0.to] },
+            delegationVersion: verified.delegation.version,
+            expires: verified.manifest.expires
         )
     }
 
@@ -243,7 +259,19 @@ public enum ManifestAuthoring {
         }
         let rollout = try StrictValue.rolloutPercent(releaseInput["rollout_percent"], field: "release.rollout_percent")
         let critical = try StrictValue.optionalBool(releaseInput["critical"], field: "release.critical", default: false)
-        let holds = try StrictValue.serialList(description["holds"], field: "holds")
+        let rolloutAppliesToManualChecks = try StrictValue.optionalBool(releaseInput["rollout_applies_to_manual_checks"], field: "release.rollout_applies_to_manual_checks", default: false)
+        var holds = try StrictValue.serialList(description["holds"], field: "holds")
+        if let existing {
+            for serial in try StrictValue.serialList(existing.payload["holds"], field: "existing holds") where !holds.contains(serial) {
+                holds.append(serial)
+            }
+            if try StrictValue.optionalBool(description["clear_holds"], field: "clear_holds", default: false) {
+                holds = try StrictValue.serialList(description["holds"], field: "holds")
+            }
+            let removed = try StrictValue.serialList(description["remove_holds"], field: "remove_holds")
+            holds.removeAll { removed.contains($0) }
+            holds.sort()
+        }
         let serial = try safeSerial(requested: requestedSerial, existing: existing?.serial ?? 0, now: issued)
         if let existing {
             guard existing.channel == channel else {
@@ -271,6 +299,7 @@ public enum ManifestAuthoring {
             "engine": engineSerial,
             "runtime": runtimeSerial,
             "rollout_percent": rollout,
+            "rollout_applies_to_manual_checks": rolloutAppliesToManualChecks,
             "critical": critical
         ]
         let expiry = expires ?? issued.addingTimeInterval(60 * 24 * 60 * 60)
@@ -287,7 +316,7 @@ public enum ManifestAuthoring {
             "engines": engineEntries,
             "runtimes": runtimeEntries,
             "holds": holds,
-            "rollback": description["rollback"] ?? NSNull()
+            "rollback": description.keys.contains("rollback") ? (description["rollback"] ?? NSNull()) : (existing?.payload["rollback"] ?? NSNull())
         ]
     }
 

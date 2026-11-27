@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import ArcAliveUpdateCore
 
 public struct LifecycleOptions {
     public var logger: UpdateLogger?
@@ -20,6 +21,12 @@ public struct LifecycleOptions {
     public var supervisorHandoffTimeout: TimeInterval
     public var relaunchRetryDelays: [TimeInterval]
     public var relaunchRetryTimeout: TimeInterval
+    public var channel: String
+    public var manifestURLs: [String]?
+    public var rootKeys: [Ed25519PublicKey]
+    public var http: HTTPClientOptions
+    public var stagedManifestRefreshAge: TimeInterval
+    public var automaticMinimumInterval: TimeInterval
 
     public init(
         logger: UpdateLogger? = nil,
@@ -39,7 +46,13 @@ public struct LifecycleOptions {
         relaunchAppearanceTimeout: TimeInterval = 15,
         supervisorHandoffTimeout: TimeInterval = 60,
         relaunchRetryDelays: [TimeInterval] = [0.5, 1, 2, 4, 4, 4, 4, 4, 4],
-        relaunchRetryTimeout: TimeInterval = 30
+        relaunchRetryTimeout: TimeInterval = 30,
+        channel: String = "stable",
+        manifestURLs: [String]? = nil,
+        rootKeys: [Ed25519PublicKey] = TrustAnchors.production,
+        http: HTTPClientOptions = HTTPClientOptions(),
+        stagedManifestRefreshAge: TimeInterval = 4 * 3_600,
+        automaticMinimumInterval: TimeInterval = 3_600
     ) {
         self.logger = logger
         self.now = now
@@ -59,6 +72,12 @@ public struct LifecycleOptions {
         self.supervisorHandoffTimeout = supervisorHandoffTimeout
         self.relaunchRetryDelays = relaunchRetryDelays
         self.relaunchRetryTimeout = relaunchRetryTimeout
+        self.channel = channel
+        self.manifestURLs = manifestURLs
+        self.rootKeys = rootKeys
+        self.http = http
+        self.stagedManifestRefreshAge = stagedManifestRefreshAge
+        self.automaticMinimumInterval = automaticMinimumInterval
     }
 }
 
@@ -231,7 +250,19 @@ public final class UpdateLifecycle {
         guard activeGeneration != stagedGeneration else {
             throw UpdaterError.invalidStore("staged generation \(stagedGeneration) is already active")
         }
-        let target = try validateGeneration(stagedGeneration, requireExternalCapability: true)
+        var target = try validateGeneration(stagedGeneration, requireExternalCapability: true)
+        if options.now().timeIntervalSince(target.createdAt) >= options.stagedManifestRefreshAge {
+            try refreshManifestBeforeActivation(state: &state, generation: stagedGeneration)
+            state = try StateStore.loadState(layout: layout)
+            guard state.phase == .staged, state.stagedGeneration == stagedGeneration else {
+                return LifecycleOutput(command: "activate", result: "no_staged_update", state: state.phase, generation: stagedGeneration, reason: "staged_generation_changed")
+            }
+            target = try validateGeneration(stagedGeneration, requireExternalCapability: true)
+        }
+        if let heldSerial = try heldSerialForActivation(state: &state, target: target) {
+            discardHeldGenerationForActivation(stagedGeneration, heldSerial: heldSerial, metadata: target, state: &state)
+            return LifecycleOutput(command: "activate", result: "discarded", state: .idle, generation: stagedGeneration, releaseID: state.stagedReleaseID ?? target.releaseID, reason: "held")
+        }
         let current = try validateGeneration(activeGeneration, requireExternalCapability: false)
         if target.engineSerial != current.engineSerial {
             do {
@@ -1134,6 +1165,126 @@ public final class UpdateLifecycle {
         return number
     }
 
+    private func activationManifestURLs(state: UpdateState) -> [String] {
+        if let override = options.manifestURLs, !override.isEmpty { return override }
+        if let stored = state.channels[options.channel]?.manifestURLs, !stored.isEmpty {
+            return UpdaterOptions.appendingCompiledInManifestURLs(to: stored, channel: options.channel)
+        }
+        if !options.manifestURLs.isNilOrEmpty { return options.manifestURLs ?? [] }
+        return UpdateEndpoints.compiledInManifestURLs(channel: options.channel)
+    }
+
+    private func refreshManifestBeforeActivation(state: inout UpdateState, generation: Int) throws {
+        let urls = activationManifestURLs(state: state)
+        guard !urls.isEmpty else { return }
+        if let lastNetwork = state.lastNetworkCheckAt,
+           options.now().timeIntervalSince(lastNetwork) < options.automaticMinimumInterval {
+            options.logger?.log("activation_manifest_refresh_skipped", details: ["reason": "one_hour_rule", "generation": String(generation)])
+            return
+        }
+        state.lastNetworkCheckAt = options.now()
+        try StateStore.saveState(state, layout: layout)
+        let client = HTTPClient(options: options.http)
+        var fetched: FetchedData?
+        var fetchError: Error?
+        let semaphore = DispatchSemaphore(value: 0)
+        Task {
+            do {
+                fetched = try await client.fetchManifest(urls: urls, cacheFile: layout.manifestCacheFile, channel: options.channel)
+            } catch {
+                fetchError = error
+            }
+            semaphore.signal()
+        }
+        semaphore.wait()
+        guard let fetched else {
+            options.logger?.log("activation_manifest_refresh_failed", details: ["generation": String(generation), "error": fetchError.map { String(describing: $0) } ?? "unknown"])
+            return
+        }
+        do {
+            let channelState = state.channels[options.channel] ?? ChannelTrustState()
+            let verified = try ManifestVerifier(rootKeys: options.rootKeys).verify(
+                envelopeData: fetched.data,
+                context: VerificationContext(
+                    now: options.now(),
+                    channel: options.channel,
+                    highestAcceptedManifestSerial: channelState.highestManifestSerial,
+                    highestAcceptedDelegationVersion: channelState.highestDelegationVersion
+                )
+            )
+            client.recordAcceptedManifest(fetched, cacheFile: layout.manifestCacheFile, channel: options.channel)
+            var updated = channelState
+            updated.highestManifestSerial = max(updated.highestManifestSerial, verified.manifest.serial)
+            updated.highestDelegationVersion = max(updated.highestDelegationVersion, verified.delegation.version)
+            updated.lastAcceptedManifestAt = options.now()
+            updated.manifestURLs = verified.manifest.manifestURLs
+            state.channels[options.channel] = updated
+            try StateStore.saveState(state, layout: layout)
+            options.logger?.log("activation_manifest_refreshed", details: ["generation": String(generation), "serial": String(verified.manifest.serial)])
+        } catch {
+            options.logger?.log("activation_manifest_refresh_rejected", details: ["generation": String(generation), "error": String(describing: error)])
+        }
+    }
+
+    private func verifiedCachedManifestForActivation(state: UpdateState) throws -> VerifiedManifest? {
+        let urls = activationManifestURLs(state: state)
+        guard let first = urls.first else { return nil }
+        let client = HTTPClient(options: options.http)
+        guard let cached = client.cachedManifest(url: first, cacheFile: layout.manifestCacheFile, channel: options.channel) else { return nil }
+        let channelState = state.channels[options.channel] ?? ChannelTrustState()
+        return try ManifestVerifier(rootKeys: options.rootKeys).verify(
+            envelopeData: cached.data,
+            context: VerificationContext(
+                now: options.now(),
+                channel: options.channel,
+                highestAcceptedManifestSerial: channelState.highestManifestSerial,
+                highestAcceptedDelegationVersion: channelState.highestDelegationVersion
+            )
+        )
+    }
+
+    private func heldSerialForActivation(state: inout UpdateState, target: GenerationMetadata) throws -> UInt64? {
+        guard let verified = try? verifiedCachedManifestForActivation(state: state) else { return nil }
+        if verified.manifest.holds.contains(target.engineSerial) { return target.engineSerial }
+        if verified.manifest.holds.contains(target.runtimeSerial) { return target.runtimeSerial }
+        if verified.manifest.rollback?.from == target.engineSerial { return target.engineSerial }
+        return nil
+    }
+
+    private func discardHeldGenerationForActivation(_ number: Int, heldSerial: UInt64, metadata: GenerationMetadata, state: inout UpdateState) {
+        if metadata.engineSerial == heldSerial, !state.quarantinedEngineSerials.contains(heldSerial) {
+            state.quarantinedEngineSerials.append(heldSerial)
+            state.quarantinedEngineSerials.sort()
+        }
+        if metadata.runtimeSerial == heldSerial, !state.quarantinedRuntimeSerials.contains(heldSerial) {
+            state.quarantinedRuntimeSerials.append(heldSerial)
+            state.quarantinedRuntimeSerials.sort()
+        }
+        try? FileManager.default.removeItem(at: layout.generationDirectory(number))
+        state.phase = .idle
+        state.stagedGeneration = nil
+        state.stagedReleaseID = nil
+        state.availableUpdate = nil
+        state.lastResult = "no_update"
+        state.lastError = "held"
+        try? StateStore.saveState(state, layout: layout)
+        discardActivationArtifactIfUnreferenced(kind: .engine, serial: metadata.engineSerial)
+        discardActivationArtifactIfUnreferenced(kind: .runtime, serial: metadata.runtimeSerial)
+        options.logger?.log("held_staged_generation_discarded", details: ["generation": String(number), "serial": String(heldSerial), "at": "activation"])
+    }
+
+    private func discardActivationArtifactIfUnreferenced(kind: ArtifactKind, serial: UInt64) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: layout.generationsDirectory.path) else { return }
+        for name in names where Int(name) != nil {
+            let generation = layout.generationsDirectory.appendingPathComponent(name)
+            guard let metadata = try? StateStore.loadGenerationMetadata(at: generation.appendingPathComponent("generation.json")) else { continue }
+            if kind == .engine, metadata.engineSerial == serial { return }
+            if kind == .runtime, metadata.runtimeSerial == serial { return }
+        }
+        let directory = kind == .engine ? layout.engineDirectory(serial: serial) : layout.runtimeDirectory(serial: serial)
+        try? FileManager.default.removeItem(at: directory)
+    }
+
     private func validateGeneration(_ number: Int, requireExternalCapability: Bool) throws -> GenerationMetadata {
         guard number > 0 else {
             throw UpdaterError.invalidStore("invalid generation \(number)")
@@ -1564,5 +1715,15 @@ private final class ArcOpenAttempt: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return failure
+    }
+}
+
+
+private extension Optional where Wrapped == [String] {
+    var isNilOrEmpty: Bool {
+        switch self {
+        case .none: true
+        case .some(let values): values.isEmpty
+        }
     }
 }

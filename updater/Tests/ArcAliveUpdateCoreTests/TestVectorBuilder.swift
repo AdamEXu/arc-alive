@@ -144,6 +144,7 @@ enum TestVectors {
         releaseEngine: UInt64 = engineSerial,
         releaseRuntime: UInt64 = runtimeSerial,
         rolloutPercent: Int = 100,
+        rolloutAppliesToManualChecks: Bool = false,
         critical: Bool = false,
         engines: [[String: Any]]? = nil,
         runtimes: [[String: Any]]? = nil,
@@ -164,6 +165,7 @@ enum TestVectors {
                 "engine": releaseEngine,
                 "runtime": releaseRuntime,
                 "rollout_percent": rolloutPercent,
+                "rollout_applies_to_manual_checks": rolloutAppliesToManualChecks,
                 "critical": critical
             ],
             "engines": engines ?? [engine()],

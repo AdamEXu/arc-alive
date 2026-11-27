@@ -277,6 +277,7 @@ public struct ManifestVerifier: Sendable {
                 engineSerial: raw.release.engine,
                 runtimeSerial: raw.release.runtime,
                 rolloutPercent: raw.release.rolloutPercent,
+                rolloutAppliesToManualChecks: raw.release.rolloutAppliesToManualChecks ?? false,
                 critical: raw.release.critical,
                 build: releaseDisplay.build,
                 title: releaseDisplay.title,
@@ -597,6 +598,7 @@ private struct RawRelease: Decodable {
     let engine: UInt64
     let runtime: UInt64
     let rolloutPercent: Int
+    let rolloutAppliesToManualChecks: Bool?
     let critical: Bool
 
     enum CodingKeys: String, CodingKey {
@@ -608,6 +610,7 @@ private struct RawRelease: Decodable {
         case engine
         case runtime
         case rolloutPercent = "rollout_percent"
+        case rolloutAppliesToManualChecks = "rollout_applies_to_manual_checks"
         case critical
     }
 }

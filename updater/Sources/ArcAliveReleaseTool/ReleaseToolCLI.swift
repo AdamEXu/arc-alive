@@ -263,7 +263,15 @@ public enum ArcAliveReleaseToolCLI {
             "signer_keyid": result.signerKeyID,
             "dry_run": result.dryRun,
             "client_equivalent_verification": true,
-            "warnings": result.warnings
+            "warnings": result.warnings,
+            "rollout_percent": result.rolloutPercent,
+            "rollout_applies_to_manual_checks": result.rolloutAppliesToManualChecks,
+            "engine": result.engineSerial,
+            "runtime": result.runtimeSerial,
+            "holds": result.holds,
+            "rollback": result.rollback ?? NSNull(),
+            "delegation_version": result.delegationVersion,
+            "expires": RFC3339.format(result.expires)
         ])
     }
 
@@ -292,7 +300,6 @@ public enum ArcAliveReleaseToolCLI {
             let options = try CLIParser.parse(rest, valueOptions: ["envelope", "payload", "notes-html", "asset", "output-dir", "root-public-key"], flagOptions: ["dry-run"])
             try CLIParser.requireNoPositional(options)
             let assets = options.allValues("asset").map { URL(fileURLWithPath: $0) }
-            guard !assets.isEmpty else { throw ReleaseToolError.usage("publish plan requires at least one --asset") }
             let result = try PublishPlanning.plan(
                 envelope: try options.requiredURL("envelope"),
                 payload: options.url("payload"),

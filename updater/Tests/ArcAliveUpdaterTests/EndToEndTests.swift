@@ -667,6 +667,48 @@ final class EventCollector: @unchecked Sendable {
     }
 
     @Test
+    func activationDiscardsStagedGenerationHeldByNewestCachedManifest() async throws {
+        let fixture = try makeEndToEndFixture(name: "activation-held")
+        defer { fixture.server.stop() }
+        let first = try await fixture.coordinator().check(manual: true)
+        requireEqual(first.result, "staged")
+        let layout = StoreLayout(root: fixture.store)
+        requireTrue(FileManager.default.fileExists(atPath: layout.generationDirectory(2).path))
+
+        let heldEnvelope = try fixture.manifestData(serial: 2_026_112_603, holds: [2_026_112_601])
+        var cache = ManifestCache()
+        cache.channels["stable"] = ManifestChannelCache(body: heldEnvelope)
+        try JSONEncoder().encode(cache).write(to: layout.manifestCacheFile)
+        var state = try StateStore.loadState(layout: layout)
+        state.channels["stable"] = ChannelTrustState(highestManifestSerial: 2_026_112_603, highestDelegationVersion: 1)
+        try StateStore.saveState(state, layout: layout)
+
+        let profile = fixture.root.appendingPathComponent("ActivationProfile", isDirectory: true)
+        let support = fixture.root.appendingPathComponent("ActivationSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: profile.appendingPathComponent("Default/Network"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        var http = HTTPClientOptions(allowInsecureLocalhost: true)
+        http.requestTimeout = 1
+        let lifecycle = UpdateLifecycle(storeRoot: fixture.store, options: LifecycleOptions(
+            profileDirectory: profile,
+            userStateFile: support.appendingPathComponent("user-state.json"),
+            backupRoot: support.appendingPathComponent("Profile Backups", isDirectory: true),
+            channel: "stable",
+            manifestURLs: [fixture.manifestURL],
+            rootKeys: fixture.keys.rootAnchors,
+            http: http,
+            stagedManifestRefreshAge: 365 * 86400
+        ))
+        let output = try lifecycle.activate()
+        requireEqual(output.result, "discarded")
+        requireEqual(output.reason, "held")
+        requireTrue(!FileManager.default.fileExists(atPath: layout.generationDirectory(2).path))
+        let finalState = try StateStore.loadState(layout: layout)
+        requireEqual(finalState.phase, .idle)
+        requireTrue(finalState.quarantinedEngineSerials.contains(2_026_112_601))
+    }
+
+    @Test
     func cancelledDownloadKeepsTransactionAndNextCheckResumes() async throws {
         let fixture = try makeEndToEndFixture(name: "cancel-resume")
         defer { fixture.server.stop() }

@@ -122,6 +122,83 @@ import ArcAliveUpdateCore
     releaseExpectEqual(release["rollout_percent"] as? Int, 10)
 }
 
+@Test func manifestUpdateCarriesForwardHoldsAndRollbackUnlessExplicitlyRemoved() throws {
+    let root = try releaseTemporaryDirectory("manifest-carry-forward")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let fixture = try makeManifestFixture(root: root)
+    let first = root.appendingPathComponent("carry-first.json")
+    _ = try ManifestAuthoring.update(
+        descriptionFile: fixture.descriptionFile,
+        existingEnvelope: nil,
+        delegationFile: fixture.delegationFile,
+        releaseKeyFile: fixture.releaseKeyFile,
+        rootPublicKeys: fixture.rootPublicKeys,
+        output: first,
+        payloadOutput: nil,
+        serial: 500,
+        dryRun: false,
+        now: Date(),
+        initialRelease: true
+    )
+    let held = root.appendingPathComponent("carry-held.json")
+    _ = try ManifestAuthoring.mutate(
+        existingEnvelope: first,
+        delegationFile: fixture.delegationFile,
+        releaseKeyFile: fixture.releaseKeyFile,
+        rootPublicKeys: fixture.rootPublicKeys,
+        output: held,
+        payloadOutput: nil,
+        rolloutPercent: nil,
+        holdSerials: [fixture.engineSerial],
+        channel: nil,
+        serial: 501,
+        dryRun: false,
+        now: Date()
+    )
+    let object = try jsonObject(at: fixture.descriptionFile)
+    var rewritten = object
+    var release = try releaseRequire(rewritten["release"] as? [String: Any])
+    release["sequence"] = 2
+    rewritten["release"] = release
+    rewritten.removeValue(forKey: "holds")
+    rewritten.removeValue(forKey: "rollback")
+    let description = root.appendingPathComponent("carry-description.json")
+    try JSONSerialization.data(withJSONObject: rewritten, options: [.sortedKeys]).write(to: description)
+    let second = root.appendingPathComponent("carry-second.json")
+    let result = try ManifestAuthoring.update(
+        descriptionFile: description,
+        existingEnvelope: held,
+        delegationFile: fixture.delegationFile,
+        releaseKeyFile: fixture.releaseKeyFile,
+        rootPublicKeys: fixture.rootPublicKeys,
+        output: second,
+        payloadOutput: nil,
+        serial: nil,
+        dryRun: true,
+        now: Date()
+    )
+    releaseExpectEqual(result.holds, [fixture.engineSerial])
+    releaseExpectEqual(result.rolloutPercent, 35)
+    releaseExpectEqual(result.delegationVersion, 1)
+
+    rewritten["remove_holds"] = [fixture.engineSerial]
+    rewritten["rollback"] = NSNull()
+    try JSONSerialization.data(withJSONObject: rewritten, options: [.sortedKeys]).write(to: description)
+    let removed = try ManifestAuthoring.update(
+        descriptionFile: description,
+        existingEnvelope: held,
+        delegationFile: fixture.delegationFile,
+        releaseKeyFile: fixture.releaseKeyFile,
+        rootPublicKeys: fixture.rootPublicKeys,
+        output: second,
+        payloadOutput: nil,
+        serial: nil,
+        dryRun: true,
+        now: Date()
+    )
+    releaseExpectEqual(removed.holds, [])
+}
+
 @Test func publishPlanWritesPagesLayoutAndDryRunWritesNothing() throws {
     let root = try releaseTemporaryDirectory("publish-plan")
     defer { try? FileManager.default.removeItem(at: root) }

@@ -180,7 +180,8 @@ public enum UpdateEvaluator {
         }
 
         let bucket = Rollout.bucket(installID: context.installID, releaseID: manifest.release.id)
-        if context.checkKind == .automatic, bucket >= manifest.release.rolloutPercent {
+        let rolloutApplies = context.checkKind == .automatic || manifest.release.rolloutAppliesToManualChecks
+        if rolloutApplies, bucket >= manifest.release.rolloutPercent {
             return .noUpdate(.outsideRollout(bucket: bucket, percent: manifest.release.rolloutPercent))
         }
 

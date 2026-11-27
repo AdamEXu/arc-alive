@@ -106,6 +106,13 @@ import Testing
         guard case .update = manualAtZero else {
             return recordFailure("expected manual update at zero rollout, got \(manualAtZero)")
         }
+
+
+        let manualRestricted = try evaluate(
+            manifest: TestVectors.manifestPayload(rolloutPercent: 0, rolloutAppliesToManualChecks: true),
+            context: clientContext(checkKind: .manual)
+        )
+        expectEqual(manualRestricted, .noUpdate(.outsideRollout(bucket: 59, percent: 0)))
     }
 
     @Test
