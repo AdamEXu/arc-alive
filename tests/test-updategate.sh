@@ -248,7 +248,7 @@ commands = [line.split("\t", 1)[0] for line in lines]
 assert commands.count("backup-profile") == 2, lines
 assert commands[-1] == "rollback", lines
 assert pathlib.Path(root / "store/Active").readlink().as_posix() == "Generations/1"
-assert set(document["cleared_relaunch_keys"]) == {"softwareUpdaterWillRelaunchApp", "automaticUpdateWillRelaunchApp"}
+assert document["cleared_relaunch_keys"] == ["softwareUpdaterWillRelaunchApp"], document["cleared_relaunch_keys"]
 PY
 
 S="$TMPBASE/other-account"; mkdir -p "$S"

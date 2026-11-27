@@ -41,6 +41,7 @@ enum {
 };
 
 static int gRunLockDescriptor = -1;
+static BOOL gNativeUI;
 static BOOL gRunLockAdopted;
 static NSString *gGateStoreRoot;
 static BOOL gGateOwner;
@@ -557,20 +558,20 @@ static NSString *KAHelperForRoot(NSString *root, NSString *generation) {
     return @(resolvedHelper);
 }
 
-static pid_t KASpawnHelperAt(NSString *helper, NSString *root, NSArray *command, BOOL detached, NSData **stdoutData) {
+static pid_t KAStartHelperProcess(NSString *helper, NSString *root, NSArray *command, BOOL newSession, BOOL captureOutput, int *outputFD) {
     if (!helper) return KAHelperSpawnFailed;
     NSArray *arguments = KAUpdateHelperArguments(command, root);
-    int inputPipe[2] = {-1, -1};
-    if (!detached) {
-        if (pipe(inputPipe) != 0) return KAHelperSpawnFailed;
-        fcntl(inputPipe[0], F_SETFD, FD_CLOEXEC);
-        fcntl(inputPipe[1], F_SETFD, FD_CLOEXEC);
+    int outputPipe[2] = {-1, -1};
+    if (captureOutput) {
+        if (pipe(outputPipe) != 0) return KAHelperSpawnFailed;
+        fcntl(outputPipe[0], F_SETFD, FD_CLOEXEC);
+        fcntl(outputPipe[1], F_SETFD, FD_CLOEXEC);
     }
 
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
     short flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
-    if (detached) flags |= POSIX_SPAWN_SETSID;
+    if (newSession) flags |= POSIX_SPAWN_SETSID;
     posix_spawnattr_setflags(&attributes, flags);
     sigset_t noSignals;
     sigset_t allSignals;
@@ -583,10 +584,10 @@ static pid_t KASpawnHelperAt(NSString *helper, NSString *root, NSArray *command,
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-    if (detached) {
-        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    if (captureOutput) {
+        posix_spawn_file_actions_adddup2(&actions, outputPipe[1], STDOUT_FILENO);
     } else {
-        posix_spawn_file_actions_adddup2(&actions, inputPipe[1], STDOUT_FILENO);
+        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
     }
     posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
 
@@ -600,12 +601,20 @@ static pid_t KASpawnHelperAt(NSString *helper, NSString *root, NSArray *command,
     posix_spawnattr_destroy(&attributes);
     KAUpdateFreeArguments(argv);
     free(environment);
-    if (!detached) close(inputPipe[1]);
+    if (captureOutput) close(outputPipe[1]);
     if (rc != 0) {
-        if (!detached) close(inputPipe[0]);
+        if (captureOutput) close(outputPipe[0]);
         KALog(@"update gate: could not spawn %@ (%d)", helper, rc);
         return KAHelperSpawnFailed;
     }
+    if (outputFD) *outputFD = captureOutput ? outputPipe[0] : -1;
+    return pid;
+}
+
+static pid_t KASpawnHelperAt(NSString *helper, NSString *root, NSArray *command, BOOL detached, NSData **stdoutData) {
+    int outputFD = -1;
+    pid_t pid = KAStartHelperProcess(helper, root, command, detached, !detached, &outputFD);
+    if (pid <= 0) return pid;
 
     if (detached) {
         KAWatchDetachedChild(pid);
@@ -613,8 +622,8 @@ static pid_t KASpawnHelperAt(NSString *helper, NSString *root, NSArray *command,
     }
 
     NSMutableData *output = [NSMutableData data];
-    int result = KAWaitForHelper(pid, inputPipe[0], KAHelperTimeout(command.firstObject), output);
-    close(inputPipe[0]);
+    int result = KAWaitForHelper(pid, outputFD, KAHelperTimeout(command.firstObject), output);
+    close(outputFD);
     if (stdoutData) *stdoutData = [output copy];
     return result;
 }
@@ -716,15 +725,19 @@ static BOOL KAUpdateAutomaticChecksEnabled(void) {
     return ![enabled isKindOfClass:[NSNumber class]] || [enabled boolValue];
 }
 
-static void KASpawnAutomaticCheck(NSString *root) {
-    NSMutableArray *command = [NSMutableArray arrayWithArray:@[ @"check", @"--kind", @"automatic", @"--channel", KAUpdateChannel() ]];
+NSArray *KAUpdateCheckCommand(NSString *kind) {
+    NSMutableArray *command = [NSMutableArray arrayWithArray:@[ @"check", @"--kind", kind, @"--channel", KAUpdateChannel() ]];
     id urls = KAConfigValue(@"updates.manifestURLs");
     if ([urls isKindOfClass:[NSArray class]]) {
         for (NSString *url in urls) {
             if ([url isKindOfClass:[NSString class]] && url.length) [command addObjectsFromArray:@[ @"--manifest-url", url ]];
         }
     }
-    if (!KASpawnDetachedHelper(root, command)) KALog(@"update gate: automatic check did not start");
+    return command;
+}
+
+static void KASpawnAutomaticCheck(NSString *root) {
+    if (!KASpawnDetachedHelper(root, KAUpdateCheckCommand(@"automatic"))) KALog(@"update gate: automatic check did not start");
 }
 
 static void KAInstallAutomaticCheckTimer(NSString *root) {
@@ -776,7 +789,7 @@ static void KAInstallLifecycle(NSString *root, BOOL owner) {
     [center addObserverForName:@"NSApplicationWillTerminateNotification" object:nil queue:nil usingBlock:^(NSNotification *note) {
         KAWriteCleanExit();
     }];
-    KAInstallAutomaticCheckTimer(root);
+    if (!gNativeUI) KAInstallAutomaticCheckTimer(root);
 }
 
 static BOOL KANumberEqual(id left, id right) {
@@ -876,7 +889,9 @@ static BOOL KABackupResultUsable(NSDictionary *output) {
 }
 
 static void KAClearArcRelaunchKeys(void) {
-    NSArray *keys = @[ @"softwareUpdaterWillRelaunchApp", @"automaticUpdateWillRelaunchApp" ];
+    // Arc resets automaticUpdateWillRelaunchApp itself at launch; only this key
+    // would announce "Arc Updated!" for an update that was rolled back.
+    NSArray *keys = @[ @"softwareUpdaterWillRelaunchApp" ];
 #ifdef KA_UPDATE_GATE_TESTING
     if (!gTestClearedRelaunchKeys) gTestClearedRelaunchKeys = [NSMutableArray array];
     [gTestClearedRelaunchKeys addObjectsFromArray:keys];
@@ -994,21 +1009,64 @@ void KAInstallUpdateGate(void) {
     KAUpdateGateRun(KAUpdateRoot());
 }
 
-void KAUpdateRelaunchAndQuit(void) {
-    NSString *root = gGateStoreRoot ?: KAUpdateRoot();
-    if (!gGateOwner) return;
+void KAUpdateGateSetNativeUI(BOOL native) {
+    gNativeUI = native;
+}
+
+void KAUpdateStartMinimalChecks(void) {
+    if (!gGateOwner || !gGateStoreRoot || !gLifecycleInstalled) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        KAInstallAutomaticCheckTimer(gGateStoreRoot);
+    });
+}
+
+NSString *KAUpdateGateStoreRoot(void) {
+    return gGateStoreRoot;
+}
+
+BOOL KAUpdateGateIsOwner(void) {
+    return gGateOwner;
+}
+
+pid_t KAUpdateSpawnEventHelper(NSArray *command, int *outputFD) {
+    NSString *root = gGateStoreRoot;
+    if (!gGateOwner || !root) return KAHelperSpawnFailed;
+    return KAStartHelperProcess(KAHelperForRoot(root, nil), root, command, YES, YES, outputFD);
+}
+
+BOOL KAUpdateSpawnRelaunchWaiter(void) {
+    NSString *root = gGateStoreRoot;
+    if (!gGateOwner || !root) return NO;
     NSString *pid = [NSString stringWithFormat:@"%d", getpid()];
     if (!KASpawnDetachedHelper(root, @[ @"relaunch", @"--wait-pid", pid ])) {
         KALog(@"update gate: relaunch helper did not start");
-        return;
+        return NO;
     }
-    Class applicationClass = objc_getClass("NSApplication");
-    if (!applicationClass) return;
-    id application = ((id (*)(id, SEL))objc_msgSend)(applicationClass, @selector(sharedApplication));
-    if (!application) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        ((void (*)(id, SEL, id))objc_msgSend)(application, @selector(terminate:), nil);
-    });
+    return YES;
+}
+
+BOOL KAUpdateHelperLockBusy(void) {
+    NSString *root = gGateStoreRoot;
+    if (!root) return NO;
+    NSString *path = [root stringByAppendingPathComponent:@"Staging/update.lock"];
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return NO;
+    BOOL busy = NO;
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+        flock(fd, LOCK_UN);
+    } else {
+        busy = errno == EWOULDBLOCK;
+    }
+    close(fd);
+    return busy;
+}
+
+NSDictionary *KAUpdateReadUserState(void) {
+    return KASanitizedUserState(KAReadJSONFile(KAUpdateUserStateFile()));
+}
+
+BOOL KAUpdateMutateUserState(BOOL (^mutator)(NSMutableDictionary *state)) {
+    return KAUpdateUserState(mutator);
 }
 
 #ifdef KA_UPDATE_GATE_TESTING
