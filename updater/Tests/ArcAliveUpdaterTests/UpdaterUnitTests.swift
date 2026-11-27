@@ -127,8 +127,11 @@ import ArcAliveUpdateCore
             runtimes: [ManifestFactory.runtime(serial: 14, asset: runtimeJSON)]
         )
         try fixture.writeManifest(ManifestFactory.signedEnvelope(keys: fixture.keys, manifest: manifest))
+        var verificationTools = fixture.tools
+        verificationTools.verifyCodeSignatures = true
+        let coordinator = makeCoordinator(store: fixture.store, manifestURL: fixture.manifestURL, keys: fixture.keys, tools: verificationTools)
         do {
-            _ = try await fixture.coordinator().check(manual: true)
+            _ = try await coordinator.check(manual: true)
             Issue.record("unsigned engine should fail verification")
         } catch {
             requireTrue(String(describing: error).contains("codesign") || String(describing: error).contains("failed"), "unexpected error \(error)")
