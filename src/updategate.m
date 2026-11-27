@@ -3,6 +3,8 @@
 #include <mach-o/dyld.h>
 #include <spawn.h>
 #include <float.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -19,6 +21,19 @@ static NSTimeInterval KAUpdateCommitDelay = 45;
 static NSTimeInterval KAUpdateCommitRetryDelay = 30;
 static NSTimeInterval KAUpdateBackupRetryDelay = 10;
 static const NSUInteger KAUpdateCommitRetries = 3;
+static NSTimeInterval KAUpdateActivateTimeout = 120;
+static NSTimeInterval KAUpdateProfileCopyTimeout = 15 * 60;
+static NSTimeInterval KAUpdateHelperTimeout = 5 * 60;
+static NSTimeInterval KAUpdateNoticeDelay = 3;
+static NSTimeInterval KAUpdateLockWait = 30;
+static NSTimeInterval KAUpdateUserStateLockWait = 5;
+static const NSUInteger KAHelperOutputLimit = 1 << 20;
+
+enum {
+    KAHelperSpawnFailed = -1,
+    KAHelperSignaled = -2,
+    KAHelperTimedOut = -3,
+};
 
 static int gRunLockDescriptor = -1;
 static BOOL gRunLockAdopted;
@@ -27,6 +42,8 @@ static BOOL gGateOwner;
 static BOOL gLifecycleInstalled;
 static dispatch_source_t gCheckTimer;
 static NSMutableSet *gReapers;
+static CFAbsoluteTime gGateStartedAt;
+static CFUserNotificationRef gProgressNotice;
 
 #ifdef KA_UPDATE_GATE_TESTING
 static NSString *gTestStoreRoot;
@@ -34,6 +51,19 @@ static NSString *gTestUserStateFile;
 static BOOL gTestExecDisabled = YES;
 static NSMutableArray *gTestNotices;
 static NSMutableArray *gTestClearedRelaunchKeys;
+static NSMutableArray *gTestProgressEvents;
+static BOOL gTestProgressShown;
+
+void KAUpdateGateTestSetHelperTimeouts(double activate, double profileCopy, double other, double noticeDelay) {
+    KAUpdateActivateTimeout = activate;
+    KAUpdateProfileCopyTimeout = profileCopy;
+    KAUpdateHelperTimeout = other;
+    KAUpdateNoticeDelay = noticeDelay;
+}
+
+NSArray *KAUpdateGateTestProgressEvents(void) {
+    return [gTestProgressEvents copy];
+}
 
 void KAUpdateGateTestSetStoreRoot(NSString *root) {
     gTestStoreRoot = [root copy];
@@ -69,8 +99,59 @@ void KAUpdateGateTestReset(void) {
     gTestExecDisabled = YES;
     gTestNotices = nil;
     gTestClearedRelaunchKeys = nil;
+    gTestProgressEvents = nil;
 }
 #endif
+
+static void KAGateProgressTick(void) {
+    if (gGateStartedAt == 0) return;
+    if (CFAbsoluteTimeGetCurrent() - gGateStartedAt < KAUpdateNoticeDelay) return;
+#ifdef KA_UPDATE_GATE_TESTING
+    if (gTestProgressShown) return;
+    gTestProgressShown = YES;
+    if (!gTestProgressEvents) gTestProgressEvents = [NSMutableArray array];
+    [gTestProgressEvents addObject:@"shown"];
+#else
+    if (gProgressNotice) return;
+    NSDictionary *content = @{
+        (__bridge NSString *)kCFUserNotificationAlertHeaderKey : @"Finishing an update",
+        (__bridge NSString *)kCFUserNotificationAlertMessageKey : @"Arc will open in a moment."
+    };
+    SInt32 error = 0;
+    gProgressNotice = CFUserNotificationCreate(kCFAllocatorDefault, 0, kCFUserNotificationPlainAlertLevel | kCFUserNotificationNoDefaultButtonFlag, &error,
+                                               (__bridge CFDictionaryRef)content);
+    if (!gProgressNotice) {
+        KALog(@"update gate: progress notice failed (%d)", (int)error);
+        gGateStartedAt = 0;
+    }
+#endif
+}
+
+static void KAGateProgressDone(void) {
+    gGateStartedAt = 0;
+#ifdef KA_UPDATE_GATE_TESTING
+    if (gTestProgressShown) {
+        gTestProgressShown = NO;
+        [gTestProgressEvents addObject:@"withdrawn"];
+    }
+#else
+    if (gProgressNotice) {
+        CFUserNotificationCancel(gProgressNotice);
+        CFRelease(gProgressNotice);
+        gProgressNotice = NULL;
+    }
+#endif
+}
+
+static void KAGateSleep(NSTimeInterval seconds) {
+    CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + seconds;
+    while (true) {
+        CFAbsoluteTime remaining = deadline - CFAbsoluteTimeGetCurrent();
+        if (remaining <= 0) return;
+        KAGateProgressTick();
+        usleep((useconds_t)(MIN(remaining, 0.1) * 1000000));
+    }
+}
 
 static NSString *KAUpdateRoot(void) {
 #ifdef KA_UPDATE_GATE_TESTING
@@ -180,14 +261,26 @@ done:
     return ok;
 }
 
+static BOOL KAFlockWithin(int fd, int operation, NSTimeInterval seconds) {
+    CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + seconds;
+    while (flock(fd, operation | LOCK_NB) != 0) {
+        if (errno != EWOULDBLOCK && errno != EINTR) return NO;
+        if (CFAbsoluteTimeGetCurrent() >= deadline) return NO;
+        KAGateProgressTick();
+        usleep(20000);
+    }
+    return YES;
+}
+
 static BOOL KAUpdateUserState(BOOL (^mutator)(NSMutableDictionary *state)) {
     NSString *path = KAUpdateUserStateFile();
     NSString *directory = path.stringByDeletingLastPathComponent;
     [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *lockPath = [path stringByAppendingPathExtension:@"lock"];
-    int lockfd = open(lockPath.fileSystemRepresentation, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    int lockfd = open(lockPath.fileSystemRepresentation, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
     if (lockfd < 0) return NO;
-    if (flock(lockfd, LOCK_EX) != 0) {
+    if (!KAFlockWithin(lockfd, LOCK_EX, KAUpdateUserStateLockWait)) {
+        KALog(@"update gate: user-state lock not available");
         close(lockfd);
         return NO;
     }
@@ -206,6 +299,7 @@ static BOOL KAHasPendingProfileRestore(void) {
 }
 
 static void KAGateNoticeAndQuit(NSString *message) {
+    KAGateProgressDone();
 #ifdef KA_UPDATE_GATE_TESTING
     if (!gTestNotices) gTestNotices = [NSMutableArray array];
     [gTestNotices addObject:message];
@@ -259,6 +353,12 @@ static NSArray *KAUpdateHelperArguments(NSArray *command, NSString *root) {
     return arguments;
 }
 
+static BOOL KAEnvironmentEntryNamed(const char *entry, NSString *name) {
+    const char *key = name.UTF8String;
+    size_t length = strlen(key);
+    return strncmp(entry, key, length) == 0 && entry[length] == '=';
+}
+
 static char **KAUpdateEnvironment(void) {
     char **environment = *_NSGetEnviron();
     NSUInteger count = 0;
@@ -266,11 +366,93 @@ static char **KAUpdateEnvironment(void) {
     char **result = calloc(count + 1, sizeof(char *));
     NSUInteger out = 0;
     for (NSUInteger i = 0; i < count; i++) {
-        NSString *item = @(environment[i]);
-        if ([item hasPrefix:kGateStepsDone] || [item hasPrefix:kRunLockFD]) continue;
+        if (KAEnvironmentEntryNamed(environment[i], kGateStepsDone) || KAEnvironmentEntryNamed(environment[i], kRunLockFD)) continue;
         result[out++] = environment[i];
     }
     return result;
+}
+
+static NSTimeInterval KAHelperTimeout(NSString *command) {
+    if ([command isEqualToString:@"activate"]) return KAUpdateActivateTimeout;
+    if ([command isEqualToString:@"backup-profile"] || [command isEqualToString:@"rollback"]) return KAUpdateProfileCopyTimeout;
+    return KAUpdateHelperTimeout;
+}
+
+static void KAWatchDetachedChild(pid_t pid) {
+    if (!gReapers) gReapers = [NSMutableSet set];
+    dispatch_source_t reaper = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, pid, DISPATCH_PROC_EXIT, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    if (!reaper) return;
+    __weak dispatch_source_t weakReaper = reaper;
+    @synchronized(gReapers) {
+        [gReapers addObject:reaper];
+    }
+    dispatch_source_set_event_handler(reaper, ^{
+        dispatch_source_t strongReaper = weakReaper;
+        if (!strongReaper) return;
+        int status = 0;
+        while (waitpid(pid, &status, WNOHANG) > 0) {
+        }
+        dispatch_source_cancel(strongReaper);
+    });
+    dispatch_source_set_cancel_handler(reaper, ^{
+        dispatch_source_t strongReaper = weakReaper;
+        if (!strongReaper) return;
+        @synchronized(gReapers) {
+            [gReapers removeObject:strongReaper];
+        }
+    });
+    dispatch_activate(reaper);
+    int status = 0;
+    if (waitpid(pid, &status, WNOHANG) == pid) dispatch_source_cancel(reaper);
+}
+
+static int KAWaitForHelper(pid_t pid, int outputFD, NSTimeInterval timeout, NSMutableData *output) {
+    CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + timeout;
+    int status = 0;
+    BOOL exited = NO;
+    BOOL open = YES;
+    uint8_t buffer[4096];
+    while (!exited) {
+        if (open) {
+            struct pollfd descriptor = {.fd = outputFD, .events = POLLIN};
+            int ready = poll(&descriptor, 1, 100);
+            if (ready > 0) {
+                ssize_t count = read(outputFD, buffer, sizeof(buffer));
+                if (count > 0) {
+                    if (output.length < KAHelperOutputLimit) [output appendBytes:buffer length:(NSUInteger)count];
+                } else if (count == 0 || (errno != EINTR && errno != EAGAIN)) {
+                    open = NO;
+                }
+            }
+        } else {
+            usleep(50000);
+        }
+        pid_t waited = waitpid(pid, &status, WNOHANG);
+        if (waited == pid || (waited < 0 && errno == ECHILD)) exited = YES;
+        if (exited) break;
+        KAGateProgressTick();
+        if (CFAbsoluteTimeGetCurrent() >= deadline) {
+            KALog(@"update gate: helper %d did not finish in %.0f s; stopping it", pid, timeout);
+            kill(pid, SIGKILL);
+            for (int i = 0; i < 40; i++) {
+                if (waitpid(pid, &status, WNOHANG) != 0) return KAHelperTimedOut;
+                usleep(50000);
+            }
+            KAWatchDetachedChild(pid);
+            return KAHelperTimedOut;
+        }
+    }
+    if (open) {
+        fcntl(outputFD, F_SETFL, fcntl(outputFD, F_GETFL) | O_NONBLOCK);
+        while (output.length < KAHelperOutputLimit) {
+            ssize_t count = read(outputFD, buffer, sizeof(buffer));
+            if (count > 0) [output appendBytes:buffer length:(NSUInteger)count];
+            else if (count < 0 && errno == EINTR) continue;
+            else break;
+        }
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return KAHelperSignaled;
 }
 
 static void KAUpdateFreeArguments(char **arguments) {
@@ -279,30 +461,48 @@ static void KAUpdateFreeArguments(char **arguments) {
     free(arguments);
 }
 
-static pid_t KASpawnHelper(NSString *root, NSArray *command, BOOL detached, NSData **stdoutData) {
-    NSString *helper = KAUpdateHelperPath(root);
+static NSString *KAHelperForRoot(NSString *root, NSString *generation) {
+    NSString *helper = generation ? [root stringByAppendingPathComponent:[NSString stringWithFormat:@"Generations/%@/Runtime/bin/arc-alive-update", generation]]
+                                  : KAUpdateHelperPath(root);
     if (![[NSFileManager defaultManager] isExecutableFileAtPath:helper]) {
         KALog(@"update gate: helper missing at %@", helper);
-        return -1;
+        return nil;
     }
+    return helper;
+}
+
+static pid_t KASpawnHelperAt(NSString *helper, NSString *root, NSArray *command, BOOL detached, NSData **stdoutData) {
+    if (!helper) return KAHelperSpawnFailed;
     NSArray *arguments = KAUpdateHelperArguments(command, root);
     int inputPipe[2] = {-1, -1};
-    if (!detached && pipe(inputPipe) != 0) return -1;
+    if (!detached) {
+        if (pipe(inputPipe) != 0) return KAHelperSpawnFailed;
+        fcntl(inputPipe[0], F_SETFD, FD_CLOEXEC);
+        fcntl(inputPipe[1], F_SETFD, FD_CLOEXEC);
+    }
 
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
-    if (detached) posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID);
+    short flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
+    if (detached) flags |= POSIX_SPAWN_SETSID;
+    posix_spawnattr_setflags(&attributes, flags);
+    sigset_t noSignals;
+    sigset_t allSignals;
+    sigemptyset(&noSignals);
+    sigfillset(&allSignals);
+    sigdelset(&allSignals, SIGKILL);
+    sigdelset(&allSignals, SIGSTOP);
+    posix_spawnattr_setsigmask(&attributes, &noSignals);
+    posix_spawnattr_setsigdefault(&attributes, &allSignals);
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
     if (detached) {
         posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
-        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
     } else {
-        posix_spawn_file_actions_addclose(&actions, inputPipe[0]);
         posix_spawn_file_actions_adddup2(&actions, inputPipe[1], STDOUT_FILENO);
-        posix_spawn_file_actions_addclose(&actions, inputPipe[1]);
     }
-    if (gRunLockDescriptor >= 0) posix_spawn_file_actions_addclose(&actions, gRunLockDescriptor);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
 
     char **argv = calloc(arguments.count + 2, sizeof(char *));
     argv[0] = strdup(helper.fileSystemRepresentation);
@@ -318,53 +518,23 @@ static pid_t KASpawnHelper(NSString *root, NSArray *command, BOOL detached, NSDa
     if (rc != 0) {
         if (!detached) close(inputPipe[0]);
         KALog(@"update gate: could not spawn %@ (%d)", helper, rc);
-        return -1;
+        return KAHelperSpawnFailed;
     }
 
     if (detached) {
-        if (!gReapers) gReapers = [NSMutableSet set];
-        dispatch_source_t reaper = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, pid, DISPATCH_PROC_EXIT, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
-        __weak dispatch_source_t weakReaper = reaper;
-        @synchronized(gReapers) {
-            [gReapers addObject:reaper];
-        }
-        dispatch_source_set_event_handler(reaper, ^{
-            dispatch_source_t strongReaper = weakReaper;
-            if (!strongReaper) return;
-            int status = 0;
-            while (waitpid(pid, &status, WNOHANG) > 0) {
-            }
-            dispatch_source_cancel(strongReaper);
-        });
-        dispatch_source_set_cancel_handler(reaper, ^{
-            dispatch_source_t strongReaper = weakReaper;
-            if (!strongReaper) return;
-            @synchronized(gReapers) {
-                [gReapers removeObject:strongReaper];
-            }
-        });
-        dispatch_activate(reaper);
+        KAWatchDetachedChild(pid);
         return pid;
     }
 
     NSMutableData *output = [NSMutableData data];
-    uint8_t buffer[4096];
-    while (true) {
-        ssize_t count = read(inputPipe[0], buffer, sizeof(buffer));
-        if (count > 0) [output appendBytes:buffer length:(NSUInteger)count];
-        else if (count == 0) break;
-        else if (errno != EINTR) break;
-    }
+    int result = KAWaitForHelper(pid, inputPipe[0], KAHelperTimeout(command.firstObject), output);
     close(inputPipe[0]);
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-    }
     if (stdoutData) *stdoutData = [output copy];
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    return -2;
+    return result;
 }
 
 static NSDictionary *KAUpdateLastJSONObject(NSData *output) {
+    if (!output.length) return nil;
     NSString *text = [[NSString alloc] initWithData:output encoding:NSUTF8StringEncoding];
     NSArray *lines = [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
     for (NSInteger i = (NSInteger)lines.count - 1; i >= 0; i--) {
@@ -376,15 +546,19 @@ static NSDictionary *KAUpdateLastJSONObject(NSData *output) {
     return nil;
 }
 
-static int KARunHelper(NSString *root, NSArray *command, NSDictionary **object) {
+static int KARunHelperAt(NSString *helper, NSString *root, NSArray *command, NSDictionary **object) {
     NSData *output = nil;
-    int rc = KASpawnHelper(root, command, NO, &output);
+    int rc = KASpawnHelperAt(helper, root, command, NO, &output);
     if (object) *object = KAUpdateLastJSONObject(output);
     return rc;
 }
 
+static int KARunHelper(NSString *root, NSArray *command, NSDictionary **object) {
+    return KARunHelperAt(KAHelperForRoot(root, nil), root, command, object);
+}
+
 static BOOL KASpawnDetachedHelper(NSString *root, NSArray *command) {
-    return KASpawnHelper(root, command, YES, NULL) > 0;
+    return KASpawnHelperAt(KAHelperForRoot(root, nil), root, command, YES, NULL) > 0;
 }
 
 static BOOL KAValidateRunLockDescriptor(int fd, NSString *root) {
@@ -408,7 +582,7 @@ static BOOL KAAdoptRunLock(NSString *root) {
 static BOOL KAAcquireRunLock(NSString *root) {
     if (gRunLockDescriptor >= 0 || KAAdoptRunLock(root)) return YES;
     NSString *path = [root stringByAppendingPathComponent:@"run.lock"];
-    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW);
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
         KALog(@"update gate: could not open run.lock (%d)", errno);
         return NO;
@@ -419,7 +593,7 @@ static BOOL KAAcquireRunLock(NSString *root) {
         KALog(@"update gate: run.lock is not a regular file");
         return NO;
     }
-    if (flock(fd, LOCK_SH) != 0) {
+    if (!KAFlockWithin(fd, LOCK_SH, KAUpdateLockWait)) {
         KALog(@"update gate: could not lock run.lock (%d)", errno);
         close(fd);
         return NO;
@@ -567,7 +741,7 @@ static int KARunBackupWithRetry(NSString *root, NSDictionary **output) {
     int rc = KARunHelper(root, @[ @"backup-profile" ], output);
     if (rc == 3) {
         KALog(@"update gate: profile backup lock busy; retrying");
-        usleep((useconds_t)(KAUpdateBackupRetryDelay * 1000000));
+        KAGateSleep(KAUpdateBackupRetryDelay);
         rc = KARunHelper(root, @[ @"backup-profile" ], output);
     }
     return rc;
@@ -635,6 +809,7 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
 
     if (!skipSteps) {
         if (owner) {
+            gGateStartedAt = CFAbsoluteTimeGetCurrent();
             int activateRC = KARunHelper(root, @[ @"activate" ], &activationOutput);
             report[@"activate_rc"] = @(activateRC);
             if (activationOutput) report[@"activate_result"] = activationOutput[@"result"];
@@ -669,6 +844,7 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
     } else {
         KAAcquireRunLock(root);
     }
+    KAGateProgressDone();
 
     if (KAHasPendingProfileRestore()) {
         KAGateNoticeAndQuit(@"A profile restore after an update rollback did not finish. Arc cannot start safely until the restore is completed.");

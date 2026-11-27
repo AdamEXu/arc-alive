@@ -29,6 +29,7 @@ if [ -z "$store" ]; then exit 2; fi
   printf '\n'
 } >> "$store/helper-log"
 mode="$(cat "$store/fake-mode" 2>/dev/null || echo normal)"
+if [ -e /dev/fd/77 ]; then echo "leaked-fd $command_name" >> "$store/helper-log"; fi
 state_file="$store/state.json"
 write_probation() {
   cat > "$state_file" <<'JSON'
@@ -45,6 +46,14 @@ switch_active() {
 }
 case "$command_name" in
   activate)
+    if [ "$mode" = "activate-hang" ]; then
+      ( sleep 30 ) &
+      sleep 30
+    fi
+    if [ "$mode" = "activate-garbage" ]; then
+      head -c 300000 /dev/urandom
+      exit 0
+    fi
     phase="$(sed -n 's/.*"phase":"\([^"]*\)".*/\1/p' "$state_file" | head -n 1)"
     if [ "$phase" = "staged" ]; then
       switch_active 2
@@ -299,5 +308,59 @@ status=$?
 set -e
 [ "$status" -eq 42 ] || { echo "profile-restore exit was $status" >&2; exit 1; }
 [ ! -e "$S/store/helper-log" ] || { echo "helper ran despite profile_restore" >&2; exit 1; }
+
+S="$TMPBASE/helper-hangs"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" staged
+echo activate-hang > "$S/store/fake-mode"
+write_user_state "$S/user-state.json" 1000
+started=$(date +%s)
+KA_TEST_HELPER_TIMEOUT=1 run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+elapsed=$(( $(date +%s) - started ))
+[ "$elapsed" -lt 10 ] || { echo "gate waited $elapsed s for a hung helper" >&2; exit 1; }
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+document = json.loads((root / "report.json").read_text())
+report = document["gate"]
+assert report["activate_rc"] == -3, report
+assert report["ending_generation"] == 1 and "reexec" not in report, report
+assert document["progress"] == ["shown", "withdrawn"], document["progress"]
+PY
+
+S="$TMPBASE/helper-garbage"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" staged
+echo activate-garbage > "$S/store/fake-mode"
+write_user_state "$S/user-state.json" 1000
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+document = json.loads((root / "report.json").read_text())
+report = document["gate"]
+assert report["activate_rc"] == 0 and "activate_result" not in report, report
+assert report["ending_generation"] == 1 and "reexec" not in report, report
+assert document["progress"] == [], document["progress"]
+PY
+
+S="$TMPBASE/no-fd-leak"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" probation
+write_user_state "$S/user-state.json" 2000
+KA_TEST_LEAK_FD=1 KA_TEST_UPDATES_ENABLED=1 run_harness lifecycle "$S/store" "$S/user-state.json" "$S/report.json"
+wait_for_log_count "$S/store/helper-log" 4
+if grep -q leaked-fd "$S/store/helper-log"; then echo "helper inherited a descriptor" >&2; cat "$S/store/helper-log" >&2; exit 1; fi
+
+S="$TMPBASE/helper-missing"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" staged
+rm "$S/store/Runtimes/1/bin/arc-alive-update" "$S/store/Runtimes/2/bin/arc-alive-update"
+write_user_state "$S/user-state.json" 1000
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+document = json.loads((root / "report.json").read_text())
+report = document["gate"]
+assert report["activate_rc"] == -1, report
+assert document["notices"] == [], document
+PY
 
 echo "update gate tests passed"
