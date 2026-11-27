@@ -39,11 +39,16 @@ public enum FileUtilities {
     }
 
     public static func volumeAvailableCapacity(at url: URL) -> UInt64 {
-        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        if let capacity = values?.volumeAvailableCapacityForImportantUsage {
+        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        if let capacity = values?.volumeAvailableCapacityForImportantUsage, capacity > 0 {
             return UInt64(max(0, capacity))
         }
-        return 0
+        if let capacity = values?.volumeAvailableCapacity, capacity > 0 {
+            return UInt64(max(0, capacity))
+        }
+        var status = statvfs()
+        guard statvfs(url.path, &status) == 0 else { return 0 }
+        return UInt64(status.f_bavail) * UInt64(status.f_frsize)
     }
 
     public static func removeItemIfExists(at url: URL) throws {
@@ -96,7 +101,8 @@ public enum ProcessRunner {
         if let environment {
             process.environment = environment
         }
-        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("arc-alive-process-\(UUID().uuidString)", isDirectory: true)
+        let temporaryBase = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.temporaryDirectory
+        let temporary = temporaryBase.appendingPathComponent("arc-alive-process-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temporary) }
         let stdoutURL = temporary.appendingPathComponent("stdout")

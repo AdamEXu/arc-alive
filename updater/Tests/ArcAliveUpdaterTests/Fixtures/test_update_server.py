@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import hashlib
 import os
 import sys
 import threading
@@ -32,9 +33,19 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
 
+        with open(os.path.join(root, ".access-log"), "a", encoding="utf-8") as log:
+            log.write(path + "\n")
+
         with open(file_path, "rb") as f:
             body = f.read()
+        etag = hashlib.sha256(body).hexdigest()
+
         range_header = self.headers.get("Range")
+        if not range_header and self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.end_headers()
+            return
         start = 0
         partial_status = False
         if range_header and range_header.startswith("bytes="):
@@ -53,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
         if interrupt and not range_header and interrupt_bytes > 0:
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("ETag", "fixture-etag")
+            self.send_header("ETag", etag)
             self.end_headers()
             self.wfile.write(body[:interrupt_bytes])
             self.wfile.flush()
@@ -65,7 +76,7 @@ class Handler(BaseHTTPRequestHandler):
         if partial_status:
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, len(body) - 1, len(body)))
         self.send_header("Content-Length", str(len(payload)))
-        self.send_header("ETag", "fixture-etag")
+        self.send_header("ETag", etag)
         self.end_headers()
         self.wfile.write(payload)
 

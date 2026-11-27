@@ -214,9 +214,13 @@ struct ArcAliveUpdateCommand {
                 configureRuntime(coordinator, configuration: configuration, cancellation: cancellation)
                 do {
                     let outcome = try await coordinator.check(manual: configuration.manual, noStage: configuration.noStage)
-                    print(CLIOutput.encode(outcome))
+                    if !configuration.events {
+                        print(CLIOutput.encode(outcome))
+                    }
                 } catch {
-                    print(errorJSON(command: "check", error: error))
+                    if !configuration.events {
+                        print(errorJSON(command: "check", error: error))
+                    }
                     if case UpdaterError.lockBusy = error {
                         exit(3)
                     }

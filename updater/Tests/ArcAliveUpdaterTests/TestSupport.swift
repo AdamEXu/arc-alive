@@ -40,7 +40,8 @@ func requireThrows<T>(_ expression: @autoclosure () throws -> T, file: StaticStr
 }
 
 func makeTempDirectory(_ name: String) throws -> URL {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("u4-\(name)-\(UUID().uuidString)", isDirectory: true)
+    let base = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.temporaryDirectory
+    let root = base.appendingPathComponent("u4-\(name)-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     return root
 }
@@ -190,7 +191,7 @@ enum ManifestFactory {
         ])
     }
 
-    static func manifest(serial: UInt64, engineSerial: UInt64, runtimeSerial: UInt64, engines: [[String: Any]], runtimes: [[String: Any]], expiresOffset: TimeInterval = 60 * 86400, issuedOffset: TimeInterval = -3600) -> [String: Any] {
+    static func manifest(serial: UInt64, engineSerial: UInt64, runtimeSerial: UInt64, engines: [[String: Any]], runtimes: [[String: Any]], expiresOffset: TimeInterval = 60 * 86400, issuedOffset: TimeInterval = -3600, holds: [UInt64] = []) -> [String: Any] {
         [
             "schema": 1,
             "channel": "stable",
@@ -202,6 +203,10 @@ enum ManifestFactory {
             "installer_url": "https://example.invalid/installer",
             "release": [
                 "id": "test-\(serial)",
+                "build": engineSerial,
+                "title": "Arc Alive test-\(serial)",
+                "notes_html": "<h2>Test notes</h2><p>Signed fixture notes.</p>",
+                "notes_url": "https://arc.axu.dev/release-notes/test/",
                 "engine": engineSerial,
                 "runtime": runtimeSerial,
                 "rollout_percent": 100,
@@ -209,7 +214,7 @@ enum ManifestFactory {
             ],
             "engines": engines,
             "runtimes": runtimes,
-            "holds": [],
+            "holds": holds,
             "rollback": NSNull()
         ]
     }
@@ -249,6 +254,10 @@ func seedStore(root: URL, engineSerial: UInt64 = 1_000, runtimeSerial: UInt64 = 
 }
 
 func makeCoordinator(store: URL, manifestURL: String, keys: UpdaterTestKeys, tools: VerificationTools, retryDelays: [TimeInterval] = []) -> UpdateCoordinator {
+    makeCoordinator(store: store, manifestURLs: [manifestURL], keys: keys, tools: tools, retryDelays: retryDelays)
+}
+
+func makeCoordinator(store: URL, manifestURLs: [String], keys: UpdaterTestKeys, tools: VerificationTools, retryDelays: [TimeInterval] = []) -> UpdateCoordinator {
     var http = HTTPClientOptions(allowInsecureLocalhost: true, retryDelays: retryDelays)
     http.requestTimeout = 5
     http.resourceTimeout = 30
@@ -256,7 +265,7 @@ func makeCoordinator(store: URL, manifestURL: String, keys: UpdaterTestKeys, too
         storeRoot: store,
         options: UpdaterOptions(
             channel: "stable",
-            manifestURLs: [manifestURL],
+            manifestURLs: manifestURLs,
             rootKeys: keys.rootAnchors,
             http: http,
             verificationTools: tools,

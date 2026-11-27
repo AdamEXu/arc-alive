@@ -105,4 +105,18 @@ import ArcAliveUpdateCore
             requireTrue(String(describing: error).contains("codesign") || String(describing: error).contains("failed"), "unexpected error \(error)")
         }
     }
+
+    @Test
+    func cliStatusPrintsMachineReadableJSON() throws {
+        let root = try makeTempDirectory("cli-status")
+        try seedStore(root: root)
+        let executable = Bundle.module.bundleURL.deletingLastPathComponent().appendingPathComponent("arc-alive-update")
+        requireTrue(FileManager.default.isExecutableFile(atPath: executable.path), "missing CLI at \(executable.path)")
+        let result = try runProcess(executable.path, ["status", "--json", "--store", root.path])
+        requireEqual(result.status, 0)
+        let object = try JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any]
+        requireEqual(object?["schema"] as? Int, 1)
+        requireEqual(object?["state"] as? String, "idle")
+        requireEqual((object?["installed_engine_serial"] as? NSNumber)?.uint64Value, 1_000)
+    }
 }

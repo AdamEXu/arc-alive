@@ -124,7 +124,7 @@ public struct StatusOutput: Codable, Equatable, Sendable {
         case transaction
         case stagedGeneration = "staged_generation"
         case stagedReleaseID = "staged_release_id"
-        case availableUpdate = "available_update"
+        case availableUpdate = "available"
         case installedEngineSerial = "installed_engine_serial"
         case installedRuntimeSerial = "installed_runtime_serial"
         case lastCheckAt = "last_check_at"
@@ -370,7 +370,7 @@ public final class UpdateCoordinator {
                 state.lastError = nil
                 try StateStore.saveState(state, layout: layout)
                 return CheckOutcome(
-                    result: "update_available",
+                    result: "available",
                     state: state.phase,
                     releaseID: candidate.release.id,
                     engineSerial: candidate.engine.serial,
@@ -579,6 +579,7 @@ public final class UpdateCoordinator {
             }
         }
 
+        eventEmitter?.emit("verify_progress", fields: ["fraction": 1.0])
         try await stageGeneration(state: &state, transaction: &transaction)
         return CheckOutcome(
             result: "update_staged",
@@ -748,7 +749,7 @@ public final class UpdateCoordinator {
         let eventOutcome: String
         switch outcome.result {
         case "update_staged", "already_staged": eventOutcome = "staged"
-        case "update_available", "rollback_available": eventOutcome = "available"
+        case "available", "update_available", "rollback_available": eventOutcome = "available"
         case "cancelled": eventOutcome = "cancelled"
         case "no_update", "backoff", "recovered_empty_transaction": eventOutcome = "no_update"
         default: eventOutcome = outcome.ok ? outcome.result : "error"
@@ -773,7 +774,13 @@ public final class UpdateCoordinator {
         case .lockBusy: return "busy"
         case .invalidStore, .storeNotInitialized: return "not_owner"
         case .notEnoughDiskSpace: return "low_disk_space"
-        case .manifestUnavailable: return "manifest_invalid"
+        case .manifestUnavailable(let detail):
+            if detail.contains("manifest expired") { return "manifest_expired" }
+            let lowercased = detail.lowercased()
+            if lowercased.contains("offline") || lowercased.contains("not connected") || lowercased.contains("could not connect") || lowercased.contains("cannot connect") {
+                return "offline"
+            }
+            return "manifest_invalid"
         case .downloadSizeMismatch, .httpStatus, .unexpectedHTTPResponse: return "download_failed"
         case .sha256Mismatch, .treeHashMismatch, .unpackedSizeExceeded, .processFailed, .verificationFailed, .unsupportedAssetFormat: return "verification_failed"
         case .cancelled: return "cancelled"

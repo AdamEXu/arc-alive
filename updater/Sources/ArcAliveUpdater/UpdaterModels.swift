@@ -266,7 +266,7 @@ public struct UpdateState: Codable, Equatable, Sendable {
         case lastError = "last_error"
         case stagedGeneration = "staged_generation"
         case stagedReleaseID = "staged_release_id"
-        case availableUpdate = "available_update"
+        case availableUpdate = "available"
         case quarantinedEngineSerials = "quarantined_engine_serials"
     }
 }

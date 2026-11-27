@@ -48,9 +48,18 @@ final class TestHTTPServer {
     }
 
     func stop() {
-        process?.terminate()
-        process?.waitUntilExit()
-        process = nil
+        guard let process else { return }
+        if process.isRunning {
+            let finished = DispatchSemaphore(value: 0)
+            process.terminationHandler = { _ in finished.signal() }
+            process.terminate()
+            if finished.wait(timeout: .now() + 1) == .timedOut, process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                _ = finished.wait(timeout: .now() + 1)
+            }
+            process.terminationHandler = nil
+        }
+        self.process = nil
         stdout = nil
     }
 

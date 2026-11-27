@@ -259,6 +259,16 @@ public struct HTTPClient: Sendable {
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let task = session.dataTask(with: request)
+        let cancellationMonitor = Task {
+            while !Task.isCancelled {
+                if options.isCancelled() {
+                    task.cancel()
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        defer { cancellationMonitor.cancel() }
         return try await withCheckedThrowingContinuation { continuation in
             delegate.start(continuation: continuation)
             task.resume()
@@ -266,6 +276,7 @@ public struct HTTPClient: Sendable {
     }
 
     private func dataTask(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        if options.isCancelled() { throw UpdaterError.cancelled }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = options.requestTimeout
         configuration.timeoutIntervalForResource = max(options.requestTimeout, 60)
@@ -274,7 +285,21 @@ public struct HTTPClient: Sendable {
         let delegate = RedirectValidationDelegate(allowInsecureLocalhost: options.allowInsecureLocalhost)
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        return try await session.data(for: request)
+        return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
+            group.addTask {
+                try await session.data(for: request)
+            }
+            group.addTask {
+                while !Task.isCancelled {
+                    if options.isCancelled() { throw UpdaterError.cancelled }
+                    try await Task.sleep(nanoseconds: 50_000_000)
+                }
+                throw CancellationError()
+            }
+            let result = try await group.next()!
+            group.cancelAll()
+            return result
+        }
     }
 
     private func shouldRetry(_ error: Error) -> Bool {
@@ -458,7 +483,10 @@ final class StreamingDownloadDelegate: RedirectValidationDelegate, URLSessionDat
         lock.lock()
         defer { lock.unlock() }
         try? fileHandle.close()
-        let finalError = failure ?? error
+        var finalError = failure ?? error
+        if isCancelled() {
+            finalError = UpdaterError.cancelled
+        }
         let result: Result<UInt64, Error>
         if let finalError {
             result = .failure(finalError)

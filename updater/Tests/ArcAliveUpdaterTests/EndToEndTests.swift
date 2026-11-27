@@ -20,10 +20,12 @@ struct EndToEndFixture {
         engineSerial: UInt64 = 2_026_112_601,
         runtimeSerial: UInt64 = 14,
         expiresOffset: TimeInterval = 60 * 86400,
-        issuedOffset: TimeInterval = -3600
+        issuedOffset: TimeInterval = -3600,
+        engineURLs: [String]? = nil,
+        holds: [UInt64] = []
     ) throws -> Data {
         let engineAssetJSON = ManifestFactory.asset(
-            urls: [server.url(interruptBytes == 0 ? "engine.zip" : "interrupt/engine.zip")],
+            urls: engineURLs ?? [server.url(interruptBytes == 0 ? "engine.zip" : "interrupt/engine.zip")],
             size: engineAsset.size,
             sha256: engineAsset.sha256,
             unpackedSize: engineAsset.unpackedSize,
@@ -45,7 +47,8 @@ struct EndToEndFixture {
             engines: [ManifestFactory.engine(serial: engineSerial, chromium: "159.0.8154.34", asset: engineAssetJSON)],
             runtimes: [ManifestFactory.runtime(serial: runtimeSerial, asset: runtimeAssetJSON)],
             expiresOffset: expiresOffset,
-            issuedOffset: issuedOffset
+            issuedOffset: issuedOffset,
+            holds: holds
         )
         return try ManifestFactory.signedEnvelope(keys: keys, manifest: manifest)
     }
@@ -98,6 +101,36 @@ func makeEndToEndFixture(name: String, interruptBytes: Int = 0) throws -> EndToE
     return fixture
 }
 
+final class EventCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    func append(_ line: String) {
+        lock.lock()
+        lines.append(line)
+        lock.unlock()
+    }
+
+    func clear() {
+        lock.lock()
+        lines.removeAll()
+        lock.unlock()
+    }
+
+    func objects() -> [[String: Any]] {
+        lock.lock()
+        let copy = lines
+        lock.unlock()
+        return copy.compactMap { line in
+            (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+        }
+    }
+
+    func eventNames() -> [String] {
+        objects().compactMap { $0["event"] as? String }
+    }
+}
+
 @Suite(.serialized) struct UpdateEndToEndTests {
     @Test
     func noUpdateWhenAlreadyCurrent() async throws {
@@ -130,6 +163,13 @@ func makeEndToEndFixture(name: String, interruptBytes: Int = 0) throws -> EndToE
         requireEqual(runtimeLink, "../../Runtimes/14")
         let active = try FileManager.default.destinationOfSymbolicLink(atPath: layout.activeLink.path)
         requireEqual(active, "Generations/1")
+        let metadata = try StateStore.loadGenerationMetadata(at: layout.generationDirectory(2).appendingPathComponent("generation.json"))
+        requireEqual(metadata.releaseID, "test-2026112602")
+        requireEqual(metadata.releaseBuild, 2_026_112_601)
+        requireEqual(metadata.releaseTitle, "Arc Alive test-2026112602")
+        requireEqual(metadata.critical, false)
+        let notes = String(decoding: try Data(contentsOf: layout.generationDirectory(2).appendingPathComponent("release-notes.html")), as: UTF8.self)
+        requireTrue(notes.contains("Signed fixture notes"))
         let status = try fixture.coordinator().status()
         requireEqual(status.state, "staged")
         requireEqual(status.stagedGeneration, 2)
@@ -266,5 +306,183 @@ func makeEndToEndFixture(name: String, interruptBytes: Int = 0) throws -> EndToE
         status = try fixture.coordinator().status()
         requireEqual(status.state, "staged")
         requireEqual(status.stagedGeneration, 2)
+    }
+
+    @Test
+    func noStageRecordsAvailableUpdateWithoutDownloading() async throws {
+        let fixture = try makeEndToEndFixture(name: "no-stage")
+        defer { fixture.server.stop() }
+        let coordinator = fixture.coordinator()
+        let outcome = try await coordinator.check(manual: true, noStage: true)
+        requireEqual(outcome.result, "available")
+        requireEqual(outcome.state, "idle")
+
+        var status = try coordinator.status()
+        requireEqual(status.transaction, nil)
+        requireEqual(status.availableUpdate?.releaseID, "test-2026112602")
+        requireEqual(status.availableUpdate?.build, 2_026_112_601)
+        requireEqual(status.availableUpdate?.title, "Arc Alive test-2026112602")
+        requireEqual(status.availableUpdate?.downloadBytes, fixture.engineAsset.size + fixture.runtimeAsset.size)
+        let layout = StoreLayout(root: fixture.store)
+        requireTrue(!FileManager.default.fileExists(atPath: layout.engineDirectory(serial: 2_026_112_601).path))
+
+        let staged = try await coordinator.check(manual: true)
+        requireEqual(staged.result, "update_staged")
+        status = try coordinator.status()
+        requireEqual(status.availableUpdate, nil)
+    }
+
+    @Test
+    func eventsAreEmittedForAvailableAndStagedChecks() async throws {
+        let fixture = try makeEndToEndFixture(name: "events")
+        defer { fixture.server.stop() }
+        let collector = EventCollector()
+        let coordinator = fixture.coordinator()
+        coordinator.eventEmitter = UpdateEventEmitter { line in
+            collector.append(line)
+        }
+
+        _ = try await coordinator.check(manual: true, noStage: true)
+        var objects = collector.objects()
+        requireEqual(objects.first?["event"] as? String, "checking")
+        guard let updateFound = objects.first(where: { $0["event"] as? String == "update_found" }) else {
+            Issue.record("missing update_found event")
+            return
+        }
+        let release = updateFound["release"] as? [String: Any]
+        requireEqual(release?["id"] as? String, "test-2026112602")
+        requireEqual((release?["build"] as? NSNumber)?.uint64Value, 2_026_112_601)
+        requireEqual((updateFound["download_bytes"] as? NSNumber)?.uint64Value, fixture.engineAsset.size + fixture.runtimeAsset.size)
+        requireEqual(objects.last?["event"] as? String, "result")
+        requireEqual(objects.last?["outcome"] as? String, "available")
+
+        collector.clear()
+        _ = try await coordinator.check(manual: true)
+        objects = collector.objects()
+        let names = objects.compactMap { $0["event"] as? String }
+        requireTrue(names.contains("download_started"))
+        requireTrue(names.contains("download_complete"))
+        requireTrue(names.contains("verify_progress"))
+        requireTrue(names.contains("staged"))
+        requireEqual(objects.last?["event"] as? String, "result")
+        requireEqual(objects.last?["outcome"] as? String, "staged")
+        let started = objects.first { $0["event"] as? String == "download_started" }
+        requireEqual((started?["total_bytes"] as? NSNumber)?.uint64Value, fixture.engineAsset.size + fixture.runtimeAsset.size)
+        requireEqual((started?["resumed_bytes"] as? NSNumber)?.uint64Value, 0)
+    }
+
+    @Test
+    func automaticCheckWithinHourUsesVerifiedManifestCache() async throws {
+        let fixture = try makeEndToEndFixture(name: "automatic-cache")
+        defer { fixture.server.stop() }
+        let coordinator = fixture.coordinator()
+        let first = try await coordinator.check(manual: false, noStage: true)
+        requireEqual(first.result, "available")
+        let logFile = fixture.serverRoot.appendingPathComponent(".access-log")
+        let firstLog = String(decoding: try Data(contentsOf: logFile), as: UTF8.self)
+        let firstRequests = firstLog.components(separatedBy: .newlines).filter { $0 == "/stable.json" }.count
+
+        let second = try await coordinator.check(manual: false, noStage: true)
+        requireEqual(second.result, "available")
+        let secondLog = String(decoding: try Data(contentsOf: logFile), as: UTF8.self)
+        let secondRequests = secondLog.components(separatedBy: .newlines).filter { $0 == "/stable.json" }.count
+        requireEqual(secondRequests, firstRequests)
+        let status = try coordinator.status()
+        requireTrue(status.lastNetworkCheckAt != nil)
+    }
+
+    @Test
+    func manifestFallbackURLIsUsedAfterPrimaryIsRejected() async throws {
+        let fixture = try makeEndToEndFixture(name: "manifest-fallback")
+        defer { fixture.server.stop() }
+        let valid = try fixture.manifestData()
+        try valid.write(to: fixture.serverRoot.appendingPathComponent("fallback.json"))
+        var tampered = valid
+        let index = tampered.index(tampered.startIndex, offsetBy: min(80, tampered.count - 1))
+        tampered[index] = tampered[index] == UInt8(ascii: "A") ? UInt8(ascii: "B") : UInt8(ascii: "A")
+        try fixture.writeManifest(tampered)
+        let coordinator = makeCoordinator(
+            store: fixture.store,
+            manifestURLs: [fixture.server.url("stable.json"), fixture.server.url("fallback.json")],
+            keys: fixture.keys,
+            tools: fixture.tools
+        )
+        let outcome = try await coordinator.check(manual: true)
+        requireEqual(outcome.result, "update_staged")
+    }
+
+    @Test
+    func corruptFirstAssetMirrorFallsBackToNextURL() async throws {
+        let fixture = try makeEndToEndFixture(name: "asset-fallback")
+        defer { fixture.server.stop() }
+        var corrupt = try Data(contentsOf: fixture.engineAsset.zipFile)
+        corrupt[corrupt.count - 1] ^= 0xff
+        try corrupt.write(to: fixture.serverRoot.appendingPathComponent("engine-corrupt.zip"))
+        try fixture.writeManifest(fixture.manifestData(engineURLs: [fixture.server.url("engine-corrupt.zip"), fixture.server.url("engine.zip")]))
+        let outcome = try await fixture.coordinator().check(manual: true)
+        requireEqual(outcome.result, "update_staged")
+    }
+
+    @Test
+    func alreadyStagedCheckDoesNotCreateAnotherGenerationAndCleansStaleStaging() async throws {
+        let fixture = try makeEndToEndFixture(name: "already-staged")
+        defer { fixture.server.stop() }
+        let first = try await fixture.coordinator().check(manual: true)
+        requireEqual(first.result, "update_staged")
+        let layout = StoreLayout(root: fixture.store)
+        let stale = layout.stagingDirectory.appendingPathComponent("stale-test-scrap", isDirectory: true)
+        try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
+
+        let second = try await fixture.coordinator().check(manual: true)
+        requireEqual(second.result, "already_staged")
+        requireEqual(second.generation, 2)
+        requireTrue(!FileManager.default.fileExists(atPath: layout.generationDirectory(3).path))
+        requireTrue(!FileManager.default.fileExists(atPath: stale.path))
+    }
+
+    @Test
+    func holdDiscardsStagedGeneration() async throws {
+        let fixture = try makeEndToEndFixture(name: "held-staged")
+        defer { fixture.server.stop() }
+        let first = try await fixture.coordinator().check(manual: true)
+        requireEqual(first.result, "update_staged")
+        let layout = StoreLayout(root: fixture.store)
+        requireTrue(FileManager.default.fileExists(atPath: layout.generationDirectory(2).path))
+
+        try fixture.writeManifest(fixture.manifestData(serial: 2_026_112_603, holds: [2_026_112_601]))
+        let outcome = try await fixture.coordinator().check(manual: true)
+        requireEqual(outcome.result, "no_update")
+        requireEqual(outcome.reason, "held")
+        requireTrue(!FileManager.default.fileExists(atPath: layout.generationDirectory(2).path))
+        let status = try fixture.coordinator().status()
+        requireEqual(status.state, "idle")
+        requireEqual(status.stagedGeneration, nil)
+    }
+
+    @Test
+    func cancelledDownloadKeepsTransactionAndNextCheckResumes() async throws {
+        let fixture = try makeEndToEndFixture(name: "cancel-resume")
+        defer { fixture.server.stop() }
+        let flag = CancellationFlag()
+        let coordinator = fixture.coordinator()
+        coordinator.options.isCancelled = { flag.isCancelled }
+        coordinator.options.http.isCancelled = { flag.isCancelled }
+        coordinator.eventEmitter = UpdateEventEmitter { line in
+            if line.contains("\"event\":\"download_started\"") {
+                flag.cancel()
+            }
+        }
+
+        let cancelled = try await coordinator.check(manual: true)
+        requireEqual(cancelled.result, "cancelled")
+        requireEqual(cancelled.ok, false)
+        var status = try fixture.coordinator().status()
+        requireEqual(status.state, "idle")
+        requireTrue(status.transaction != nil)
+
+        let resumed = try await fixture.coordinator().check(manual: true)
+        requireEqual(resumed.result, "update_staged")
+        status = try fixture.coordinator().status()
+        requireEqual(status.state, "staged")
     }
 }
