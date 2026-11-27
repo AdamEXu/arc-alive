@@ -195,7 +195,7 @@ enum ManifestFactory {
         ])
     }
 
-    static func manifest(serial: UInt64, engineSerial: UInt64, runtimeSerial: UInt64, engines: [[String: Any]], runtimes: [[String: Any]], expiresOffset: TimeInterval = 60 * 86400, issuedOffset: TimeInterval = -3600, holds: [UInt64] = []) -> [String: Any] {
+    static func manifest(serial: UInt64, engineSerial: UInt64, runtimeSerial: UInt64, engines: [[String: Any]], runtimes: [[String: Any]], expiresOffset: TimeInterval = 60 * 86400, issuedOffset: TimeInterval = -3600, holds: [UInt64] = [], rollback: [String: Any]? = nil) -> [String: Any] {
         [
             "schema": 1,
             "channel": "stable",
@@ -219,7 +219,7 @@ enum ManifestFactory {
             "engines": engines,
             "runtimes": runtimes,
             "holds": holds,
-            "rollback": NSNull()
+            "rollback": rollback ?? NSNull()
         ]
     }
 

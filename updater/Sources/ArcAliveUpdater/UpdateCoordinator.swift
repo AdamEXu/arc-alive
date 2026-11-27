@@ -345,17 +345,45 @@ public final class UpdateCoordinator {
             return CheckOutcome(result: "no_update", state: state.phase, generation: state.stagedGeneration, reason: reasonCode)
         case .rollback(let rollback):
             discardPendingTransaction(state: &state)
-            state.phase = state.stagedGeneration == nil ? .idle : .staged
+            guard let activeGeneration = try activeGenerationNumber(),
+                  let target = rollbackTargetGeneration(engineSerial: rollback.to.serial, excluding: activeGeneration) else {
+                state.phase = state.stagedGeneration == nil ? .idle : .staged
+                state.retryAttempt = 0
+                state.nextRetryAt = nil
+                state.lastResult = "no_update"
+                state.lastError = "unsupported_entry"
+                try StateStore.saveState(state, layout: layout)
+                return CheckOutcome(result: "no_update", state: state.phase, engineSerial: rollback.to.serial, reason: "unsupported_entry")
+            }
+            if !state.quarantinedEngineSerials.contains(rollback.from.serial) {
+                state.quarantinedEngineSerials.append(rollback.from.serial)
+                state.quarantinedEngineSerials.sort()
+            }
+            let record = RollbackState(
+                id: UUID().uuidString.lowercased(),
+                fromGeneration: activeGeneration,
+                toGeneration: target.number,
+                releaseID: target.metadata.releaseID,
+                reason: "remote",
+                startedAt: options.now()
+            )
+            state.phase = .rollingBack
+            state.rollback = record
+            state.stagedGeneration = nil
+            state.stagedReleaseID = nil
+            state.availableUpdate = nil
             state.retryAttempt = 0
             state.nextRetryAt = nil
-            state.lastResult = "available"
+            state.lastResult = "rollback_available"
             state.lastError = nil
             try StateStore.saveState(state, layout: layout)
+            options.logger?.log("rollback_requested", details: ["from": String(activeGeneration), "to": String(target.number), "reason": "remote"])
             return CheckOutcome(
                 result: "rollback_available",
-                state: state.phase,
+                state: .rollingBack,
                 engineSerial: rollback.to.serial,
-                reason: "rollback target is already on disk; activation is U5"
+                generation: target.number,
+                reason: "rollback"
             )
         case .update(let candidate):
             if state.quarantinedEngineSerials.contains(candidate.engine.serial) || state.quarantinedRuntimeSerials.contains(candidate.runtime.serial) {
@@ -1138,6 +1166,35 @@ public final class UpdateCoordinator {
             macOSVersion: macOS,
             onDiskEngineSerials: onDiskEngineSerials()
         )
+    }
+
+    private func activeGenerationNumber() throws -> Int? {
+        var status = stat()
+        guard lstat(layout.activeLink.path, &status) == 0 else {
+            if errno == ENOENT { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard status.st_mode & S_IFMT == S_IFLNK else {
+            throw UpdaterError.invalidStore("Active is not a symlink")
+        }
+        let target = try FileManager.default.destinationOfSymbolicLink(atPath: layout.activeLink.path)
+        guard target.hasPrefix("Generations/") else {
+            throw UpdaterError.invalidStore("Active points outside Generations")
+        }
+        return Int(target.dropFirst("Generations/".count))
+    }
+
+    private func rollbackTargetGeneration(engineSerial: UInt64, excluding activeGeneration: Int) -> (number: Int, metadata: GenerationMetadata)? {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: layout.generationsDirectory.path) else { return nil }
+        for name in names.compactMap(Int.init).sorted(by: >) {
+            guard name != activeGeneration else { continue }
+            let directory = layout.generationDirectory(name)
+            var status = stat()
+            guard lstat(directory.path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR else { continue }
+            guard let metadata = try? generationMetadata(number: name), metadata.engineSerial == engineSerial else { continue }
+            return (name, metadata)
+        }
+        return nil
     }
 
     private func activeGenerationMetadata() throws -> GenerationMetadata? {

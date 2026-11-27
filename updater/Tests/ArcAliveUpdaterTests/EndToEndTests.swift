@@ -23,6 +23,8 @@ struct EndToEndFixture {
         issuedOffset: TimeInterval = -3600,
         engineURLs: [String]? = nil,
         holds: [UInt64] = [],
+        rollback: [String: Any]? = nil,
+        enginesOverride: [[String: Any]]? = nil,
         engineAssetOverride: AssetFixture? = nil,
         engineUnpackedSizeOverride: UInt64? = nil
     ) throws -> Data {
@@ -47,11 +49,12 @@ struct EndToEndFixture {
             serial: serial,
             engineSerial: engineSerial,
             runtimeSerial: runtimeSerial,
-            engines: [ManifestFactory.engine(serial: engineSerial, chromium: "159.0.8154.34", asset: engineAssetJSON)],
+            engines: enginesOverride ?? [ManifestFactory.engine(serial: engineSerial, chromium: "159.0.8154.34", asset: engineAssetJSON)],
             runtimes: [ManifestFactory.runtime(serial: runtimeSerial, asset: runtimeAssetJSON)],
             expiresOffset: expiresOffset,
             issuedOffset: issuedOffset,
-            holds: holds
+            holds: holds,
+            rollback: rollback
         )
         return try ManifestFactory.signedEnvelope(keys: keys, manifest: manifest)
     }
@@ -177,6 +180,64 @@ final class EventCollector: @unchecked Sendable {
         let status = try fixture.coordinator().status()
         requireEqual(status.state, "staged")
         requireEqual(status.stagedGeneration, 2)
+    }
+
+
+    @Test
+    func remoteRollbackIsRecordedAndCompletedAtActivation() async throws {
+        let fixture = try makeEndToEndFixture(name: "remote-rollback")
+        defer { fixture.server.stop() }
+        let staged = try await fixture.coordinator().check(manual: true)
+        requireEqual(staged.result, "staged")
+        let support = fixture.root.appendingPathComponent("lifecycle-support", isDirectory: true)
+        let profile = fixture.root.appendingPathComponent("Profile", isDirectory: true)
+        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
+        let lifecycle = UpdateLifecycle(storeRoot: fixture.store, options: LifecycleOptions(
+            profileDirectory: profile,
+            userStateFile: support.appendingPathComponent("user-state.json"),
+            backupRoot: support.appendingPathComponent("Profile Backups", isDirectory: true)
+        ))
+        let initialActivation = try lifecycle.activate()
+        requireEqual(initialActivation.result, "activated")
+        let initialCommit = try lifecycle.commit()
+        requireEqual(initialCommit.result, "committed")
+
+        let engineAssetJSON = ManifestFactory.asset(
+            urls: [fixture.server.url("engine.zip")],
+            size: fixture.engineAsset.size,
+            sha256: fixture.engineAsset.sha256,
+            unpackedSize: fixture.engineAsset.unpackedSize,
+            treeSHA256: fixture.engineAsset.treeSHA256,
+            certificateSHA1: fixture.engineAsset.certificateSHA1
+        )
+        let engines = [
+            ManifestFactory.engine(serial: 2_026_112_603, chromium: "159.0.8154.34", asset: engineAssetJSON),
+            ManifestFactory.engine(serial: 2_026_112_601, chromium: "159.0.8154.34", asset: engineAssetJSON),
+            ManifestFactory.engine(serial: 1_000, chromium: "158.0.0.0", asset: engineAssetJSON)
+        ]
+        try fixture.writeManifest(fixture.manifestData(
+            serial: 2_026_112_603,
+            engineSerial: 2_026_112_603,
+            rollback: ["from": 2_026_112_601, "to": 1_000],
+            enginesOverride: engines
+        ))
+        let outcome = try await fixture.coordinator().check(manual: true)
+        requireEqual(outcome.result, "rollback_available")
+        requireEqual(outcome.state, "rolling_back")
+        requireEqual(outcome.generation, 1)
+        var state = try StateStore.loadState(layout: StoreLayout(root: fixture.store))
+        requireEqual(state.phase, .rollingBack)
+        requireEqual(state.rollback?.reason, "remote")
+
+        let activation = try lifecycle.activate()
+        requireEqual(activation.result, "rolled_back")
+        let active = try FileManager.default.destinationOfSymbolicLink(atPath: StoreLayout(root: fixture.store).activeLink.path)
+        requireEqual(active, "Generations/1")
+        state = try StateStore.loadState(layout: StoreLayout(root: fixture.store))
+        requireEqual(state.phase, .idle)
+        requireTrue(state.quarantinedEngineSerials.contains(2_026_112_601))
+        let userState = try UserStateStore.load(from: support.appendingPathComponent("user-state.json"))
+        requireEqual(userState.pendingNotice?.kind, "rollback")
     }
 
     @Test
