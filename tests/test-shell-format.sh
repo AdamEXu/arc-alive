@@ -284,7 +284,11 @@ codesign --verify --deep --strict=sideband "$DEST"
 SUPPORT_TEST="$FAKEHOME/Library/Application Support/Arc Alive"
 mkdir -p "$SUPPORT_TEST/Profile Backups"
 printf 'uid\n' > "$SUPPORT_TEST/local-user.json"
+python3 -c 'import json, sys; assert json.load(open(sys.argv[1])) == {"version": 2}' "$SUPPORT_TEST/config.json" ||
+  { echo "apply.sh did not write a sparse config.json" >&2; exit 1; }
+printf '{}\n' > "$SUPPORT_TEST/config.json.before-sparse"
 printf '\n' | "$PKG/Uninstall Arc Alive.command" >"$WORK/uninstall.out" 2>&1
+[ ! -e "$SUPPORT_TEST/config.json" ] && [ ! -e "$SUPPORT_TEST/config.json.before-sparse" ] || { echo "config files were not removed" >&2; exit 1; }
 [ ! -e "$STORE" ] || { echo "store was not removed" >&2; exit 1; }
 [ ! -e "$DEST/Contents/Resources/keepalive-install.txt" ] || { echo "official Arc was not restored" >&2; exit 1; }
 [ -f "$SUPPORT_TEST/local-user.json" ] || { echo "local-user.json was not kept" >&2; exit 1; }

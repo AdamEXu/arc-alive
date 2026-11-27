@@ -11,7 +11,7 @@ GRANT    := build/keychain-grant
 
 all: $(DYLIB) $(GRANT) $(TOOLS)
 
-$(DYLIB): $(SRC) src/ka.h build/config_default.h build/store_root.h
+$(DYLIB): $(SRC) src/ka.h build/config_default.h build/config_history.h build/store_root.h
 	@mkdir -p build
 	clang $(ARCHS) $(CFLAGS) $(LDFLAGS) -o $@ $(SRC)
 
@@ -43,11 +43,20 @@ build/config_default.h: config.default.json
 	  printf 'unsigned int config_default_json_len = %s;\n' "$$(wc -c < config.default.json | tr -d ' ')"; \
 	} > $@
 
+build/config_history.h: config.history.json
+	@mkdir -p build
+	{ \
+	  echo 'unsigned char config_history_json[] = {'; \
+	  od -An -v -tu1 config.history.json | awk '{for (i = 1; i <= NF; i++) printf "%s,", $$i}'; \
+	  echo '};'; \
+	  printf 'unsigned int config_history_json_len = %s;\n' "$$(wc -c < config.history.json | tr -d ' ')"; \
+	} > $@
+
 clean:
 	rm -rf build
 
 
-build/ArcKeepAlive-testing.dylib: $(SRC) src/ka.h build/config_default.h build/store_root.h
+build/ArcKeepAlive-testing.dylib: $(SRC) src/ka.h build/config_default.h build/config_history.h build/store_root.h
 	@mkdir -p build
 	clang $(ARCHS) $(CFLAGS) -DKA_UPDATE_GATE_TEST_OVERRIDES=1 $(LDFLAGS) -o $@ $(SRC)
 

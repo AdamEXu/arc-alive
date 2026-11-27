@@ -249,9 +249,11 @@ if [ -z "${KEEPALIVE_SKIP_KEYCHAIN_GRANT:-}" ]; then
   esac
 fi
 
+# Only settings that differ from the built-in defaults belong in config.json:
+# anything copied here would stop following the defaults of later runtimes.
 if [ ! -f "$CONFIG_DIR/config.json" ]; then
   mkdir -p "$CONFIG_DIR"
-  cp "$HERE/config.default.json" "$CONFIG_DIR/config.json"
+  printf '{\n  "version": 2\n}\n' > "$CONFIG_DIR/config.json"
   echo "[*] Wrote $CONFIG_DIR/config.json"
 fi
 

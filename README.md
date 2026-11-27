@@ -106,7 +106,9 @@ TODO: the project owner has not chosen a public license yet. Until then, the sou
 
 ## Configuration
 
-`~/Library/Application Support/Arc Alive/config.json` (written by `apply.sh` from `config.default.json`, which is also compiled into the dylib as the fallback). For migration, when the older `~/Library/Application Support/Arc Keep-Alive` folder exists and no new config exists, both `apply.sh` and the dylib keep using the old folder. `ARC_KEEPALIVE_CONFIG` overrides the path. Values in the file are merged over the defaults.
+`~/Library/Application Support/Arc Alive/config.json` holds only the settings you change; everything else comes from `config.default.json`, which is compiled into the dylib, so later runtimes can change the defaults. `apply.sh` creates it as `{"version": 2}` when it does not exist. For migration, when the older `~/Library/Application Support/Arc Keep-Alive` folder exists and no new config exists, both `apply.sh` and the dylib keep using the old folder. `ARC_KEEPALIVE_CONFIG` overrides the path. Values in the file are merged over the defaults: objects key by key, other values (arrays included) replace the default.
+
+Older installers copied the whole default config into `config.json`. At launch the dylib recognizes such a copy (a version 1 file with every top-level key of a default that was once shipped, all listed in `config.history.json`), rewrites it as version 2 with only the values that differ from that default, and keeps the original as `config.json.before-sparse`. When `config.default.json` changes, append the new version to `config.history.json`; `tests/test-config.sh` enforces this.
 
 Every network hook is "redirect target, default disabled": a service whose `redirect` is `null` is cut off inside the Arc process; setting `redirect` to a base URL sends that service's requests to a self-hosted backend instead.
 
