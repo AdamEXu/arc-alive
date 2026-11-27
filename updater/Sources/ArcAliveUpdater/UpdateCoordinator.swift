@@ -112,6 +112,7 @@ public struct StatusOutput: Codable, Equatable, Sendable {
     public var lastCheckAt: Date?
     public var lastNetworkCheckAt: Date?
     public var lastResult: String?
+    public var lastReason: String?
     public var lastError: String?
     public var retryAttempt: Int
     public var nextRetryAt: Date?
@@ -130,6 +131,7 @@ public struct StatusOutput: Codable, Equatable, Sendable {
         case lastCheckAt = "last_check_at"
         case lastNetworkCheckAt = "last_network_check_at"
         case lastResult = "last_result"
+        case lastReason = "last_reason"
         case lastError = "last_error"
         case retryAttempt = "retry_attempt"
         case nextRetryAt = "next_retry_at"
@@ -195,6 +197,7 @@ public final class UpdateCoordinator {
             lastCheckAt: state.lastCheckAt,
             lastNetworkCheckAt: state.lastNetworkCheckAt,
             lastResult: state.lastResult,
+            lastReason: state.lastReason,
             lastError: state.lastError,
             retryAttempt: state.retryAttempt,
             nextRetryAt: state.nextRetryAt,
@@ -221,6 +224,7 @@ public final class UpdateCoordinator {
         }
         state.transaction = nil
         state.lastCheckAt = options.now()
+        state.lastReason = nil
         state.lastError = nil
         try StateStore.saveState(state, layout: layout)
         options.logger?.log("check_started", details: ["kind": manual ? "manual" : "automatic", "channel": options.channel])
@@ -299,6 +303,7 @@ public final class UpdateCoordinator {
             state.retryAttempt = 0
             state.nextRetryAt = nil
             state.lastResult = "no_update"
+            state.lastReason = noUpdateReasonCode(reason)
             state.lastError = nil
             try StateStore.saveState(state, layout: layout)
             let reasonCode = noUpdateReasonCode(reason)
@@ -309,6 +314,7 @@ public final class UpdateCoordinator {
             state.retryAttempt = 0
             state.nextRetryAt = nil
             state.lastResult = "rollback_available"
+            state.lastReason = "rollback_available"
             state.lastError = nil
             try StateStore.saveState(state, layout: layout)
             return CheckOutcome(
@@ -323,6 +329,7 @@ public final class UpdateCoordinator {
                 state.transaction = nil
                 state.availableUpdate = nil
                 state.lastResult = "no_update"
+                state.lastReason = "quarantined"
                 state.lastError = nil
                 try StateStore.saveState(state, layout: layout)
                 return CheckOutcome(result: "no_update", state: state.phase, engineSerial: candidate.engine.serial, reason: "quarantined")
@@ -334,6 +341,7 @@ public final class UpdateCoordinator {
                 state.phase = .staged
                 state.availableUpdate = nil
                 state.lastResult = "already_staged"
+                state.lastReason = "already_staged"
                 state.lastError = nil
                 state.retryAttempt = 0
                 state.nextRetryAt = nil
@@ -367,6 +375,7 @@ public final class UpdateCoordinator {
                 state.retryAttempt = 0
                 state.nextRetryAt = nil
                 state.lastResult = "available"
+                state.lastReason = nil
                 state.lastError = nil
                 try StateStore.saveState(state, layout: layout)
                 return CheckOutcome(
@@ -681,6 +690,7 @@ public final class UpdateCoordinator {
         state.retryAttempt = 0
         state.nextRetryAt = nil
         state.lastResult = "staged"
+        state.lastReason = nil
         state.lastError = nil
         try StateStore.saveState(state, layout: layout)
         eventEmitter?.emit("staged", fields: ["generation": transaction.generation])
@@ -773,7 +783,8 @@ public final class UpdateCoordinator {
     }
 
     private func errorReason(_ error: Error) -> String {
-        guard let updaterError = error as? UpdaterError else { return "download_failed" }
+        let effectiveError = (error as? DownloadInterruption)?.underlying ?? error
+        guard let updaterError = effectiveError as? UpdaterError else { return "download_failed" }
         switch updaterError {
         case .lockBusy: return "busy"
         case .invalidStore, .storeNotInitialized: return "not_owner"
@@ -898,6 +909,7 @@ public final class UpdateCoordinator {
     private func recordCancellation(state: inout UpdateState) throws {
         state.lastCheckAt = options.now()
         state.lastResult = "cancelled"
+        state.lastReason = "cancelled"
         state.lastError = nil
         state.phase = .idle
         try StateStore.saveState(state, layout: layout)
@@ -909,6 +921,7 @@ public final class UpdateCoordinator {
         state.lastCheckAt = options.now()
         state.lastError = String(describing: error)
         state.lastResult = "error"
+        state.lastReason = errorReason(error)
         let delay: TimeInterval
         if options.backoffDelays.isEmpty {
             delay = 0
