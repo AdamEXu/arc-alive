@@ -15,6 +15,9 @@ public struct LifecycleOptions {
     public var processExists: ((Int32) -> Bool)?
     public var cloneSupported: ((URL) -> Bool)?
     public var availableCapacity: ((URL) -> UInt64)?
+    public var findArcProcess: ((Int32) -> Int32?)?
+    public var relaunchAppearanceTimeout: TimeInterval
+    public var supervisorHandoffTimeout: TimeInterval
 
     public init(
         logger: UpdateLogger? = nil,
@@ -29,7 +32,10 @@ public struct LifecycleOptions {
         openArc: (() throws -> Void)? = nil,
         processExists: ((Int32) -> Bool)? = nil,
         cloneSupported: ((URL) -> Bool)? = nil,
-        availableCapacity: ((URL) -> UInt64)? = nil
+        availableCapacity: ((URL) -> UInt64)? = nil,
+        findArcProcess: ((Int32) -> Int32?)? = nil,
+        relaunchAppearanceTimeout: TimeInterval = 30,
+        supervisorHandoffTimeout: TimeInterval = 60
     ) {
         self.logger = logger
         self.now = now
@@ -44,6 +50,9 @@ public struct LifecycleOptions {
         self.processExists = processExists
         self.cloneSupported = cloneSupported
         self.availableCapacity = availableCapacity
+        self.findArcProcess = findArcProcess
+        self.relaunchAppearanceTimeout = relaunchAppearanceTimeout
+        self.supervisorHandoffTimeout = supervisorHandoffTimeout
     }
 }
 
@@ -151,14 +160,17 @@ public final class RunLock {
 final class BlockingFileLock {
     private let descriptor: Int32
 
-    init(url: URL) throws {
+    init(url: URL, blocking: Bool = true) throws {
         descriptor = open(url.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        if flock(descriptor, LOCK_EX) != 0 {
+        if flock(descriptor, blocking ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 {
             let number = errno
             close(descriptor)
+            if number == EWOULDBLOCK || number == EAGAIN {
+                throw UpdaterError.lockBusy
+            }
             throw POSIXError(POSIXErrorCode(rawValue: number) ?? .EIO)
         }
     }
@@ -380,44 +392,85 @@ public final class UpdateLifecycle {
         guard pid > 0 else {
             throw UpdaterError.verificationFailed("supervise requires a positive pid")
         }
-        while processExists(pid) {
-            let state = try StateStore.loadState(layout: layout)
-            guard state.phase == .probation, let activation = state.activation else {
-                return LifecycleOutput(command: "supervise", result: "not_probation", state: state.phase)
-            }
-            if activation.commitStartedAt != nil {
-                return LifecycleOutput(command: "supervise", result: "commit_in_progress", state: state.phase, generation: activation.toGeneration)
-            }
-            usleep(useconds_t(max(0.01, options.pollInterval) * 1_000_000))
+        closeInheritedRunLockDescriptors()
+        guard let supervisorLock = try acquireSupervisorLock(pid: pid) else {
+            return LifecycleOutput(command: "supervise", result: "already_supervised", state: .probation)
         }
+        return try withExtendedLifetime(supervisorLock) {
+            try UserStateStore.update(at: options.userStateFile) { $0.cleanExit = false }
+            var supervised: Int32? = pid
+            while true {
+                if let supervised {
+                    while processExists(supervised) {
+                        let state = try StateStore.loadState(layout: layout)
+                        guard state.phase == .probation, let activation = state.activation else {
+                            return LifecycleOutput(command: "supervise", result: "not_probation", state: state.phase)
+                        }
+                        if activation.commitStartedAt != nil {
+                            return LifecycleOutput(command: "supervise", result: "commit_in_progress", state: state.phase, generation: activation.toGeneration)
+                        }
+                        usleep(useconds_t(max(0.01, options.pollInterval) * 1_000_000))
+                    }
+                }
 
-        let exitedCleanly = try UserStateStore.update(at: options.userStateFile) { userState -> Bool in
-            defer { userState.cleanExit = false }
-            return userState.cleanExit
-        }
-        if exitedCleanly {
-            return LifecycleOutput(command: "supervise", result: "clean_exit", state: .probation)
-        }
+                let exitedCleanly = try UserStateStore.update(at: options.userStateFile) { userState -> Bool in
+                    defer { userState.cleanExit = false }
+                    return userState.cleanExit
+                }
+                if exitedCleanly {
+                    return LifecycleOutput(command: "supervise", result: "clean_exit", state: .probation)
+                }
+                if let previous = supervised, let survivor = arcProcess(excluding: previous) {
+                    // A second instance that handed off to a running Arc exits without a clean-exit marker.
+                    options.logger?.log("probation_supervision_moved", details: ["from": String(previous), "to": String(survivor)])
+                    try writeSupervisedPID(survivor)
+                    supervised = survivor
+                    continue
+                }
 
+                switch try recordProbationLaunchDeath() {
+                case .finished(let output):
+                    return output
+                case .relaunch:
+                    try openArcApplication()
+                    if let next = waitForRelaunchedArc(excluding: supervised ?? pid) {
+                        try writeSupervisedPID(next)
+                        supervised = next
+                        continue
+                    }
+                    if (try? RunLock(layout: layout, mode: .exclusive)) == nil {
+                        options.logger?.log("probation_relaunch_unidentified", details: ["reason": "an Arc holds the run lock"])
+                        return LifecycleOutput(command: "supervise", result: "handed_off", state: .probation)
+                    }
+                    options.logger?.log("probation_relaunch_not_seen", details: [:])
+                    supervised = nil
+                }
+            }
+        }
+    }
+
+    private enum LaunchDeathOutcome {
+        case relaunch
+        case finished(LifecycleOutput)
+    }
+
+    private func recordProbationLaunchDeath() throws -> LaunchDeathOutcome {
         let updateLock = try UpdateLock(layout: layout)
         defer { _ = updateLock }
         var state = try StateStore.loadState(layout: layout)
         guard state.phase == .probation, var activation = state.activation else {
-            return LifecycleOutput(command: "supervise", result: "not_probation", state: state.phase)
+            return .finished(LifecycleOutput(command: "supervise", result: "not_probation", state: state.phase))
         }
         guard activation.commitStartedAt == nil else {
-            return LifecycleOutput(command: "supervise", result: "commit_in_progress", state: state.phase, generation: activation.toGeneration)
+            return .finished(LifecycleOutput(command: "supervise", result: "commit_in_progress", state: state.phase, generation: activation.toGeneration))
         }
         activation.launchCrashes += 1
         state.activation = activation
-        if activation.launchCrashes < 2 {
-            try StateStore.saveState(state, layout: layout)
-            options.logger?.log("probation_launch_died", details: ["generation": String(activation.toGeneration), "attempt": String(activation.launchCrashes)])
-            try openArcApplication()
-            return LifecycleOutput(command: "supervise", result: "relaunched", state: .probation, generation: activation.toGeneration, fromGeneration: activation.fromGeneration, toGeneration: activation.toGeneration, releaseID: activation.releaseID, reason: "launch_died")
-        }
-
         try StateStore.saveState(state, layout: layout)
+        options.logger?.log("probation_launch_died", details: ["generation": String(activation.toGeneration), "attempt": String(activation.launchCrashes)])
+        if activation.launchCrashes < 2 {
+            return .relaunch
+        }
         let rollback = RollbackState(
             id: UUID().uuidString.lowercased(),
             fromGeneration: activation.toGeneration,
@@ -431,7 +484,84 @@ public final class UpdateLifecycle {
         try StateStore.saveState(state, layout: layout)
         try performRollbackLocked(state: &state, rollback: rollback)
         try openArcApplication()
-        return LifecycleOutput(command: "supervise", result: "rolled_back", state: .idle, generation: rollback.toGeneration, fromGeneration: rollback.fromGeneration, toGeneration: rollback.toGeneration, releaseID: rollback.releaseID, reason: rollback.reason)
+        return .finished(LifecycleOutput(command: "supervise", result: "rolled_back", state: .idle, generation: rollback.toGeneration, fromGeneration: rollback.fromGeneration, toGeneration: rollback.toGeneration, releaseID: rollback.releaseID, reason: rollback.reason))
+    }
+
+    private var supervisorLockFile: URL { layout.stagingDirectory.appendingPathComponent("supervise.lock") }
+    private var supervisedPIDFile: URL { layout.stagingDirectory.appendingPathComponent("supervise.pid") }
+
+    /// One supervisor at a time. A second call for the pid already supervised (the gate runs again after
+    /// the re-exec, or in the Arc a supervisor reopened) returns nil; a call for another pid waits for the
+    /// current supervisor to finish.
+    private func acquireSupervisorLock(pid: Int32) throws -> BlockingFileLock? {
+        try StoreValidator.createDirectory(layout.stagingDirectory, mode: 0o700)
+        let deadline = options.now().addingTimeInterval(options.supervisorHandoffTimeout)
+        while true {
+            do {
+                let lock = try BlockingFileLock(url: supervisorLockFile, blocking: false)
+                try writeSupervisedPID(pid)
+                return lock
+            } catch UpdaterError.lockBusy {
+                if readSupervisedPID() == pid || options.now() >= deadline {
+                    return nil
+                }
+                usleep(useconds_t(max(0.01, options.pollInterval) * 1_000_000))
+            }
+        }
+    }
+
+    private func writeSupervisedPID(_ pid: Int32) throws {
+        try AtomicFileWriter.write(Data("\(pid)\n".utf8), to: supervisedPIDFile, mode: 0o600)
+    }
+
+    private func readSupervisedPID() -> Int32? {
+        guard let data = try? Data(contentsOf: supervisedPIDFile) else { return nil }
+        return Int32(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private func waitForRelaunchedArc(excluding previous: Int32) -> Int32? {
+        let deadline = options.now().addingTimeInterval(options.relaunchAppearanceTimeout)
+        repeat {
+            if let pid = arcProcess(excluding: previous) { return pid }
+            usleep(useconds_t(max(0.01, options.pollInterval) * 1_000_000))
+        } while options.now() < deadline
+        return nil
+    }
+
+    private func arcProcess(excluding previous: Int32) -> Int32? {
+        if let findArcProcess = options.findArcProcess {
+            return findArcProcess(previous)
+        }
+        let executable = (Bundle(url: options.arcApplication)?.executableURL
+            ?? options.arcApplication.appendingPathComponent("Contents/MacOS/Arc")).resolvingSymlinksInPath().path
+        var pids = [Int32](repeating: 0, count: 16_384)
+        let count = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+        guard count > 0 else { return nil }
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let infoSize = Int32(MemoryLayout<proc_bsdinfo>.size)
+        for candidate in pids.prefix(Int(count)) where candidate > 0 && candidate != previous {
+            var info = proc_bsdinfo()
+            guard proc_pidinfo(candidate, PROC_PIDTBSDINFO, 0, &info, infoSize) == infoSize, info.pbi_uid == getuid() else { continue }
+            guard proc_pidpath(candidate, &path, UInt32(path.count)) > 0 else { continue }
+            if String(cString: path) == executable { return candidate }
+        }
+        return nil
+    }
+
+    /// A supervisor started by Arc before its re-exec can inherit the shared run.lock descriptor. Holding it
+    /// would make the supervisor's own exclusive lock for a rollback fail once Arc has died.
+    private func closeInheritedRunLockDescriptors() {
+        var lockStatus = stat()
+        guard lstat(layout.runLockFile.path, &lockStatus) == 0,
+              let entries = try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd") else { return }
+        for entry in entries {
+            guard let descriptor = Int32(entry), descriptor > 2 else { continue }
+            var status = stat()
+            guard fstat(descriptor, &status) == 0 else { continue }
+            if status.st_dev == lockStatus.st_dev, status.st_ino == lockStatus.st_ino {
+                close(descriptor)
+            }
+        }
     }
 
     public func rollback(reopen: Bool = false) throws -> LifecycleOutput {

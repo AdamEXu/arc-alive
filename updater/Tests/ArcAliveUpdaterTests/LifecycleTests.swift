@@ -13,7 +13,7 @@ struct LifecycleFixture {
 
     var layout: StoreLayout { StoreLayout(root: store) }
 
-    func lifecycle(openArc: (() throws -> Void)? = nil, processExists: ((Int32) -> Bool)? = nil) -> UpdateLifecycle {
+    func lifecycle(openArc: (() throws -> Void)? = nil, processExists: ((Int32) -> Bool)? = nil, findArcProcess: ((Int32) -> Int32?)? = { _ in nil }) -> UpdateLifecycle {
         UpdateLifecycle(storeRoot: store, options: LifecycleOptions(
             profileDirectory: profile,
             userStateFile: userStateFile,
@@ -21,7 +21,10 @@ struct LifecycleFixture {
             relaunchTimeout: 0.7,
             pollInterval: 0.01,
             openArc: openArc,
-            processExists: processExists
+            processExists: processExists,
+            findArcProcess: findArcProcess,
+            relaunchAppearanceTimeout: 0.05,
+            supervisorHandoffTimeout: 0.3
         ))
     }
 }
@@ -446,33 +449,118 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     }
 
     @Test
-    func superviseRelaunchesFirstCrashAndRollsBackSecond() throws {
+    func superviseFollowsTheRelaunchedArcAndRollsBackOnItsDeath() throws {
         let fixture = try makeLifecycleFixture(name: "u5-supervise")
         _ = try activateFixture(fixture)
         var opens = 0
-        let lifecycle = fixture.lifecycle(openArc: { opens += 1 }, processExists: { _ in false })
-        let first = try lifecycle.supervise(pid: 123)
-        requireEqual(first.result, "relaunched")
-        requireEqual(opens, 1)
-        var state = try StateStore.loadState(layout: fixture.layout)
-        requireEqual(state.activation?.launchCrashes, 1)
-
-        let second = try lifecycle.supervise(pid: 124)
-        requireEqual(second.result, "rolled_back")
+        let lifecycle = fixture.lifecycle(openArc: { opens += 1 }, processExists: { _ in false }, findArcProcess: { excluded in
+            opens == 1 && excluded != 124 ? 124 : nil
+        })
+        let output = try lifecycle.supervise(pid: 123)
+        requireEqual(output.result, "rolled_back")
         requireEqual(opens, 2)
-        state = try StateStore.loadState(layout: fixture.layout)
+        let state = try StateStore.loadState(layout: fixture.layout)
         requireEqual(state.phase, .idle)
         try requireActive(fixture.layout, "Generations/1")
+    }
+
+    @Test
+    func superviseFindsTheRelaunchedArcByItsExecutablePath() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-supervise-scan")
+        _ = try activateFixture(fixture)
+        let app = fixture.root.appendingPathComponent("Fake Arc.app", isDirectory: true)
+        let executable = app.appendingPathComponent("Contents/MacOS/Arc")
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
+        let finished = Process()
+        finished.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try finished.run()
+        finished.waitUntilExit()
+        var launched: [Process] = []
+        defer {
+            for process in launched where process.isRunning { process.terminate() }
+        }
+        let log = fixture.root.appendingPathComponent("update.log")
+        let lifecycle = UpdateLifecycle(storeRoot: fixture.store, options: LifecycleOptions(
+            logger: UpdateLogger(file: log),
+            profileDirectory: fixture.profile,
+            userStateFile: fixture.userStateFile,
+            backupRoot: fixture.backupRoot,
+            arcApplication: app,
+            pollInterval: 0.02,
+            openArc: {
+                guard launched.isEmpty else { return }
+                let process = Process()
+                process.executableURL = executable
+                process.arguments = ["0.4"]
+                try process.run()
+                launched.append(process)
+            },
+            relaunchAppearanceTimeout: 3
+        ))
+        let output = try lifecycle.supervise(pid: finished.processIdentifier)
+        requireEqual(output.result, "rolled_back")
+        requireEqual(launched.count, 1)
+        let text = String(decoding: try Data(contentsOf: log), as: UTF8.self)
+        requireTrue(!text.contains("probation_relaunch_not_seen"))
+        requireTrue(text.contains("attempt=2"))
+    }
+
+    @Test
+    func superviseRollsBackWhenTheRelaunchedArcNeverAppears() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-supervise-unseen")
+        _ = try activateFixture(fixture)
+        var opens = 0
+        let output = try fixture.lifecycle(openArc: { opens += 1 }, processExists: { _ in false }).supervise(pid: 123)
+        requireEqual(output.result, "rolled_back")
+        requireEqual(opens, 2)
+        try requireActive(fixture.layout, "Generations/1")
+    }
+
+    @Test
+    func superviseHandsOffWhenAnUnidentifiedArcHoldsTheRunLock() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-supervise-handoff")
+        _ = try activateFixture(fixture)
+        let holder = try holdSharedRunLock(fixture)
+        defer {
+            if holder.isRunning { holder.terminate() }
+            holder.waitUntilExit()
+        }
+        var opens = 0
+        let output = try fixture.lifecycle(openArc: { opens += 1 }, processExists: { _ in false }).supervise(pid: 123)
+        requireEqual(output.result, "handed_off")
+        requireEqual(opens, 1)
+        let state = try StateStore.loadState(layout: fixture.layout)
+        requireEqual(state.phase, .probation)
+        requireEqual(state.activation?.launchCrashes, 1)
+    }
+
+    @Test
+    func superviseMovesToASurvivingSecondInstanceWithoutCountingACrash() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-supervise-survivor")
+        _ = try activateFixture(fixture)
+        var survivorAlive = true
+        let output = try fixture.lifecycle(processExists: { pid in
+            if pid == 200 {
+                survivorAlive = false
+                try? UserStateStore.update(at: fixture.userStateFile) { $0.cleanExit = true }
+                return false
+            }
+            return false
+        }, findArcProcess: { excluded in survivorAlive && excluded != 200 ? 200 : nil }).supervise(pid: 123)
+        requireEqual(output.result, "clean_exit")
+        let state = try StateStore.loadState(layout: fixture.layout)
+        requireEqual(state.activation?.launchCrashes, 0)
     }
 
     @Test
     func superviseTreatsCleanExitAsContinuingProbation() throws {
         let fixture = try makeLifecycleFixture(name: "u5-clean-exit")
         _ = try activateFixture(fixture)
-        var userState = UserState()
-        userState.cleanExit = true
-        try UserStateStore.save(userState, to: fixture.userStateFile)
-        let output = try fixture.lifecycle(processExists: { _ in false }).supervise(pid: 123)
+        let output = try fixture.lifecycle(processExists: { _ in
+            try? UserStateStore.update(at: fixture.userStateFile) { $0.cleanExit = true }
+            return false
+        }).supervise(pid: 123)
         requireEqual(output.result, "clean_exit")
         let state = try StateStore.loadState(layout: fixture.layout)
         requireEqual(state.phase, .probation)
@@ -481,6 +569,49 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         requireEqual(cleanExitState.cleanExit, false)
     }
 
+    @Test
+    func superviseIgnoresACleanExitMarkerLeftByAnEarlierSession() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-stale-clean-exit")
+        _ = try activateFixture(fixture)
+        var userState = UserState()
+        userState.cleanExit = true
+        try UserStateStore.save(userState, to: fixture.userStateFile)
+        let holder = try holdSharedRunLock(fixture)
+        defer {
+            if holder.isRunning { holder.terminate() }
+            holder.waitUntilExit()
+        }
+        let output = try fixture.lifecycle(openArc: {}, processExists: { _ in false }).supervise(pid: 123)
+        requireEqual(output.result, "handed_off")
+        let state = try StateStore.loadState(layout: fixture.layout)
+        requireEqual(state.activation?.launchCrashes, 1)
+    }
+
+    @Test
+    func secondSupervisorForTheSamePidDoesNotRun() async throws {
+        let fixture = try makeLifecycleFixture(name: "u5-supervise-single")
+        _ = try activateFixture(fixture)
+        final class Flag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = true
+            var alive: Bool { lock.lock(); defer { lock.unlock() }; return value }
+            func stop() { lock.lock(); value = false; lock.unlock() }
+        }
+        let flag = Flag()
+        let first = fixture.lifecycle(processExists: { _ in
+            if !flag.alive { try? UserStateStore.update(at: fixture.userStateFile) { $0.cleanExit = true } }
+            return flag.alive
+        })
+        async let running = Task { try first.supervise(pid: 321) }.value
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let second = try fixture.lifecycle(processExists: { _ in false }).supervise(pid: 321)
+        requireEqual(second.result, "already_supervised")
+        flag.stop()
+        let firstOutput = try await running
+        requireEqual(firstOutput.result, "clean_exit")
+        let state = try StateStore.loadState(layout: fixture.layout)
+        requireEqual(state.activation?.launchCrashes, 0)
+    }
 
     @Test
     func checkDuringProbationIsBusyAndDoesNotEraseLifecycleState() async throws {
@@ -744,6 +875,21 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     }
 }
 
+
+func holdSharedRunLock(_ fixture: LifecycleFixture) throws -> Process {
+    let ready = fixture.root.appendingPathComponent("run-lock-holder-ready")
+    let script = "import fcntl,time,sys; f=open(sys.argv[1],'a'); fcntl.flock(f,fcntl.LOCK_SH); open(sys.argv[2],'w').write('ready'); time.sleep(30)"
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = ["-c", script, fixture.layout.runLockFile.path, ready.path]
+    try process.run()
+    let deadline = Date().addingTimeInterval(5)
+    while !FileManager.default.fileExists(atPath: ready.path), Date() < deadline {
+        usleep(20_000)
+    }
+    requireTrue(FileManager.default.fileExists(atPath: ready.path))
+    return process
+}
 
 func requireActive(_ layout: StoreLayout, _ expected: String) throws {
     let actual = try FileManager.default.destinationOfSymbolicLink(atPath: layout.activeLink.path)
