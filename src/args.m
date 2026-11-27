@@ -12,6 +12,7 @@ static NSString *const kRulesSwitch = @"--host-resolver-rules=";
 void KAInstallArgs(void) {
     if (getenv(kReexecGuard)) {
         unsetenv(kReexecGuard);
+        KAUpdateGateFinalizeLaunch();
         return;
     }
     KACheckKeychain();
@@ -52,7 +53,10 @@ void KAInstallArgs(void) {
             changed = YES;
         }
     }
-    if (!changed) return;
+    if (!changed) {
+        KAUpdateGateFinalizeLaunch();
+        return;
+    }
 
     char path[PATH_MAX];
     uint32_t size = sizeof(path);
@@ -61,7 +65,9 @@ void KAInstallArgs(void) {
     char **nargv = calloc(args.count + 1, sizeof(char *));
     for (NSUInteger i = 0; i < args.count; i++) nargv[i] = strdup(args[i].UTF8String);
     setenv(kReexecGuard, "1", 1);
+    KAUpdateGatePrepareForReexec();
     execv(path, nargv);
     unsetenv(kReexecGuard);
+    KAUpdateGateFinalizeLaunch();
     KALog(@"re-exec failed (%s); continuing without extra arguments", strerror(errno));
 }

@@ -103,6 +103,7 @@ BOOL KASwizzleClass(Class cls, SEL sel, id block, IMP *orig) {
 __attribute__((constructor)) static void KAInit(void) {
     @autoreleasepool {
         if (![[NSBundle mainBundle].bundleIdentifier isEqualToString:@"company.thebrowser.Browser"]) return;
+        KAInstallUpdateGate();
         KAInstallArgs();
         KAConfig();
         KAInstallNet();
