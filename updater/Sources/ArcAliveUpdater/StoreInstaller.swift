@@ -181,6 +181,15 @@ public final class StoreInstaller {
             }
             return nil
         }
+        var createdStatus = stat()
+        guard lstat(path, &createdStatus) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let identity = StoreRootIdentity(device: createdStatus.st_dev, inode: UInt64(createdStatus.st_ino))
+        var completed = false
+        defer {
+            if !completed { removeCreatedStoreRootIfUnchanged(identity) }
+        }
         let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -193,7 +202,11 @@ public final class StoreInstaller {
         guard fstat(descriptor, &status) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        return StoreRootIdentity(device: status.st_dev, inode: UInt64(status.st_ino))
+        guard status.st_dev == identity.device, UInt64(status.st_ino) == identity.inode else {
+            throw UpdaterError.invalidStore("store root changed during creation")
+        }
+        completed = true
+        return identity
     }
 
     private func loadStateForInstall() -> UpdateState {

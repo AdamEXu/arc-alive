@@ -1438,7 +1438,7 @@ public final class UpdateLifecycle {
         }
         var pid = pid_t()
         var argv: [UnsafeMutablePointer<CChar>?] = [strdup(executable.path), nil]
-        let status = posix_spawn(&pid, executable.path, nil, nil, &argv, nil)
+        let status = posix_spawn(&pid, executable.path, nil, nil, &argv, environ)
         free(argv[0])
         guard status == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: status) ?? .EIO)
