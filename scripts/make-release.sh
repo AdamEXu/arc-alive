@@ -4,42 +4,33 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${OUT:-$ROOT/dist/Arc Alive Installer.zip}"
 SEED_MANIFEST="${SEED_MANIFEST:-}"
-RUNTIME_SERIAL="${RUNTIME_SERIAL:-}"
-RUNTIME_VERSION="${RUNTIME_VERSION:-}"
+RUNTIME_ZIP="${RUNTIME_ZIP:-}"
 STAGE="$ROOT/build/release-stage"
 FOLDER="$STAGE/Arc Alive Installer"
 
 usage() {
-  echo "usage: SEED_MANIFEST=/path/to/stable.json RUNTIME_SERIAL=N RUNTIME_VERSION=V scripts/make-release.sh" >&2
+  echo "usage: SEED_MANIFEST=/path/to/stable.json RUNTIME_ZIP=/path/to/ArcAliveRuntime-V-N.zip scripts/make-release.sh" >&2
+  echo "       RUNTIME_ZIP is the runtime asset the seed manifest names; it becomes Payload/ unchanged." >&2
   exit 2
 }
 [ $# -eq 0 ] || usage
 [ -f "$SEED_MANIFEST" ] || usage
-case "$RUNTIME_SERIAL" in ''|*[!0-9]*) usage ;; esac
-[ -n "$RUNTIME_VERSION" ] || usage
-
-make -C "$ROOT"
-export DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}"
-SWIFT_ARGS=(-c release --package-path "$ROOT/updater" --build-path "$ROOT/updater/.build")
-swift build "${SWIFT_ARGS[@]}" --product arc-alive-update
-SWIFT_BIN="$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)"
+[ -f "$RUNTIME_ZIP" ] || usage
 
 echo "[*] Assembling installer folder"
 rm -rf "$STAGE"
-mkdir -p "$FOLDER/Payload/bin"
+mkdir -p "$FOLDER"
 cp "$ROOT/installer/Install Arc Alive.command" "$FOLDER/"
 cp "$ROOT/installer/Uninstall Arc Alive.command" "$FOLDER/"
 cp "$ROOT/installer/READ ME FIRST.txt" "$FOLDER/"
 chmod 755 "$FOLDER/Install Arc Alive.command" "$FOLDER/Uninstall Arc Alive.command"
 cp "$ROOT/installer/common.sh" "$FOLDER/"
-cp "$ROOT/apply.sh" "$ROOT/check-engine.sh" "$ROOT/signing-identity.sh" "$ROOT/config.default.json" "$ROOT/known-releases.txt" "$ROOT/pinned-release.txt" "$FOLDER/Payload/"
-chmod 755 "$FOLDER/Payload/apply.sh" "$FOLDER/Payload/check-engine.sh" "$FOLDER/Payload/signing-identity.sh"
-cp "$ROOT/build/ArcKeepAlive.dylib" "$FOLDER/Payload/"
-cp "$ROOT/build/inject" "$ROOT/build/macho-scan" "$ROOT/build/keychain-grant" "$ROOT/build/app-swap" "$FOLDER/Payload/bin/"
-cp "$SWIFT_BIN/arc-alive-update" "$FOLDER/Payload/bin/"
 cp "$SEED_MANIFEST" "$FOLDER/seed-manifest.json"
-printf '{"serial":%s,"version":"%s"}' "$RUNTIME_SERIAL" "$RUNTIME_VERSION" > "$FOLDER/Payload/runtime.json"
-chmod 755 "$FOLDER/Payload/bin/"*
+ditto -x -k --noqtn "$RUNTIME_ZIP" "$FOLDER/Payload"
+for required in apply.sh check-engine.sh signing-identity.sh config.default.json known-releases.txt pinned-release.txt \
+  ArcKeepAlive.dylib runtime.json bin/arc-alive-update bin/inject bin/macho-scan bin/keychain-grant bin/app-swap; do
+  [ -e "$FOLDER/Payload/$required" ] || { echo "error: $RUNTIME_ZIP has no $required" >&2; exit 1; }
+done
 xattr -cr "$FOLDER" 2>/dev/null || true
 if [ -n "${STAGE_ONLY:-}" ]; then
   echo "[*] Staged: $FOLDER"
