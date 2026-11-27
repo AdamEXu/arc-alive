@@ -532,32 +532,55 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     func relaunchHasOneEffectiveWaiterAndWritesRequestTime() async throws {
         let fixture = try makeLifecycleFixture(name: "u5-relaunch-single")
         final class State: @unchecked Sendable {
-            let lock = NSLock()
-            var alive = true
-            var opens = 0
+            private let lock = NSLock()
+            private var aliveStorage = true
+            private var openStorage = 0
+
+            var alive: Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return aliveStorage
+            }
+
+            var opens: Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return openStorage
+            }
+
+            func stop() {
+                lock.lock()
+                aliveStorage = false
+                lock.unlock()
+            }
+
+            func opened() {
+                lock.lock()
+                openStorage += 1
+                lock.unlock()
+            }
         }
         let shared = State()
         let lifecycle1 = fixture.lifecycle(openArc: {
-            shared.lock.lock(); shared.opens += 1; shared.lock.unlock()
+            shared.opened()
         }, processExists: { _ in
-            shared.lock.lock(); let value = shared.alive; shared.lock.unlock(); return value
+            shared.alive
         })
         let lifecycle2 = fixture.lifecycle(openArc: {
-            shared.lock.lock(); shared.opens += 1; shared.lock.unlock()
+            shared.opened()
         }, processExists: { _ in
-            shared.lock.lock(); let value = shared.alive; shared.lock.unlock(); return value
+            shared.alive
         })
         async let first = Task { try lifecycle1.relaunch(waitPID: 321) }.value
         try await Task.sleep(nanoseconds: 30_000_000)
         async let second = Task { try lifecycle2.relaunch(waitPID: 321) }.value
         try await Task.sleep(nanoseconds: 30_000_000)
-        shared.lock.lock(); shared.alive = false; shared.lock.unlock()
+        shared.stop()
         let firstOutput = try await first
         let secondOutput = try await second
         let results = [firstOutput.result, secondOutput.result].sorted()
         requireEqual(results, ["relaunched", "superseded"])
-        shared.lock.lock(); let opens = shared.opens; shared.lock.unlock()
-        requireEqual(opens, 1)
+        requireEqual(shared.opens, 1)
         let finalUserState = try UserStateStore.load(from: fixture.userStateFile)
         requireTrue(finalUserState.relaunchRequestedAt != nil)
     }
