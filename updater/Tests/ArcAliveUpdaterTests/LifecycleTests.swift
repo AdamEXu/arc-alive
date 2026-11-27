@@ -351,6 +351,101 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         requireTrue(FileManager.default.fileExists(atPath: victim.appendingPathComponent("precious").path))
     }
 
+
+    @Test
+    func cliActivationWaitsForFakeArcRunLock() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-cli-runlock")
+        try stageGenerationTwo(fixture: fixture)
+        let ready = fixture.root.appendingPathComponent("fake-arc-ready")
+        let script = "import fcntl,time,sys; f=open(sys.argv[1],'a'); fcntl.flock(f,fcntl.LOCK_SH); open(sys.argv[2],'w').write('ready'); time.sleep(30)"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = ["-c", script, fixture.layout.runLockFile.path, ready.path]
+        try process.run()
+        defer {
+            if process.isRunning { process.terminate() }
+            process.waitUntilExit()
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while !FileManager.default.fileExists(atPath: ready.path), Date() < deadline {
+            usleep(20_000)
+        }
+        requireTrue(FileManager.default.fileExists(atPath: ready.path))
+
+        let helper = testUpdaterExecutable().path
+        let locked = try runProcess(helper, [
+            "activate", "--store", fixture.store.path,
+            "--profile", fixture.profile.path,
+            "--user-state", fixture.userStateFile.path,
+            "--backup-root", fixture.backupRoot.path
+        ])
+        requireEqual(locked.status, 0)
+        let lockedOutput = try decodeLifecycleOutput(locked.stdout)
+        requireEqual(lockedOutput.result, "deferred")
+
+        process.terminate()
+        process.waitUntilExit()
+        let activated = try runProcess(helper, [
+            "activate", "--store", fixture.store.path,
+            "--profile", fixture.profile.path,
+            "--user-state", fixture.userStateFile.path,
+            "--backup-root", fixture.backupRoot.path
+        ])
+        requireEqual(activated.status, 0)
+        let output = try decodeLifecycleOutput(activated.stdout)
+        requireEqual(output.result, "activated")
+        try requireActive(fixture.layout, "Generations/2")
+    }
+
+    @Test
+    func cliRelaunchWaitsForFakeArcPidAndUsesFakeOpen() async throws {
+        let fixture = try makeLifecycleFixture(name: "u5-cli-relaunch")
+        let marker = fixture.root.appendingPathComponent("opened")
+        let fakeOpen = fixture.root.appendingPathComponent("fake-open")
+        let openScript = """
+        #!/bin/sh
+        printf '%s\\n' "$1" >> "\(marker.path)"
+        """
+        try Data(openScript.utf8).write(to: fakeOpen)
+        chmod(fakeOpen.path, 0o755)
+        let fakeArcApp = fixture.root.appendingPathComponent("Fake Arc.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeArcApp, withIntermediateDirectories: true)
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleeper.arguments = ["30"]
+        try sleeper.run()
+        defer {
+            if sleeper.isRunning { sleeper.terminate() }
+            sleeper.waitUntilExit()
+        }
+        let helper = testUpdaterExecutable().path
+        async let result = Task {
+            try runProcess(helper, [
+                "relaunch", "--wait-pid", String(sleeper.processIdentifier),
+                "--store", fixture.store.path,
+                "--profile", fixture.profile.path,
+                "--user-state", fixture.userStateFile.path,
+                "--backup-root", fixture.backupRoot.path,
+                "--arc-app", fakeArcApp.path,
+                "--test-open-executable", fakeOpen.path
+            ], environment: [
+                "ARC_ALIVE_UPDATE_TEST_RELAUNCH_TIMEOUT": "3",
+                "ARC_ALIVE_UPDATE_TEST_POLL_INTERVAL": "0.02"
+            ])
+        }.value
+        try await Task.sleep(nanoseconds: 100_000_000)
+        sleeper.terminate()
+        sleeper.waitUntilExit()
+        let completed = try await result
+        requireEqual(completed.status, 0)
+        let output = try decodeLifecycleOutput(completed.stdout)
+        requireEqual(output.result, "relaunched")
+        let opened = String(decoding: try Data(contentsOf: marker), as: UTF8.self)
+        requireTrue(opened.contains(fakeArcApp.path))
+        let userState = try UserStateStore.load(from: fixture.userStateFile)
+        requireTrue(userState.relaunchRequestedAt != nil)
+    }
+
     @Test
     func relaunchTimesOutWithoutOpeningArc() throws {
         let fixture = try makeLifecycleFixture(name: "u5-relaunch-timeout")
@@ -405,6 +500,12 @@ func requireActive(_ layout: StoreLayout, _ expected: String) throws {
 func requireFileString(_ url: URL, _ expected: String) throws {
     let data = try Data(contentsOf: url)
     requireEqual(String(decoding: data, as: UTF8.self), expected)
+}
+
+
+func decodeLifecycleOutput(_ stdout: String) throws -> LifecycleOutput {
+    let line = stdout.split(separator: "\n").last.map(String.init) ?? stdout
+    return try JSONDecoder().decode(LifecycleOutput.self, from: Data(line.utf8))
 }
 
 func XCTUnwrapWithIssue<T>(_ value: T?) throws -> T {
