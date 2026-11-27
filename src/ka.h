@@ -4,6 +4,7 @@
 
 NSDictionary *KAConfig(void);
 id KAConfigValue(NSString *keyPath);
+id KADefaultConfigValue(NSString *keyPath);
 NSString *KAArcSupportDir(void);
 NSString *KAConfigDir(void);
 

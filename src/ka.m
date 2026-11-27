@@ -61,6 +61,19 @@ NSDictionary *KAConfig(void) {
     return gConfig;
 }
 
+// Keys the runtime owns (the native-UI allowlist, flag pins, link rewrites)
+// are read from the built-in defaults: installers copy the whole default
+// config into config.json, which would otherwise freeze them.
+id KADefaultConfigValue(NSString *keyPath) {
+    static NSDictionary *defaults;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        defaults = KADefaultConfig();
+    });
+    id v = [defaults valueForKeyPath:keyPath];
+    return v == [NSNull null] ? nil : v;
+}
+
 id KAConfigValue(NSString *keyPath) {
     id v = [KAConfig() valueForKeyPath:keyPath];
     return v == [NSNull null] ? nil : v;
@@ -103,6 +116,7 @@ BOOL KASwizzleClass(Class cls, SEL sel, id block, IMP *orig) {
 __attribute__((constructor)) static void KAInit(void) {
     @autoreleasepool {
         if (![[NSBundle mainBundle].bundleIdentifier isEqualToString:@"company.thebrowser.Browser"]) return;
+        KAUpdateDecideUIMode();
         KAInstallUpdateGate();
         KAInstallArgs();
         KAConfig();

@@ -38,8 +38,21 @@
     "enabled": true,
     "channel": "stable",
     "manifestURLs": [],
-    "ui": "minimal",
-    "nativeUI": { "arcBuilds": [91540] },
-    "urlRewrites": {}
+    "ui": "arc",
+    "nativeUI": {
+      "arcBuilds": [91540],
+      "featureFlags": {
+        "auto-updates-enabled": true,
+        "new-update-available-banner-enabled": true,
+        "new-update-summary-banner-enabled": true,
+        "software-update-relaunch-animation-enabled": true,
+        "update-complete-banner-video-link-enabled": false
+      }
+    },
+    "urlRewrites": {
+      "https://releases.arc.net/release/Arc-latest.dmg": "https://github.com/AdamEXu/arc-alive/releases/latest",
+      "https://arc.net/release-notes": "https://arc.axu.dev/release-notes/{release_id}",
+      "https://resources.arc.net/hc/en-us/articles/21489650267031-Updates-in-Arc": "https://arc.axu.dev/release-notes/{release_id}"
+    }
   }
 }

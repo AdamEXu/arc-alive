@@ -1,6 +1,6 @@
 #import "ka.h"
 
-static void KAInstallSparkle(void) {
+void KAInstallSparkleStubs(void) {
     Class up = objc_getClass("SPUUpdater");
     if (!up) return;
     KASwizzle(up, NSSelectorFromString(@"startUpdater:"), ^BOOL(id self, NSError **err) {
@@ -43,6 +43,7 @@ static void KAInstallSentry(void) {
 }
 
 void KAInstallUpdates(void) {
-    KAInstallSparkle();
+    KAInstallSparkleStubs();
+    KAInstallUpdateUI();
     KAInstallSentry();
 }

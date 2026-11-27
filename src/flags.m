@@ -24,8 +24,12 @@ static NSData *KAPatchFlags(NSData *data) {
 // always the case here. Rewriting that cache on read pins the overrides even if
 // a value such as a forced sign-out had been synced before the service was cut.
 void KAInstallFlags(void) {
-    NSDictionary *o = KAConfigValue(@"featureFlags.overrides");
-    if (![o isKindOfClass:[NSDictionary class]] || o.count == 0) return;
+    NSMutableDictionary *o = [NSMutableDictionary dictionary];
+    NSDictionary *pins = KAUpdateNativeUISelected() ? KADefaultConfigValue(@"updates.nativeUI.featureFlags") : nil;
+    if ([pins isKindOfClass:[NSDictionary class]]) [o addEntriesFromDictionary:pins];
+    NSDictionary *configured = KAConfigValue(@"featureFlags.overrides");
+    if ([configured isKindOfClass:[NSDictionary class]]) [o addEntriesFromDictionary:configured];
+    if (o.count == 0) return;
     gOverrides = o;
 
     static IMP origInit, origData;

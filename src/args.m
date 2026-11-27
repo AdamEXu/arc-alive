@@ -34,6 +34,7 @@ void KAInstallArgs(void) {
     }
     for (NSString *a in extra) {
         if (![a isKindOfClass:[NSString class]] || [args containsObject:a]) continue;
+        if (KAUpdateNativeUISelected() && [a isEqualToString:@"--disable-software-updater"]) continue;
         [args addObject:a];
         changed = YES;
     }

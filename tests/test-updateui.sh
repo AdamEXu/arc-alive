@@ -21,3 +21,46 @@ if [ -n "$SPARKLE" ]; then
 else
   echo "real Sparkle run skipped (set KA_TEST_ARC_APP to an Arc.app to run it)"
 fi
+
+HOSTDIR="$TMPBASE/host"
+STORE="$HOSTDIR/store"
+mkdir -p "$STORE/Generations/1/Runtime/bin" "$STORE/Staging"
+chmod 755 "$HOSTDIR" "$STORE" "$STORE/Generations" "$STORE/Generations/1" "$STORE/Generations/1/Runtime" "$STORE/Generations/1/Runtime/bin"
+chmod 700 "$STORE/Staging"
+printf '{"owner_uid":%s}\n' "$(id -u)" > "$STORE/store.json"
+printf '{"version":1,"phase":"idle"}\n' > "$STORE/state.json"
+: > "$STORE/run.lock"
+printf '{"release_id":"2026.47.2","release_build":100002}\n' > "$STORE/Generations/1/generation.json"
+ln -s Generations/1 "$STORE/Active"
+HELPER="$STORE/Generations/1/Runtime/bin/arc-alive-update"
+cat > "$HELPER" <<'SH'
+#!/bin/bash
+store=""
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = "--store" ]; then store="$arg"; fi
+  previous="$arg"
+done
+echo "$*" >> "$store/helper-log"
+case "$1" in
+  check)
+    mode="$(cat "$store/mode" 2>/dev/null)"
+    if [ "$mode" = "wait" ]; then
+      trap 'printf "%s\n" "{\"event\":\"result\",\"outcome\":\"error\",\"reason\":\"cancelled\"}"; exit 0' TERM
+      printf '%s\n' '{"event":"checking"}'
+      while true; do sleep 0.05; done
+    fi
+    printf '%s\n' '{"event":"checking"}'
+    head -c 1200000 /dev/zero | tr '\0' 'x'
+    printf '\n%s\n' '{"event":"update_found","release":{"id":"2026.48.1","build":100003}}'
+    printf '%s' '{"event":"result","outcome":"no_update"}'
+    exit 3
+    ;;
+  *)
+    printf '%s\n' '{"schema":1,"ok":true,"result":"not_needed"}'
+    ;;
+esac
+SH
+chmod 755 "$HELPER"
+clang "${CFLAGS[@]}" -o "$TMPBASE/updateui-host-harness" "$ROOT/tests/updateui-host-harness.m" "$ROOT/src/updatestandin.m"
+"$TMPBASE/updateui-host-harness" "$STORE"
