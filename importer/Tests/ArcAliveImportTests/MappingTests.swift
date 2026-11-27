@@ -115,6 +115,26 @@ struct DiaReaderTests {
         #expect(original.prefix(6) != Data("SQLite".utf8))
     }
 
+    /// Dia's tabs.db is in WAL mode; committed rows that are still only in
+    /// the -wal file must come along with the copy.
+    @Test func copiesTheWriteAheadLogWithTheDatabase() throws {
+        let dir = try TempDirectory()
+        let home = dir.url.appendingPathComponent("home")
+        let root = try SyntheticDia.makeUserData(home: home)
+        let tabs = root.appendingPathComponent("Default/tabs.db")
+        let writer = try SQLCipherDatabase(path: tabs.path, rawKey: try SyntheticDia.rawKey())
+        try writer.execute("PRAGMA wal_autocheckpoint = 0")
+        try writer.execute("INSERT INTO spaces VALUES ('S-WAL', 'Only In WAL', '2026-03-01 10:00:00.000', '2026-03-01 10:00:00.000', 'neutral', NULL)")
+        #expect(FileManager.default.fileExists(atPath: tabs.path + "-wal"))
+        let secrets = MemorySecrets()
+        secrets.items["Dia Safe Storage/Dia"] = Fake.safeStorageSecret
+        let reader = DiaReader(options: .init(home: home, appPath: dir.url.appendingPathComponent("none"), workDirectory: dir.url.appendingPathComponent("work"),
+                                              labelKeyOverride: Fake.labelKey), secrets: secrets, log: ImportLog(path: nil))
+        let snapshot = try reader.read()
+        writer.close()
+        #expect(snapshot.profiles[0].workspaces.map(\.title) == ["Work", "Side Projects", "Only In WAL"])
+    }
+
     @Test func wrongSecretFailsWithoutTouchingAnything() throws {
         let dir = try TempDirectory()
         let home = dir.url.appendingPathComponent("home")

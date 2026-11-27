@@ -2,14 +2,17 @@ import Darwin
 import Foundation
 
 public protocol ProcessChecker {
-    /// Executable paths of running processes that contain `marker`.
-    func running(matching marker: String) -> [String]
+    /// Executable paths of running processes started from the app bundle's
+    /// own executables or frameworks (the browser and its Chromium helpers),
+    /// not from login items or other agents shipped inside the bundle.
+    func running(app bundleName: String) -> [String]
 }
 
 public struct SystemProcessChecker: ProcessChecker {
     public init() {}
 
-    public func running(matching marker: String) -> [String] {
+    public func running(app bundleName: String) -> [String] {
+        let markers = ["/\(bundleName)/Contents/MacOS/", "/\(bundleName)/Contents/Frameworks/"]
         let capacity = proc_listallpids(nil, 0)
         guard capacity > 0 else { return [] }
         var pids = [pid_t](repeating: 0, count: Int(capacity) + 64)
@@ -21,7 +24,7 @@ public struct SystemProcessChecker: ProcessChecker {
             let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
             guard length > 0 else { continue }
             let path = String(cString: buffer)
-            if path.contains(marker) { matches.append(path) }
+            if markers.contains(where: path.contains) { matches.append(path) }
         }
         return matches
     }
@@ -29,17 +32,17 @@ public struct SystemProcessChecker: ProcessChecker {
 
 public struct NoProcessChecker: ProcessChecker {
     public init() {}
-    public func running(matching marker: String) -> [String] { [] }
+    public func running(app bundleName: String) -> [String] { [] }
 }
 
 extension ProcessChecker {
     /// Helpers can outlive the main process by a few seconds after quitting.
-    func waitUntilGone(_ marker: String, timeout: TimeInterval) -> [String] {
+    func waitUntilGone(app bundleName: String, timeout: TimeInterval) -> [String] {
         let deadline = Date().addingTimeInterval(timeout)
-        var remaining = running(matching: marker)
+        var remaining = running(app: bundleName)
         while !remaining.isEmpty && Date() < deadline {
             Thread.sleep(forTimeInterval: 0.5)
-            remaining = running(matching: marker)
+            remaining = running(app: bundleName)
         }
         return remaining
     }

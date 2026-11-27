@@ -249,7 +249,7 @@ struct ArcWriterTests {
 
     @Test func refusesWhileArcRuns() throws {
         let f = try Fixture()
-        f.processes.running[ArcWriter.processMarker] = ["/Applications/Arc.app/Contents/MacOS/Arc"]
+        f.processes.running[ArcWriter.appBundleName] = ["/Applications/Arc.app/Contents/MacOS/Arc"]
         #expect(throws: ImportError.targetRunning("/Applications/Arc.app/Contents/MacOS/Arc")) {
             _ = try f.writer().write(try f.snapshot(), sourceSecret: Fake.safeStorageSecret, workDirectory: try f.work())
         }

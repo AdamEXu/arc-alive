@@ -7,7 +7,7 @@ import Foundation
 /// profile back unchanged.
 public final class ArcWriter {
     public static let safeStorage = EncryptionRequirement(keychainService: "Arc Safe Storage", keychainAccount: "Arc")
-    public static let processMarker = "/Arc.app/Contents/"
+    public static let appBundleName = "Arc.app"
     public static let carriedFiles = ["StorableAuthState.json"]
 
     public struct Paths {
@@ -27,6 +27,7 @@ public final class ArcWriter {
         public var keychain: SecretReplacement
         public var itemCount: Int
         public var copiedProfile: String?
+        public var skipped: [SkippedItem]
     }
 
     private let paths: Paths
@@ -59,7 +60,7 @@ public final class ArcWriter {
 
     public func write(_ snapshot: MigrationSnapshot, sourceSecret: Data, workDirectory: URL) throws -> Result {
         let fm = FileManager.default
-        let running = processes.running(matching: Self.processMarker)
+        let running = processes.running(app: Self.appBundleName)
         guard running.isEmpty else { throw ImportError.targetRunning(running.joined(separator: ", ")) }
         try recoverInterrupted()
 
@@ -82,6 +83,7 @@ public final class ArcWriter {
         }
 
         var copiedProfile: String?
+        var skipped: [SkippedItem] = []
         for profile in snapshot.profiles {
             guard let chromium = profile.chromium else { continue }
             if copiedProfile == nil {
@@ -89,7 +91,8 @@ public final class ArcWriter {
                 copiedProfile = profile.id
                 log.log("copied \(chromium.entries.count) entries of \(snapshot.source.displayName) profile \(profile.id) into Arc's Default profile")
             } else {
-                log.log("skipped logins, cookies and history of \(snapshot.source.displayName) profile \(profile.id) (\(profile.displayName)); its tabs are in its own space")
+                skipped.append(SkippedItem(kind: .profileData, profile: profile.displayName,
+                                           detail: "Arc gets one browsing profile; \(profile.id) keeps its tabs in its own spaces"))
             }
         }
         fm.createFile(atPath: staged.appendingPathComponent("User Data/First Run").path, contents: Data())
@@ -131,7 +134,7 @@ public final class ArcWriter {
         record.state = .imported
         try record.save(to: paths.record)
         try? fm.removeItem(at: discard)
-        return Result(record: record, keychain: keychain, itemCount: output.itemCount, copiedProfile: copiedProfile)
+        return Result(record: record, keychain: keychain, itemCount: output.itemCount, copiedProfile: copiedProfile, skipped: skipped)
     }
 
     /// Puts the profile recorded as aside back in place and forgets the import.

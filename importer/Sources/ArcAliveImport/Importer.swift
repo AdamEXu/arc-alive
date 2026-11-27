@@ -4,8 +4,8 @@ import Foundation
 /// reader and reuse the Arc writer unchanged.
 public protocol SourceReader: AnyObject {
     var displayName: String { get }
-    /// Path fragment identifying the browser's own processes and helpers.
-    func runningProcessMarker() -> String
+    /// The browser's app bundle name, to find its running processes.
+    var appBundleName: String { get }
     func read() throws -> MigrationSnapshot
     /// The source's Chromium Safe Storage secret, available after `read`.
     var sourceSecret: Data? { get }
@@ -37,8 +37,7 @@ public final class Importer {
     }
 
     public func run(workDirectory: URL) throws -> ImportOutcome {
-        let marker = reader.runningProcessMarker()
-        let still = processes.waitUntilGone(marker, timeout: helperGrace)
+        let still = processes.waitUntilGone(app: reader.appBundleName, timeout: helperGrace)
         guard still.isEmpty else { throw ImportError.sourceRunning(still.joined(separator: ", ")) }
         try writer.recoverInterrupted()
 
@@ -52,10 +51,12 @@ public final class Importer {
         guard var secret = reader.sourceSecret else { throw ImportError.sourceMissing("no Safe Storage secret") }
         defer { KeyDerivation.wipe(&secret) }
 
-        let again = processes.running(matching: marker)
+        let again = processes.running(app: reader.appBundleName)
         guard again.isEmpty else { throw ImportError.sourceRunning(again.joined(separator: ", ")) }
         notice("If macOS asks again, it is to give those logins to Arc: enter your password and choose Allow.")
         let result = try writer.write(snapshot, sourceSecret: secret, workDirectory: workDirectory)
+        for line in result.skipped.summaryLines() { log.log(line) }
+        for item in result.skipped { log.log("skipped \(item.kind.rawValue) in \(item.profile ?? "?"): \(item.detail)") }
         log.log("import complete; earlier Arc profile kept at \(result.record.aside ?? "none") until Arc opens with the imported data")
         return ImportOutcome(snapshot: snapshot, result: result)
     }

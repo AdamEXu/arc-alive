@@ -62,7 +62,7 @@ public final class DiaReader: SourceReader {
         return nil
     }
 
-    public func runningProcessMarker() -> String { "/Dia.app/Contents/" }
+    public var appBundleName: String { "Dia.app" }
 
     public func read() throws -> MigrationSnapshot {
         let root = Self.dataRoot(home: options.home)

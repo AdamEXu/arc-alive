@@ -44,7 +44,7 @@ final class MemorySecrets: SecretStore {
 
 final class FakeProcesses: ProcessChecker {
     var running: [String: [String]] = [:]
-    func running(matching marker: String) -> [String] { running[marker] ?? [] }
+    func running(app bundleName: String) -> [String] { running[bundleName] ?? [] }
 }
 
 func sequentialIDs() -> () -> String {
