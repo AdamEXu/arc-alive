@@ -804,8 +804,10 @@ public final class UpdateLifecycle {
 
         if !restore.restored {
             if FileManager.default.fileExists(atPath: temporaryURL.path) {
-                guard !FileManager.default.fileExists(atPath: profileURL.path) else {
-                    throw UpdaterError.invalidStore("profile restore destination appeared while a restored copy was pending")
+                if FileManager.default.fileExists(atPath: profileURL.path) {
+                    let extraAside = uniqueFailedProfileDestination(parent: parent)
+                    options.logger?.log("profile_restore_destination_reappeared", details: ["aside": extraAside.lastPathComponent])
+                    try FileManager.default.moveItem(at: profileURL, to: extraAside)
                 }
                 try FileManager.default.moveItem(at: temporaryURL, to: profileURL)
             } else if !FileManager.default.fileExists(atPath: profileURL.path) {

@@ -401,6 +401,24 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
 
 
     @Test
+    func interruptedRestoreSetsAsideAProfileThatReappeared() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-restore-reappeared")
+        let crashing = try activateFixture(fixture)
+        _ = try crashing.backupProfile()
+        try Data("migrated".utf8).write(to: fixture.profile.appendingPathComponent("Default/Web Data"), options: .atomic)
+        crashing.crashFaultPoint = .afterProfileMovedAside
+        requireThrows(try crashing.rollback())
+        try FileManager.default.createDirectory(at: fixture.profile, withIntermediateDirectories: true)
+        try Data("fresh".utf8).write(to: fixture.profile.appendingPathComponent("Local State"))
+
+        let output = try fixture.lifecycle().rollback()
+        requireEqual(output.result, "rolled_back")
+        try requireFileString(fixture.profile.appendingPathComponent("Default/Web Data"), "web-data-v1")
+        let asides = try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).filter { $0.hasPrefix("Arc profile from failed update ") }
+        requireEqual(asides.count, 2)
+    }
+
+    @Test
     func failedProfileRestoreKeepsTheNewerEngineActive() throws {
         let fixture = try makeLifecycleFixture(name: "u5-restore-fails")
         let lifecycle = try activateFixture(fixture)
