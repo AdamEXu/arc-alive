@@ -480,7 +480,7 @@ struct ArcAliveUpdateCommand {
                     exit(1)
                 }
             case "activate":
-                exit(runLifecycleCommand(configuration) { try $0.activate() })
+                exit(runLifecycleCommand(configuration) { try $0.activate(callerPID: configuration.pid) })
             case "backup-profile":
                 exit(runLifecycleCommand(configuration) { try $0.backupProfile() })
             case "supervise":

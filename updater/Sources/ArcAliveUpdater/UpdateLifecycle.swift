@@ -34,7 +34,7 @@ public struct LifecycleOptions {
         cloneSupported: ((URL) -> Bool)? = nil,
         availableCapacity: ((URL) -> UInt64)? = nil,
         findArcProcess: ((Int32) -> Int32?)? = nil,
-        relaunchAppearanceTimeout: TimeInterval = 30,
+        relaunchAppearanceTimeout: TimeInterval = 2,
         supervisorHandoffTimeout: TimeInterval = 60
     ) {
         self.logger = logger
@@ -205,7 +205,7 @@ public final class UpdateLifecycle {
         self.options = options
     }
 
-    public func activate() throws -> LifecycleOutput {
+    public func activate(callerPID: Int32? = nil) throws -> LifecycleOutput {
         _ = try validatedStoreMetadata()
         let updateLock = try UpdateLock(layout: layout)
         defer { _ = updateLock }
@@ -249,7 +249,7 @@ public final class UpdateLifecycle {
             return LifecycleOutput(command: "activate", result: "deferred", state: state.phase, generation: stagedGeneration, reason: "run_lock_busy")
         }
         defer { _ = runLock }
-        waitForLeftoverEngineProcesses(generation: activeGeneration)
+        waitForLeftoverEngineProcesses(generation: activeGeneration, callerPID: callerPID)
 
         var activation = ActivationState(
             id: UUID().uuidString.lowercased(),
@@ -1038,17 +1038,43 @@ public final class UpdateLifecycle {
         fsyncDirectory(layout.root)
     }
 
-    private func waitForLeftoverEngineProcesses(generation: Int) {
+    static func leftoverProcessLineMatches(_ line: Substring, needles: [String], excludedPIDs: Set<Int32>) -> Bool {
+        let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+        guard let space = trimmed.firstIndex(of: " "), let pid = Int32(trimmed[..<space]) else { return false }
+        if excludedPIDs.contains(pid) { return false }
+        return needles.contains { line.contains($0) }
+    }
+
+    private func parentProcessID(_ pid: Int32) -> Int32? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        let parent = Int32(info.pbi_ppid)
+        return parent > 0 ? parent : nil
+    }
+
+    private func processChain(startingAt pid: Int32?) -> Set<Int32> {
+        var result: Set<Int32> = []
+        var current = pid
+        while let pid = current, pid > 1, !result.contains(pid) {
+            result.insert(pid)
+            current = parentProcessID(pid)
+        }
+        return result
+    }
+
+    private func waitForLeftoverEngineProcesses(generation: Int, callerPID: Int32?) {
         let generationPath = layout.generationDirectory(generation).resolvingSymlinksInPath().path
         guard let metadata = try? StateStore.loadGenerationMetadata(at: layout.generationDirectory(generation).appendingPathComponent("generation.json")) else { return }
         let enginePath = layout.engineDirectory(serial: metadata.engineSerial).path
-        // Engine helpers started through the shell report paths inside the app, not inside the store.
         let shellPath = options.arcApplication.standardizedFileURL.path + "/Contents/"
+        let needles = [generationPath, enginePath, shellPath]
+        let excluded = processChain(startingAt: callerPID).union(processChain(startingAt: getpid()))
         let deadline = options.now().addingTimeInterval(10)
         while options.now() < deadline {
             let result = try? ProcessRunner.run(URL(fileURLWithPath: "/bin/ps"), arguments: ["-axo", "pid=,comm="], timeout: 2)
             let matches = result?.stdout.split(separator: "\n").contains { line in
-                line.contains(generationPath) || line.contains(enginePath) || line.contains(shellPath)
+                Self.leftoverProcessLineMatches(line, needles: needles, excludedPIDs: excluded)
             } ?? false
             if !matches { return }
             usleep(200_000)

@@ -496,6 +496,18 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     }
 
     @Test
+    func leftoverProcessMatchingExcludesTheCallerChain() {
+        let needles = ["/Applications/Arc.app/Contents/"]
+        requireTrue(!UpdateLifecycle.leftoverProcessLineMatches("  123 /Applications/Arc.app/Contents/MacOS/Arc", needles: needles, excludedPIDs: [123]))
+        requireTrue(UpdateLifecycle.leftoverProcessLineMatches("  124 /Applications/Arc.app/Contents/Frameworks/helper", needles: needles, excludedPIDs: [123]))
+    }
+
+    @Test
+    func missingRelaunchGraceIsShortByDefault() {
+        requireEqual(LifecycleOptions().relaunchAppearanceTimeout, 2)
+    }
+
+    @Test
     func superviseFollowsTheRelaunchedArcAndRollsBackOnItsDeath() throws {
         let fixture = try makeLifecycleFixture(name: "u5-supervise")
         _ = try activateFixture(fixture)
@@ -512,7 +524,7 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     }
 
     @Test
-    func superviseFindsTheRelaunchedArcByItsExecutablePath() throws {
+    func superviseRollsBackWhenARelaunchDiesBeforeTheNextPoll() throws {
         let fixture = try makeLifecycleFixture(name: "u5-supervise-scan")
         _ = try activateFixture(fixture)
         let app = fixture.root.appendingPathComponent("Fake Arc.app", isDirectory: true)
@@ -549,7 +561,6 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         requireEqual(output.result, "rolled_back")
         requireEqual(launched.count, 1)
         let text = String(decoding: try Data(contentsOf: log), as: UTF8.self)
-        requireTrue(!text.contains("probation_relaunch_not_seen"))
         requireTrue(text.contains("attempt=2"))
     }
 

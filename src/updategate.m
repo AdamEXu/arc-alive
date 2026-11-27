@@ -906,7 +906,7 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
         if (owner) {
             gGateStartedAt = CFAbsoluteTimeGetCurrent();
             KASetAsideUnreadableUserState();
-            int activateRC = KARunHelper(root, @[ @"activate" ], &activationOutput);
+            int activateRC = KARunHelper(root, @[ @"activate", @"--pid", [NSString stringWithFormat:@"%d", getpid()] ], &activationOutput);
             report[@"activate_rc"] = @(activateRC);
             if (activationOutput) report[@"activate_result"] = activationOutput[@"result"];
             rollbackSeen = [activationOutput[@"result"] isEqualToString:@"rolled_back"];
