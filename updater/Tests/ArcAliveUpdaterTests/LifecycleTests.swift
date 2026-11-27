@@ -336,6 +336,41 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     }
 
     @Test
+    func rollbackRestoresArcUserDataAfterFirstRunRewrites() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-rollback-user-data")
+        let userData = fixture.profile.appendingPathComponent("User Data", isDirectory: true)
+        let defaultProfile = userData.appendingPathComponent("Default", isDirectory: true)
+        let secondaryProfile = userData.appendingPathComponent("Profile 1", isDirectory: true)
+        for profile in [defaultProfile, secondaryProfile] {
+            try FileManager.default.createDirectory(at: profile.appendingPathComponent("Network", isDirectory: true), withIntermediateDirectories: true)
+            for file in ["Preferences", "Secure Preferences", "Web Data", "History", "Login Data", "Cookies"] {
+                try Data("\(profile.lastPathComponent)-\(file)-v1".utf8).write(to: profile.appendingPathComponent(file))
+            }
+            try Data("network-state-v1".utf8).write(to: profile.appendingPathComponent("Network/Network Persistent State"))
+        }
+        try Data("local-state-v1".utf8).write(to: userData.appendingPathComponent("Local State"))
+
+        let lifecycle = try activateFixture(fixture)
+        _ = try lifecycle.backupProfile()
+        let backupState = try UserStateStore.load(from: fixture.userStateFile)
+        let paths = Set(backupState.profileBackup?.fingerprint.entries.map(\.path) ?? [])
+        requireTrue(paths.contains("User Data/Local State"))
+        requireTrue(paths.contains("User Data/Default/Preferences"))
+        requireTrue(paths.contains("User Data/Default/Network"))
+        requireTrue(paths.contains("User Data/Profile 1/Preferences"))
+        requireTrue(paths.contains("User Data/Profile 1/Network"))
+
+        try Data("local-state-rewritten".utf8).write(to: userData.appendingPathComponent("Local State"), options: .atomic)
+        try Data("preferences-rewritten".utf8).write(to: defaultProfile.appendingPathComponent("Preferences"), options: .atomic)
+        let output = try lifecycle.rollback()
+        requireEqual(output.result, "rolled_back")
+        try requireFileString(userData.appendingPathComponent("Local State"), "local-state-v1")
+        try requireFileString(defaultProfile.appendingPathComponent("Preferences"), "Default-Preferences-v1")
+        let names = try FileManager.default.contentsOfDirectory(atPath: fixture.root.path)
+        requireTrue(names.contains { $0.hasPrefix("Arc profile from failed update ") })
+    }
+
+    @Test
     func failedUpdateProfileCopyIsDeletedAtTheNextCommit() throws {
         let fixture = try makeLifecycleFixture(name: "u5-aside-commit")
         let lifecycle = try activateFixture(fixture)

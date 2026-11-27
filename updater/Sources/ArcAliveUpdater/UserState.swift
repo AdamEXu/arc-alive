@@ -300,14 +300,19 @@ public enum ProfileFingerprinter {
 
     public static func capture(profileRoot: URL) throws -> ProfileFingerprint {
         let root = profileRoot.standardizedFileURL
-        var relativePaths = Set<String>(["Local State"] + databaseFiles)
-        if let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) {
+        var relativePaths = Set<String>()
+        for layoutRoot in ["User Data", ""] {
+            let prefix = layoutRoot.isEmpty ? "" : "\(layoutRoot)/"
+            let layoutURL = layoutRoot.isEmpty ? root : root.appendingPathComponent(layoutRoot, isDirectory: true)
+            relativePaths.insert("\(prefix)Local State")
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: layoutURL.path) else { continue }
             for name in names where name == "Default" || name.hasPrefix("Profile ") {
                 var status = stat()
-                guard lstat(root.appendingPathComponent(name).path, &status) == 0,
+                guard lstat(layoutURL.appendingPathComponent(name).path, &status) == 0,
                       status.st_mode & S_IFMT == S_IFDIR else { continue }
+                relativePaths.insert("\(prefix)\(name)/Network")
                 for file in databaseFiles {
-                    relativePaths.insert("\(name)/\(file)")
+                    relativePaths.insert("\(prefix)\(name)/\(file)")
                 }
             }
         }
