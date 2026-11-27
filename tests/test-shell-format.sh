@@ -150,7 +150,7 @@ asset = {
     "format": "zip",
     "size": int(engine_size),
     "sha256": engine_sha,
-    "unpacked_size": int(engine_unpacked) + 1024,
+    "unpacked_size": int(engine_unpacked),
     "tree_sha256": engine_tree,
     "signer": {"kind": "self-signed", "cert_sha1": "0" * 40}
 }
@@ -159,7 +159,7 @@ runtime_asset.update({
     "urls": ["https://example.invalid/runtime.zip"],
     "size": 1,
     "sha256": "0" * 64,
-    "unpacked_size": int(runtime_unpacked) + 1024,
+    "unpacked_size": int(runtime_unpacked),
     "tree_sha256": runtime_tree
 })
 manifest = {
