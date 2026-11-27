@@ -17,6 +17,8 @@ If this Cloudflare account has never been connected to GitHub, first open the Cl
 
 ## 2. Create the Git-connected project
 
+Run this setup after the first successful publication workflow has created the `pages` branch. Creating the project earlier is not useful because Cloudflare has no production branch to deploy yet.
+
 Run these commands from any directory after authentication:
 
 ```sh

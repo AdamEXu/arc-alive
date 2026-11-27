@@ -130,7 +130,7 @@ Outputs: `ArcAliveRuntime-<version>-<serial>.zip` (unless `--asset-name` overrid
 
 Create the GitHub Releases (`engine-<serial>`, `runtime-<serial>`), upload the zips under exactly the file names the packager printed, and make the releases immutable. Download each asset from its public URL and compare its SHA-256 with the packager output. Clients see nothing yet: no manifest points at the assets.
 
-CI repeats the publication checks after the manifest is committed. It sends a HEAD request to every signed GitHub Release asset URL and compares `Content-Length` with the signed size. Assets up to 32 MiB and the current engine or runtime target are downloaded and fully hashed. Rollback-only large assets are fully hashed on a deterministic one-in-four daily sample; on other days they receive the HEAD size check and rely on immutable releases after their first full hash.
+CI repeats the publication checks after the manifest is committed. It sends a HEAD request to every signed GitHub Release asset URL and compares `Content-Length` with the signed size. Assets up to 32 MiB and the current engine or runtime target are downloaded and fully hashed. Rollback-only large assets are fully hashed on a deterministic one-in-four daily sample; on other days they receive the HEAD size check; the owner upload flow fully hashes every asset before publication, and later sampled hashes detect inconsistent immutable storage.
 
 ## 6. Release description file
 
