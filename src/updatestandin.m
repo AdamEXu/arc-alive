@@ -25,6 +25,8 @@ static const NSTimeInterval kLaunchAnnouncementDelay = 1;
 static const NSTimeInterval kFollowPollInterval = 2;
 static const NSTimeInterval kRelaunchNoticeWindow = 10 * 60;
 static const NSTimeInterval kRetryWhileBusyDelay = 10 * 60;
+static NSString *const kAnnouncedInstallFailed = @"install_failed";
+static const NSUInteger kAnnouncedInstallFailedLimit = 20;
 
 static NSString *KASparkleText(NSString *english) {
     Class updater = objc_getClass("SPUUpdater");
@@ -683,18 +685,19 @@ typedef NS_ENUM(NSInteger, KARunKind) {
 
 - (NSString *)unannouncedInstallFailure {
     NSDictionary *userState = self.host.userState;
-    NSDictionary *announced = KAJSONValue(userState[@"announced"], [NSDictionary class]) ?: @{};
+    NSDictionary *announcedScopes = KAJSONValue(userState[@"announced"], [NSDictionary class]);
+    NSArray *announced = KAJSONValue(announcedScopes[kAnnouncedInstallFailed], [NSArray class]) ?: @[];
     NSDictionary *notice = KAJSONValue(userState[@"pending_notice"], [NSDictionary class]);
     if ([notice[@"kind"] isEqual:@"rollback"]) {
         NSString *key = [@"rollback:" stringByAppendingString:KAJSONValue(notice[@"at"], [NSString class]) ?: @"?"];
-        if (!announced[key]) return key;
+        if (![announced containsObject:key]) return key;
     }
     NSString *requested = KAJSONValue(userState[@"relaunch_requested_at"], [NSString class]);
     NSISO8601DateFormatter *formatter = [NSISO8601DateFormatter new];
     NSDate *requestedAt = requested ? [formatter dateFromString:requested] : nil;
     if (!requestedAt || -requestedAt.timeIntervalSinceNow > kRelaunchNoticeWindow || requestedAt.timeIntervalSinceNow > 60) return nil;
     NSString *key = [@"relaunch:" stringByAppendingString:requested];
-    if (announced[key]) return nil;
+    if ([announced containsObject:key]) return nil;
     NSDictionary *activation = KAJSONValue(userState[@"last_activation"], [NSDictionary class]);
     NSString *activatedText = KAJSONValue(activation[@"at"], [NSString class]);
     NSDate *activatedAt = activatedText ? [formatter dateFromString:activatedText] : nil;
@@ -708,11 +711,17 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     if (failure) {
         [self.host mutateUserState:^BOOL(NSMutableDictionary *state) {
             NSMutableDictionary *announced = [KAJSONValue(state[@"announced"], [NSDictionary class]) mutableCopy] ?: [NSMutableDictionary dictionary];
-            announced[failure] = @YES;
+            NSMutableArray *list = [KAJSONValue(announced[kAnnouncedInstallFailed], [NSArray class]) mutableCopy] ?: [NSMutableArray array];
+            [list addObject:failure];
+            if (list.count > kAnnouncedInstallFailedLimit) [list removeObjectsInRange:NSMakeRange(0, list.count - kAnnouncedInstallFailedLimit)];
+            announced[kAnnouncedInstallFailed] = list;
             state[@"announced"] = announced;
             return YES;
         }];
-        [self delegateCall:@"updater:didAbortWithError:", KASparkleError(kSUInstallationError, KASparkleText(@"An error occurred while installing the update. Please try again later."), nil), nil];
+        // A launch-time updater:didAbortWithError: (4005) shows nothing in Arc
+        // 1.174.3 (U14), and no stock trace shows which callback raises Arc's
+        // install-failed toast, so the failed update is only logged.
+        KALog(@"update ui: install failure %@ not shown (Arc has no verified launch-time notice)", failure);
     }
     if (self.host.isStoreOwner && self.host.helperBusy) {
         [self startFollowing];

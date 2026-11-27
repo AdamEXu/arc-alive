@@ -183,9 +183,38 @@ public struct UserState: Codable, Equatable, Sendable {
         relaunchRequestedAt = try container.decodeIfPresent(Date.self, forKey: .relaunchRequestedAt)
         lastActivation = try container.decodeIfPresent(UserActivationRecord.self, forKey: .lastActivation)
         pendingNotice = try container.decodeIfPresent(PendingNotice.self, forKey: .pendingNotice)
-        announced = try container.decodeIfPresent([String: [String]].self, forKey: .announced) ?? [:]
+        announced = Self.decodeAnnounced(container)
         profileBackup = try container.decodeIfPresent(ProfileBackupState.self, forKey: .profileBackup)
         profileRestore = try container.decodeIfPresent(ProfileRestoreState.self, forKey: .profileRestore)
+    }
+
+    public static let installFailedScope = "install_failed"
+
+    // The stand-in before U14 wrote `{"rollback:<at>": true}`; any value that is not a list of strings is
+    // repaired here (the dylib's sanitizer in updategate.m applies the same rule) instead of failing every command.
+    private static func decodeAnnounced(_ container: KeyedDecodingContainer<CodingKeys>) -> [String: [String]] {
+        if let value = try? container.decodeIfPresent([String: [String]].self, forKey: .announced) {
+            return value ?? [:]
+        }
+        guard let raw = try? container.decodeIfPresent([String: LenientJSON].self, forKey: .announced) else { return [:] }
+        var result: [String: [String]] = [:]
+        var legacy: [String] = []
+        for (key, value) in raw {
+            if case .array(let items) = value {
+                result[key] = items.compactMap { item in
+                    if case .string(let string) = item { return string }
+                    return nil
+                }
+            } else if key.hasPrefix("rollback:") || key.hasPrefix("relaunch:") {
+                legacy.append(key)
+            }
+        }
+        var list = result[installFailedScope] ?? []
+        for key in legacy.sorted() where !list.contains(key) {
+            list.append(key)
+        }
+        if !list.isEmpty { result[installFailedScope] = list }
+        return result
     }
 
     enum CodingKeys: String, CodingKey {
@@ -198,6 +227,23 @@ public struct UserState: Codable, Equatable, Sendable {
         case announced
         case profileBackup = "profile_backup"
         case profileRestore = "profile_restore"
+    }
+}
+
+private enum LenientJSON: Decodable {
+    case string(String)
+    case array([LenientJSON])
+    case other
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let string = try? container.decode(String.self) {
+            self = .string(string)
+        } else if let array = try? container.decode([LenientJSON].self) {
+            self = .array(array)
+        } else {
+            self = .other
+        }
     }
 }
 

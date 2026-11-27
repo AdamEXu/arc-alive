@@ -774,18 +774,27 @@ static void TestStagedAtLaunch(void) {
     ExpectLog(@[ @"D didFindValidUpdate 2026.48.1", @"D willInstallUpdateOnQuit 2026.48.1" ]);
 }
 
-static void TestInstallFailureNoticeOnce(void) {
-    Begin(@"P3 and P4 install failure reported once");
+static void TestInstallFailureRecordedSilently(void) {
+    Begin(@"P3 and P4 install failure recorded once, nothing shown");
     for (NSString *kind in @[ @"rollback", @"deferred" ]) {
         Rig rig = MakeRig([@"p-" stringByAppendingString:kind]);
         NSString *now = [[NSISO8601DateFormatter new] stringFromDate:[NSDate dateWithTimeIntervalSinceNow:-30]];
-        if ([kind isEqual:@"rollback"]) rig.host.state[@"pending_notice"] = @{ @"kind" : @"rollback", @"release_id" : @"2026.48.1", @"at" : now };
-        else rig.host.state[@"relaunch_requested_at"] = now;
+        NSString *key = nil;
+        if ([kind isEqual:@"rollback"]) {
+            rig.host.state[@"pending_notice"] = @{ @"kind" : @"rollback", @"release_id" : @"2026.48.1", @"at" : now };
+            key = [@"rollback:" stringByAppendingString:now];
+        } else {
+            rig.host.state[@"relaunch_requested_at"] = now;
+            key = [@"relaunch:" stringByAppendingString:now];
+        }
+        rig.host.state[@"announced"] = @{ @"install_failed" : @[ @"rollback:older" ], @"2026.48.0" : @[ @"low_disk_space" ] };
         [gLog removeAllObjects];
         NSError *error = nil;
         ((BOOL(*)(id, SEL, NSError **))objc_msgSend)(rig.updater, NSSelectorFromString(@"startUpdater:"), &error);
         Spin(0.1);
-        ExpectLog(@[ @"D didAbortWithError SUSparkleErrorDomain 4005" ]);
+        ExpectLog(@[]);
+        NSDictionary *expected = @{ @"install_failed" : @[ @"rollback:older", key ], @"2026.48.0" : @[ @"low_disk_space" ] };
+        Check([rig.host.state[@"announced"] isEqual:expected], [NSString stringWithFormat:@"%@ recorded in the helper's shape: %@", kind, rig.host.state[@"announced"]]);
         FakeHost *host = rig.host;
         Rig again = MakeRig([@"p2-" stringByAppendingString:kind]);
         again.host.state = host.state;
@@ -793,7 +802,17 @@ static void TestInstallFailureNoticeOnce(void) {
         ((BOOL(*)(id, SEL, NSError **))objc_msgSend)(again.updater, NSSelectorFromString(@"startUpdater:"), &error);
         Spin(0.1);
         ExpectLog(@[]);
+        Check([again.host.state[@"announced"] isEqual:expected], @"recorded once");
     }
+    Rig rig = MakeRig(@"p-limit");
+    NSMutableArray *many = [NSMutableArray array];
+    for (int i = 0; i < 20; i++) [many addObject:[NSString stringWithFormat:@"rollback:old-%02d", i]];
+    rig.host.state[@"announced"] = @{ @"install_failed" : many };
+    rig.host.state[@"pending_notice"] = @{ @"kind" : @"rollback", @"at" : @"2026-11-27T09:00:00Z" };
+    Start(rig);
+    Spin(0.05);
+    NSArray *list = rig.host.state[@"announced"][@"install_failed"];
+    Check(list.count == 20 && [list.lastObject isEqual:@"rollback:2026-11-27T09:00:00Z"] && [list.firstObject isEqual:@"rollback:old-01"], @"list keeps the newest 20");
 }
 
 static void TestManualErrors(void) {
@@ -1100,7 +1119,7 @@ int main(int argc, char **argv) {
         TestAutomaticNoUpdate();
         TestInstallOnQuitAndRelaunchShowNothing();
         TestStagedAtLaunch();
-        TestInstallFailureNoticeOnce();
+        TestInstallFailureRecordedSilently();
         TestManualErrors();
         TestManualDownloadErrors();
         TestManualVerificationFailure();

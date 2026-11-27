@@ -235,14 +235,177 @@ static NSDate *KAUpdateDate(NSString *string) {
     return [formatter dateFromString:string];
 }
 
-static NSMutableDictionary *KASanitizedUserState(NSDictionary *existing) {
-    NSMutableDictionary *state = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"version"];
-    for (NSString *key in @[ @"version", @"last_engine_serial", @"clean_exit", @"relaunch_requested_at", @"last_activation", @"pending_notice", @"announced", @"profile_backup", @"profile_restore" ]) {
-        id value = existing[key];
-        if (value && value != [NSNull null]) state[key] = value;
+// user-state.json is decoded by the helper's UserState (UserState.swift). A
+// value of the wrong JSON type there makes every helper command fail, so the
+// dylib keeps only values that decode exactly as the helper expects. Checks
+// may be stricter than JSONDecoder, never looser.
+static BOOL KAJSONIsBool(id value) {
+    return [value isKindOfClass:[NSNumber class]] && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID();
+}
+
+static BOOL KAJSONIsInteger(id value, BOOL unsignedOnly) {
+    if (![value isKindOfClass:[NSNumber class]] || KAJSONIsBool(value)) return NO;
+    const char *type = [value objCType];
+    if (strcmp(type, @encode(double)) == 0 || strcmp(type, @encode(float)) == 0) return NO;
+    if (strcmp(type, @encode(unsigned long long)) == 0) return unsignedOnly;
+    return !unsignedOnly || [value longLongValue] >= 0;
+}
+
+static BOOL KAJSONIsDate(id value) {
+    static dispatch_once_t once;
+    static NSISO8601DateFormatter *formatter;
+    dispatch_once(&once, ^{
+        formatter = [NSISO8601DateFormatter new];
+    });
+    return [value isKindOfClass:[NSString class]] && [formatter dateFromString:value] != nil;
+}
+
+typedef NS_ENUM(NSInteger, KAField) { KAFieldString, KAFieldBool, KAFieldInt, KAFieldUInt, KAFieldDate };
+
+static BOOL KAFieldValid(id value, KAField type) {
+    switch (type) {
+        case KAFieldString: return [value isKindOfClass:[NSString class]];
+        case KAFieldBool: return KAJSONIsBool(value);
+        case KAFieldInt: return KAJSONIsInteger(value, NO);
+        case KAFieldUInt: return KAJSONIsInteger(value, YES);
+        case KAFieldDate: return KAJSONIsDate(value);
     }
-    if (!state[@"announced"]) state[@"announced"] = @{};
+    return NO;
+}
+
+static NSDictionary *KASchemaRecord(id value, NSDictionary<NSString *, NSNumber *> *required, NSDictionary<NSString *, NSNumber *> *optional) {
+    if (![value isKindOfClass:[NSDictionary class]]) return nil;
+    NSMutableDictionary *record = [NSMutableDictionary dictionary];
+    for (NSString *key in required) {
+        if (!KAFieldValid(value[key], required[key].integerValue)) return nil;
+        record[key] = value[key];
+    }
+    for (NSString *key in optional) {
+        id field = value[key];
+        if (!field || field == [NSNull null]) continue;
+        if (!KAFieldValid(field, optional[key].integerValue)) return nil;
+        record[key] = field;
+    }
+    return record;
+}
+
+static NSDictionary *KASchemaFingerprint(id value) {
+    NSDictionary *fingerprint = KASchemaRecord(value, @{ @"algorithm" : @(KAFieldInt) }, nil);
+    NSArray *entries = [value isKindOfClass:[NSDictionary class]] ? value[@"entries"] : nil;
+    if (!fingerprint || ![entries isKindOfClass:[NSArray class]]) return nil;
+    NSMutableArray *checked = [NSMutableArray array];
+    for (id entry in entries) {
+        NSDictionary *record = KASchemaRecord(entry,
+                                              @{ @"path" : @(KAFieldString), @"exists" : @(KAFieldBool), @"type" : @(KAFieldString), @"size" : @(KAFieldInt),
+                                                 @"inode" : @(KAFieldUInt), @"mtime_nanoseconds" : @(KAFieldInt) },
+                                              @{ @"symlink_target" : @(KAFieldString) });
+        if (!record) return nil;
+        [checked addObject:record];
+    }
+    NSMutableDictionary *result = [fingerprint mutableCopy];
+    result[@"entries"] = checked;
+    return result;
+}
+
+static NSString *const KAUserStateInstallFailedScope = @"install_failed";
+
+// Before the helper's shape was enforced, the stand-in wrote
+// {"rollback:<at>": true}; such entries move to the install_failed list.
+static NSDictionary *KASchemaAnnounced(id value, BOOL *repaired) {
+    if (!value || value == [NSNull null]) return @{};
+    if (![value isKindOfClass:[NSDictionary class]]) {
+        *repaired = YES;
+        return @{};
+    }
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    NSMutableArray *legacy = [NSMutableArray array];
+    for (id key in (NSDictionary *)value) {
+        id entry = value[key];
+        if ([entry isKindOfClass:[NSArray class]]) {
+            NSMutableArray *strings = [NSMutableArray array];
+            for (id item in (NSArray *)entry) {
+                if ([item isKindOfClass:[NSString class]]) [strings addObject:item];
+                else *repaired = YES;
+            }
+            result[key] = strings;
+            continue;
+        }
+        *repaired = YES;
+        if ([key hasPrefix:@"rollback:"] || [key hasPrefix:@"relaunch:"]) [legacy addObject:key];
+    }
+    if (legacy.count) {
+        NSMutableArray *list = [result[KAUserStateInstallFailedScope] mutableCopy] ?: [NSMutableArray array];
+        for (NSString *key in [legacy sortedArrayUsingSelector:@selector(compare:)]) {
+            if (![list containsObject:key]) [list addObject:key];
+        }
+        result[KAUserStateInstallFailedScope] = list;
+    }
+    return result;
+}
+
+static NSMutableDictionary *KASanitizedUserStateReporting(NSDictionary *existing, NSMutableArray *repaired) {
+    NSMutableDictionary *state = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"version"];
+    if (![existing isKindOfClass:[NSDictionary class]]) existing = @{};
+    id version = existing[@"version"];
+    if (KAFieldValid(version, KAFieldInt)) state[@"version"] = version;
+    else if (version && version != [NSNull null]) [repaired addObject:@"version"];
+
+    NSDictionary *scalars = @{
+        @"last_engine_serial" : @(KAFieldUInt),
+        @"clean_exit" : @(KAFieldBool),
+        @"relaunch_requested_at" : @(KAFieldDate),
+    };
+    for (NSString *key in scalars) {
+        id value = existing[key];
+        if (!value || value == [NSNull null]) continue;
+        if (KAFieldValid(value, [scalars[key] integerValue])) state[key] = value;
+        else [repaired addObject:key];
+    }
+
+    NSDictionary *records = @{
+        @"last_activation" : @[
+            @{ @"release_id" : @(KAFieldString), @"from_generation" : @(KAFieldInt), @"to_generation" : @(KAFieldInt), @"at" : @(KAFieldDate),
+               @"trigger" : @(KAFieldString), @"announced" : @(KAFieldBool) },
+            @{ @"build" : @(KAFieldUInt) }
+        ],
+        @"pending_notice" : @[ @{ @"kind" : @(KAFieldString), @"at" : @(KAFieldDate) }, @{ @"release_id" : @(KAFieldString) } ],
+        @"profile_restore" : @[
+            @{ @"backup_path" : @(KAFieldString), @"profile_path" : @(KAFieldString), @"temporary_path" : @(KAFieldString), @"aside_path" : @(KAFieldString),
+               @"copy_complete" : @(KAFieldBool), @"current_moved_aside" : @(KAFieldBool), @"restored" : @(KAFieldBool) },
+            @{}
+        ],
+    };
+    for (NSString *key in records) {
+        id value = existing[key];
+        if (!value || value == [NSNull null]) continue;
+        NSDictionary *record = KASchemaRecord(value, records[key][0], records[key][1]);
+        if (record) state[key] = record;
+        else [repaired addObject:key];
+    }
+
+    id backup = existing[@"profile_backup"];
+    if (backup && backup != [NSNull null]) {
+        NSMutableDictionary *record = [KASchemaRecord(backup,
+                                                      @{ @"id" : @(KAFieldString), @"path" : @(KAFieldString), @"profile_path" : @(KAFieldString), @"engine_serial" : @(KAFieldUInt),
+                                                         @"generation" : @(KAFieldInt), @"engine_name" : @(KAFieldString), @"created_at" : @(KAFieldDate) },
+                                                      nil) mutableCopy];
+        NSDictionary *fingerprint = KASchemaFingerprint(backup[@"fingerprint"]);
+        if (record && fingerprint) {
+            record[@"fingerprint"] = fingerprint;
+            state[@"profile_backup"] = record;
+        } else {
+            [repaired addObject:@"profile_backup"];
+        }
+    }
+
+    BOOL announcedRepaired = NO;
+    state[@"announced"] = KASchemaAnnounced(existing[@"announced"], &announcedRepaired);
+    if (announcedRepaired) [repaired addObject:@"announced"];
     return state;
+}
+
+static NSMutableDictionary *KASanitizedUserState(NSDictionary *existing) {
+    return KASanitizedUserStateReporting(existing, [NSMutableArray array]);
 }
 
 static BOOL KAWriteJSONObject(NSDictionary *object, NSString *path, mode_t mode) {
@@ -312,27 +475,39 @@ static BOOL KAUpdateUserState(BOOL (^mutator)(NSMutableDictionary *state)) {
     return KAWithUserStateLock(^BOOL(NSString *path) {
         NSMutableDictionary *state = KASanitizedUserState(KAReadJSONFile(path));
         BOOL changed = mutator ? mutator(state) : NO;
-        return !changed || KAWriteJSONObject(state, path, 0600);
+        return !changed || KAWriteJSONObject(KASanitizedUserState(state), path, 0600);
     });
 }
 
-static void KASetAsideUnreadableUserState(void) {
+// Runs before the first helper command of a launch: a user-state.json the
+// helper cannot decode would fail backup-profile and rollback, and the gate
+// would refuse to start Arc.
+static void KARepairUserState(void) {
     KAWithUserStateLock(^BOOL(NSString *path) {
         NSData *data = [NSData dataWithContentsOfFile:path];
         if (!data) return YES;
         id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        if ([object isKindOfClass:[NSDictionary class]]) return YES;
-        NSString *aside = [path stringByAppendingPathExtension:@"unreadable"];
-        if (rename(path.fileSystemRepresentation, aside.fileSystemRepresentation) != 0) return NO;
-        KALog(@"update gate: unreadable user-state.json moved to %@", aside.lastPathComponent);
-        return YES;
+        if (![object isKindOfClass:[NSDictionary class]]) {
+            NSString *aside = [path stringByAppendingPathExtension:@"unreadable"];
+            if (rename(path.fileSystemRepresentation, aside.fileSystemRepresentation) != 0) return NO;
+            KALog(@"update gate: unreadable user-state.json moved to %@", aside.lastPathComponent);
+            return YES;
+        }
+        NSMutableArray *repaired = [NSMutableArray array];
+        NSDictionary *state = KASanitizedUserStateReporting(object, repaired);
+        if (!repaired.count) return YES;
+        NSString *original = [path stringByAppendingPathExtension:@"before-repair"];
+        [data writeToFile:original atomically:YES];
+        chmod(original.fileSystemRepresentation, 0600);
+        BOOL written = KAWriteJSONObject(state, path, 0600);
+        KALog(@"update gate: user-state.json %@ (%@ did not match the helper's format); original kept as %@", written ? @"repaired" : @"could not be repaired",
+              [repaired componentsJoinedByString:@", "], original.lastPathComponent);
+        return written;
     });
 }
 
 static BOOL KAHasPendingProfileRestore(void) {
-    NSDictionary *state = KAReadJSONFile(KAUpdateUserStateFile());
-    id restore = state[@"profile_restore"];
-    return restore && restore != [NSNull null];
+    return KAUpdateReadUserState()[@"profile_restore"] != nil;
 }
 
 static void KAGateNoticeAndQuit(NSString *message) {
@@ -813,7 +988,7 @@ static void KARecordLastActivation(NSString *root, NSDictionary *activationOutpu
     if (![releaseID isKindOfClass:[NSString class]] || !releaseID.length) releaseID = generation[@"release_id"];
     if (![releaseID isKindOfClass:[NSString class]] || !releaseID.length) return;
 
-    NSDictionary *userState = KAReadJSONFile(KAUpdateUserStateFile());
+    NSDictionary *userState = KAUpdateReadUserState();
     NSDictionary *existing = [userState[@"last_activation"] isKindOfClass:[NSDictionary class]] ? userState[@"last_activation"] : nil;
     if (KANumberEqual(existing[@"from_generation"], fromGeneration) && KANumberEqual(existing[@"to_generation"], toGeneration)) return;
 
@@ -876,7 +1051,7 @@ static int KARunRollback(NSString *root, NSDictionary **output) {
 }
 
 static BOOL KARecentRollbackNotice(void) {
-    NSDictionary *notice = KAReadJSONFile(KAUpdateUserStateFile())[@"pending_notice"];
+    NSDictionary *notice = KAUpdateReadUserState()[@"pending_notice"];
     if (![notice isKindOfClass:[NSDictionary class]] || ![notice[@"kind"] isEqual:@"rollback"]) return NO;
     NSDate *at = KAUpdateDate(notice[@"at"]);
     NSTimeInterval age = at ? [[NSDate date] timeIntervalSinceDate:at] : -1;
@@ -889,7 +1064,7 @@ static BOOL KARecentRollbackNotice(void) {
 // same request.
 static BOOL KARecentRelaunchActivatedNothing(NSDictionary *activationOutput) {
     if ([activationOutput[@"result"] isEqualToString:@"activated"]) return NO;
-    NSDictionary *userState = KAReadJSONFile(KAUpdateUserStateFile());
+    NSDictionary *userState = KAUpdateReadUserState();
     NSDate *requested = KAUpdateDate(userState[@"relaunch_requested_at"]);
     NSTimeInterval age = requested ? [[NSDate date] timeIntervalSinceDate:requested] : -DBL_MAX;
     if (age < -60 || age > 600) return NO;
@@ -958,14 +1133,14 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
     if (!skipSteps) {
         if (owner) {
             gGateStartedAt = CFAbsoluteTimeGetCurrent();
-            KASetAsideUnreadableUserState();
+            KARepairUserState();
             int activateRC = KARunHelper(root, @[ @"activate", @"--pid", [NSString stringWithFormat:@"%d", getpid()] ], &activationOutput);
             report[@"activate_rc"] = @(activateRC);
             if (activationOutput) report[@"activate_result"] = activationOutput[@"result"];
             rollbackSeen = [activationOutput[@"result"] isEqualToString:@"rolled_back"];
 
             unsigned long long activeSerial = KAActiveEngineSerial(root);
-            NSNumber *lastSerial = KAReadJSONFile(KAUpdateUserStateFile())[@"last_engine_serial"];
+            NSNumber *lastSerial = KAUpdateReadUserState()[@"last_engine_serial"];
             BOOL needsBackup = activeSerial != 0 && (![lastSerial respondsToSelector:@selector(unsignedLongLongValue)] || lastSerial.unsignedLongLongValue != activeSerial);
             if (needsBackup) {
                 NSDictionary *backupOutput = nil;

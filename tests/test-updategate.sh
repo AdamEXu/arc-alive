@@ -25,6 +25,15 @@ for arg in "$@"; do
   previous="$arg"
 done
 if [ -z "$store" ]; then exit 2; fi
+if [ -n "$user_state" ] && [ -f "$user_state" ] && ! python3 - "$user_state" <<'PY'
+import json, sys
+announced = json.load(open(sys.argv[1])).get("announced") or {}
+sys.exit(0 if isinstance(announced, dict) and all(isinstance(v, list) and all(isinstance(i, str) for i in v) for v in announced.values()) else 1)
+PY
+then
+  printf '%s\n' "{\"schema\":1,\"command\":\"$command_name\",\"ok\":false,\"error\":\"corrupt update state: user-state.json\"}"
+  exit 1
+fi
 {
   printf '%s' "$command_name"
   for arg in $all_args; do printf '\t%s' "$arg"; done
@@ -228,6 +237,29 @@ assert activation["trigger"] == "launch" and activation["announced"] is False
 assert activation["build"] == 2000
 assert "." not in activation["at"], activation
 assert "clean_exit" not in state, state
+PY
+
+S="$TMPBASE/legacy-announced"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" staged
+cat > "$S/user-state.json" <<'EOF'
+{"version":1,"last_engine_serial":1000,"clean_exit":true,"announced":{"rollback:2026-11-27T09:00:00Z":true}}
+EOF
+cp "$S/user-state.json" "$S/user-state.orig"
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+wait_for_log_count "$S/store/helper-log" 3
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+report = json.loads((root / "report.json").read_text())
+assert report["notices"] == [], report
+gate = report["gate"]
+assert gate["activate_result"] == "activated" and gate["backup_result"] == "created", gate
+assert gate["ending_generation"] == 2 and gate["reexec"] is True, gate
+state = json.loads((root / "user-state.json").read_text())
+assert state["announced"] == {"install_failed": ["rollback:2026-11-27T09:00:00Z"]}, state
+assert state["last_engine_serial"] == 1000 and state["clean_exit"] is True, state
+assert (root / "user-state.json.before-repair").read_bytes() == (root / "user-state.orig").read_bytes()
+assert "user-state.json repaired (announced did not match" in (root / "store/stderr.txt").read_text()
 PY
 
 relaunch_user_state() {
