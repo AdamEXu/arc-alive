@@ -32,6 +32,14 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - run: tests/test-updategate.sh
+      - run: tests/test-import-cleanup.sh
+
+  importer:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Run importer tests without changing the keychain search list
+        run: importer/scripts/test-importer.sh
 
   shell-format:
     runs-on: macos-15

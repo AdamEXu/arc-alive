@@ -49,8 +49,9 @@ The installer:
 10. Waits for Arc to quit.
 11. Atomically exchanges the copy with `/Applications/Arc.app` (`renameatx_np` with `RENAME_SWAP`), so the path the Dock, default browser and Spotlight use never disappears. If the swap is refused, nothing in Applications changes.
 12. Verifies the copy in place (`build-id` and a deep signature check). If that fails, swaps the previous Arc back. Otherwise the previous Arc goes to the Trash as `Arc (replaced) <date>.app`.
-13. Grants the copy access to the existing "Arc Safe Storage" keychain item. The grant only adds entries.
-14. Deletes the downloaded zip and moves copies kept by earlier installer versions to the Trash, with one line of output: `Arc-original.app`, `Arc-original saved *.app`, `Arc-previous *.app`, standalone `Arc Alive.app` or `Arc Keep-Alive.app` copies in either Applications folder, and an official `~/Applications/Arc.app` next to the installed one.
+13. If Dia is on the Mac and the user said yes, replaces Arc's data with Dia's (see [Bringing data back from Dia](#bringing-data-back-from-dia)).
+14. Grants the copy access to the existing "Arc Safe Storage" keychain item. The grant only adds entries.
+15. Deletes the downloaded zip and moves copies kept by earlier installer versions to the Trash, with one line of output: `Arc-original.app`, `Arc-original saved *.app`, `Arc-previous *.app`, standalone `Arc Alive.app` or `Arc Keep-Alive.app` copies in either Applications folder, and an official `~/Applications/Arc.app` next to the installed one.
 
 Updating to a package with a newer patch or engine downloads the pinned Arc again (about 470 MB) and rebuilds from it, since no official copy is kept.
 
@@ -59,6 +60,33 @@ A run interrupted between the swap and the move to the Trash leaves a bundle nam
 `/Applications` and the home folder must be on the same volume; every move is a rename.
 
 `--offline` skips the download and uses only an already verified zip or a known-good local Arc. `--app /path/to/Arc.app` names a known-good Arc to fall back on; after a successful install it is moved to the Trash. `KEEPALIVE_DOWNLOAD_URL` overrides the download URL and `ARC_ALIVE_DEST` the destination app, for tests; `KEEPALIVE_SKIP_KEYCHAIN_GRANT=1` and `KEEPALIVE_SKIP_LSREGISTER=1` skip those steps.
+
+## Bringing data back from Dia
+
+When Dia is on the Mac (`~/Library/Application Support/Dia/User Data` or `Dia.app` in either Applications folder), the installer asks once, before changing anything:
+
+```
+Bring your tabs and logins over from Dia? This replaces your current Arc data. (y/N)
+```
+
+The default is No. On yes, after Arc is installed and before it is opened, the installer waits for Arc and Dia to quit and runs `bin/arc-alive-import dia`. Dia's data replaces Arc's; nothing is merged. On success it prints `Your Dia tabs and logins are now in Arc.`; on failure one sentence plus the log path, and Arc's data is as it was.
+
+What comes over:
+
+- Spaces from every Dia profile (temporary sign-in profiles excluded), in order, as Arc spaces.
+- Favorites (as Arc's favorites), pinned tabs with nested folders and split views, and open tabs, with URLs, page titles, custom titles and emoji icons.
+- The browsing data of the first Dia profile, copied into Arc's `Default` profile: history, bookmarks, cookies, saved passwords, autofill and cards, site data, extensions and preferences. "Arc Safe Storage" is given Dia's Safe Storage secret, so cookies, passwords and protected preferences decrypt unchanged.
+- `StorableAuthState.json` from the current Arc profile, so Arc Alive keeps the same local user. `local-user.json` is never touched.
+
+What is skipped and listed in the log: Dia chats, tasks and AI sessions; link rules; live folders and meeting groups (kept as plain folders with their current tabs); folders among open tabs or favorites and split views among favorites (their tabs are kept, flattened); addresses Arc cannot open (such as `dia://`); and the browsing data of further Dia profiles, whose tabs still arrive in their own spaces, because Arc gets one browsing profile.
+
+How it works (`importer/`): one Arc writer and one reader per source browser, joined by a browser-neutral snapshot, so other Arc-like browsers can be added as readers. The Dia reader reads "Dia Safe Storage" once through the Security framework (macOS asks for the login password: enter it and choose Allow), derives each database key in memory (Chromium's OSCrypt PBKDF2 step, then HKDF-SHA256 with a per-database label; the label key is found in the installed Dia at run time, never shipped), copies `tabs.db` with its `-wal` and `-shm` files into a private work folder under `~/Library/Application Support/Arc Alive`, and opens the copy with SQLCipher. Nothing secret is written anywhere. SQLCipher 4.20.0 is built from pinned source by `importer/scripts/build-sqlcipher.sh` with Apple's CommonCrypto and linked statically; its license is in `importer/third_party/sqlcipher/`.
+
+The writer builds the complete new profile (`StorableSidebar.json`, `StorableWindows.json` with fresh UUIDs, Chromium files) next to the old one and checks every reference, then renames the old profile to `~/Library/Application Support/Arc Alive/Arc profile before import <date>`, renames the new one into place and only then updates "Arc Safe Storage". Updating the item only adds; a missing item is created with Arc on its access list, and the installer's keychain grant runs afterwards. If any step fails, the old profile is put back; a run that was killed half way is undone by the next one. The record is `import-pending.json` in the same folder.
+
+The old profile is kept only until Arc opens with the imported data: 45 seconds after Arc finishes launching, if the imported spaces are still in the sidebar, the dylib deletes it and the record. Running the import again before Arc was opened keeps the original Arc profile aside rather than the earlier import. `arc-alive-import restore` puts the old profile back while the record exists. Once Arc Safe Storage holds Dia's secret, cookies and passwords in the old profile no longer decrypt, which is why it is not kept longer.
+
+Tests: `importer/scripts/test-importer.sh` (key derivation vectors, a synthetic SQLCipher TabStore, Arc output shapes, and an end-to-end run with a fake home and a temporary keychain opened by path; it fails if the keychain search list changes) and `tests/test-import-cleanup.sh` for the dylib side.
 
 ## Uninstalling and profile data
 

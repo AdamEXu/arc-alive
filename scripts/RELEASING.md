@@ -110,7 +110,7 @@ Outputs: `ArcCore-<name>-<architectures>.zip` (unless `--asset-name` overrides i
 
 ## 4. Package a runtime asset
 
-Build the final runtime payload first, with a helper built in release configuration from source that contains the production anchors. The payload root holds the files exactly as they appear below `Runtimes/<serial>/`: `ArcKeepAlive.dylib`, `bin/arc-alive-update`, the helper tools and scripts, and the default config files. The packager inserts `runtime.json` before hashing.
+Build the final runtime payload first, with a helper built in release configuration from source that contains the production anchors. The payload root holds the files exactly as they appear below `Runtimes/<serial>/`: `ArcKeepAlive.dylib`, `bin/arc-alive-update`, `bin/arc-alive-import` with `licenses/SQLCipher-LICENSE.md` (both from `make importer`, which builds the pinned SQLCipher source), the helper tools and scripts, and the default config files. The packager inserts `runtime.json` before hashing.
 
 ```sh
 scripts/make-runtime.sh \
