@@ -310,6 +310,7 @@ static NSString *KAURLKey(NSString *string) {
 
 NSURL *KAUpdateRewriteURL(NSURL *url, NSDictionary *table, NSString *releaseID) {
     if (![url isKindOfClass:[NSURL class]] || ![table isKindOfClass:[NSDictionary class]] || !table.count) return nil;
+    if ([url.scheme caseInsensitiveCompare:@"https"] != NSOrderedSame || url.absoluteString.length > 2048) return nil;
     NSString *key = KAURLKey(url.absoluteString);
     for (NSString *source in table) {
         NSString *target = table[source];

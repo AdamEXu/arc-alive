@@ -29,7 +29,11 @@ static NSString *KANativeUIRefusal(void) {
     BOOL directory = NO;
     if (![[NSFileManager defaultManager] fileExistsAtPath:ARC_ALIVE_STORE_ROOT isDirectory:&directory] || !directory) return @"no update store";
     NSString *reason = nil;
-    if (!KAUpdateSparkleClassesUsable(&reason)) return [@"self-test failed: " stringByAppendingString:reason ?: @"unknown"];
+    @try {
+        if (!KAUpdateSparkleClassesUsable(&reason)) return [@"self-test failed: " stringByAppendingString:reason ?: @"unknown"];
+    } @catch (NSException *exception) {
+        return [NSString stringWithFormat:@"self-test raised %@: %@", exception.name, exception.reason];
+    }
     return nil;
 }
 

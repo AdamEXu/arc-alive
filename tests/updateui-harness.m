@@ -1058,6 +1058,10 @@ static void TestURLRewrites(void) {
     Check([KAUpdateRewriteURL([NSURL URLWithString:@"https://resources.arc.net/hc/en-us/articles/21489650267031-Updates-in-Arc"], table, nil).absoluteString isEqual:@"https://arc.axu.dev/release-notes/"], @"learn more without a release");
     Check(KAUpdateRewriteURL([NSURL URLWithString:@"https://arc.net/release-notes/other"], table, @"x") == nil, @"only exact matches");
     Check(KAUpdateRewriteURL([NSURL URLWithString:@"https://arc.net/"], table, @"x") == nil, @"other arc.net pages untouched");
+    Check([KAUpdateRewriteURL([NSURL URLWithString:@"HTTPS://ARC.NET/release-notes"], table, @"x").absoluteString isEqual:@"https://arc.axu.dev/release-notes/x"], @"scheme and host case ignored");
+    Check(KAUpdateRewriteURL([NSURL URLWithString:@"http://arc.net/release-notes"], table, @"x") == nil, @"plain http untouched");
+    NSString *large = [@"data:text/plain," stringByPaddingToLength:1 << 20 withString:@"a" startingAtIndex:0];
+    Check(KAUpdateRewriteURL([NSURL URLWithString:large], table, @"x") == nil, @"large data URL untouched");
 }
 
 int main(int argc, char **argv) {
