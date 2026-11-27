@@ -33,7 +33,6 @@ static NSDictionary *KALocalMemberData(void) {
     NSString *uid = KALocalUserID();
     if (!uid) return nil;
     NSMutableDictionary *data = [@{
-        @"id" : uid,
         @"name" : KALocalUserName() ?: @"Arc User",
         @"email" : KALocalUserEmail() ?: @"arc-user@keepalive.invalid",
         @"avatar_1024" : KALocalUserAvatarString() ?: @"",
@@ -52,60 +51,52 @@ static id KAValueForMemberField(id key) {
 }
 
 // Arc subscribes to users/{uid}; with Firestore offline the document snapshot
-// exists but has no data, which Arc decodes as a null member and then treats as
-// a conversion failure. The snapshot object is otherwise real, so only the
-// document-existence and field-reading methods need local answers.
+// has no data, which Arc decodes as a null member and then treats as a
+// conversion failure. A document already in Firestore's local cache wins; only a
+// missing one is answered from the local session. RemoteUser.id is a
+// @DocumentID, so the answer must not carry an "id" field: Firestore's decoder
+// rejects a document whose fields collide with its @DocumentID property.
+static BOOL KAAnswersLocalMember(id snapshot, IMP origExists) {
+    if (!KAIsLocalMemberSnapshot(snapshot)) return NO;
+    if (((BOOL (*)(id, SEL))origExists)(snapshot, NSSelectorFromString(@"exists"))) return NO;
+    KALogLocalMemberOnce();
+    return YES;
+}
+
 static void KAInstallMemberSnapshotAnswers(void) {
     Class snapshot = objc_getClass("FIRDocumentSnapshot");
     if (!snapshot) return;
 
     static IMP origExists, origData, origDataWithBehavior, origValueForField, origValueForFieldBehavior, origSubscript;
 
-    KASwizzle(snapshot, NSSelectorFromString(@"exists"), ^BOOL(id self) {
-        if (KAIsLocalMemberSnapshot(self)) {
-            KALogLocalMemberOnce();
-            return YES;
-        }
-        return ((BOOL (*)(id, SEL))origExists)(self, NSSelectorFromString(@"exists"));
-    }, &origExists);
+    if (!KASwizzle(snapshot, NSSelectorFromString(@"exists"), ^BOOL(id self) {
+            if (KAAnswersLocalMember(self, origExists)) return YES;
+            return ((BOOL (*)(id, SEL))origExists)(self, NSSelectorFromString(@"exists"));
+        }, &origExists))
+        return;
 
     KASwizzle(snapshot, NSSelectorFromString(@"data"), ^id(id self) {
-        if (KAIsLocalMemberSnapshot(self)) {
-            KALogLocalMemberOnce();
-            return KALocalMemberData();
-        }
+        if (KAAnswersLocalMember(self, origExists)) return KALocalMemberData();
         return ((id (*)(id, SEL))origData)(self, NSSelectorFromString(@"data"));
     }, &origData);
 
     KASwizzle(snapshot, NSSelectorFromString(@"dataWithServerTimestampBehavior:"), ^id(id self, NSInteger behavior) {
-        if (KAIsLocalMemberSnapshot(self)) {
-            KALogLocalMemberOnce();
-            return KALocalMemberData();
-        }
+        if (KAAnswersLocalMember(self, origExists)) return KALocalMemberData();
         return ((id (*)(id, SEL, NSInteger))origDataWithBehavior)(self, NSSelectorFromString(@"dataWithServerTimestampBehavior:"), behavior);
     }, &origDataWithBehavior);
 
     KASwizzle(snapshot, NSSelectorFromString(@"valueForField:"), ^id(id self, id key) {
-        if (KAIsLocalMemberSnapshot(self)) {
-            KALogLocalMemberOnce();
-            return KAValueForMemberField(key);
-        }
+        if (KAAnswersLocalMember(self, origExists)) return KAValueForMemberField(key);
         return ((id (*)(id, SEL, id))origValueForField)(self, NSSelectorFromString(@"valueForField:"), key);
     }, &origValueForField);
 
     KASwizzle(snapshot, NSSelectorFromString(@"valueForField:serverTimestampBehavior:"), ^id(id self, id key, NSInteger behavior) {
-        if (KAIsLocalMemberSnapshot(self)) {
-            KALogLocalMemberOnce();
-            return KAValueForMemberField(key);
-        }
+        if (KAAnswersLocalMember(self, origExists)) return KAValueForMemberField(key);
         return ((id (*)(id, SEL, id, NSInteger))origValueForFieldBehavior)(self, NSSelectorFromString(@"valueForField:serverTimestampBehavior:"), key, behavior);
     }, &origValueForFieldBehavior);
 
     KASwizzle(snapshot, NSSelectorFromString(@"objectForKeyedSubscript:"), ^id(id self, id key) {
-        if (KAIsLocalMemberSnapshot(self)) {
-            KALogLocalMemberOnce();
-            return KAValueForMemberField(key);
-        }
+        if (KAAnswersLocalMember(self, origExists)) return KAValueForMemberField(key);
         return ((id (*)(id, SEL, id))origSubscript)(self, NSSelectorFromString(@"objectForKeyedSubscript:"), key);
     }, &origSubscript);
 }
