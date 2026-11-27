@@ -17,7 +17,8 @@ Use a release zip, not a source checkout. The zip contains one folder named `Arc
 - `Install Arc Alive.command`
 - `Uninstall Arc Alive.command`
 - `READ ME FIRST.txt`
-- `Payload/`: the prebuilt patch, `apply.sh`, the shared `common.sh` and the helpers
+- `Payload/`: the prebuilt patch, `apply.sh` and the helpers, exactly as in the signed runtime
+- `.installer/` (hidden): the shared `common.sh` and the seed manifest, used by both commands
 - optionally `Engine/`: a replacement `ArcCore.framework` and its precomputed tree hash
 
 `READ ME FIRST.txt` lists the steps for users. In short: quit Arc, then open the installer. No Arc sign-in is needed. On macOS 15, right-click and Open usually does not work for the unnotarized installer: open it once, choose Done, then choose Open Anyway in System Settings > Privacy & Security and confirm. If Terminal asks for Downloads folder access, choose Allow.
