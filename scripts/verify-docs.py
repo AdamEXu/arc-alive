@@ -325,8 +325,8 @@ def compare_previous(channel, payload, delegation_version, previous_docs):
     previous_release = previous.get("release", {})
     build = int(release.get("build", 0))
     previous_build = int(previous_release.get("build", 0))
-    if build <= previous_build:
-        fail(f"release build monotonicity failed for {channel}: {build} does not exceed published build {previous_build}")
+    if build < previous_build:
+        fail(f"release build monotonicity failed for {channel}: {build} is below published build {previous_build}")
     for field, label in (("engine", "engine"), ("runtime", "runtime")):
         value = int(release.get(field, 0))
         previous_value = int(previous_release.get(field, 0))

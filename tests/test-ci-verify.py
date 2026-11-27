@@ -264,6 +264,15 @@ def main():
             if summary["assets"]["sha256_checked_assets"] < 2 or summary["assets"]["head_checked_urls"] < 2:
                 failures.append(f"passing fixture did not check both assets: {passed.stdout}")
 
+        equal_previous = base / "equal-build-previous"
+        copy_tree(baseline_previous, equal_previous)
+        def equal_build(payload, envelope):
+            payload["release"]["build"] = RELEASE_BUILD
+        mutate_previous_payload(equal_previous, equal_build)
+        equal_passed = verify(fixture, release_tool, baseline_docs, equal_previous, baseline_mirror)
+        if equal_passed.returncode != 0:
+            failures.append(f"same-build re-sign fixture failed: {equal_passed.stderr}")
+
         cases = []
         def case(name, mutate, needle, mutate_mirror=None, extra=(), roots=True):
             docs = base / f"case-{name}-docs"
@@ -296,7 +305,7 @@ def main():
 
         def build_regression(docs, previous):
             def change(payload, envelope):
-                payload["release"]["build"] = RELEASE_BUILD
+                payload["release"]["build"] = RELEASE_BUILD + 1
             mutate_previous_payload(previous, change)
         case("build-regression", build_regression, "release build monotonicity failed")
 

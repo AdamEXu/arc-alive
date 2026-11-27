@@ -37,7 +37,6 @@ cf pages create \
   --source-config-repo-id "$REPO_ID" \
   --source-config-production-branch pages \
   --source-config-production-deployments-enabled=true \
-  --source-config-deployments-enabled=true \
   --source-config-preview-deployment-setting none \
   --source-config-pr-comments-enabled=false
 ```
