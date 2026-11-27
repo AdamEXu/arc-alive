@@ -263,17 +263,26 @@ public enum ManifestAuthoring {
         let rollout = try StrictValue.rolloutPercent(releaseInput["rollout_percent"], field: "release.rollout_percent")
         let critical = try StrictValue.optionalBool(releaseInput["critical"], field: "release.critical", default: false)
         let rolloutAppliesToManualChecks = try StrictValue.optionalBool(releaseInput["rollout_applies_to_manual_checks"], field: "release.rollout_applies_to_manual_checks", default: false)
-        var holds = try StrictValue.serialList(description["holds"], field: "holds")
+        let describedHolds = try StrictValue.serialList(description["holds"], field: "holds")
+        var holds = describedHolds
         if let existing {
             for serial in try StrictValue.serialList(existing.payload["holds"], field: "existing holds") where !holds.contains(serial) {
                 holds.append(serial)
             }
             if try StrictValue.optionalBool(description["clear_holds"], field: "clear_holds", default: false) {
-                holds = try StrictValue.serialList(description["holds"], field: "holds")
+                holds = describedHolds
             }
             let removed = try StrictValue.serialList(description["remove_holds"], field: "remove_holds")
             holds.removeAll { removed.contains($0) }
             holds.sort()
+        }
+        for target in [engineSerial, runtimeSerial] where holds.contains(target) && !describedHolds.contains(target) {
+            throw ReleaseToolError.refusal("published hold \(target) is carried forward but is this release's target, so no client would install it; add it to remove_holds, or list it in holds to publish the release held")
+        }
+        let rollbackValue: Any = description.keys.contains("rollback") ? (description["rollback"] ?? NSNull()) : (existing?.payload["rollback"] ?? NSNull())
+        if !description.keys.contains("rollback"), let carried = rollbackValue as? [String: Any],
+           let from = uint64(carried["from"]), from == engineSerial {
+            throw ReleaseToolError.refusal("published rollback from engine \(from) is carried forward but that engine is this release's target, so clients would treat it as held; set rollback to null or restate it in the description")
         }
         let serial = try safeSerial(requested: requestedSerial, existing: existing?.serial ?? 0, now: issued)
         if let existing {
@@ -319,7 +328,7 @@ public enum ManifestAuthoring {
             "engines": engineEntries,
             "runtimes": runtimeEntries,
             "holds": holds,
-            "rollback": description.keys.contains("rollback") ? (description["rollback"] ?? NSNull()) : (existing?.payload["rollback"] ?? NSNull())
+            "rollback": rollbackValue
         ]
     }
 

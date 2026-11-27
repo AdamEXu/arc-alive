@@ -149,7 +149,7 @@ import ArcAliveUpdateCore
         output: held,
         payloadOutput: nil,
         rolloutPercent: nil,
-        holdSerials: [fixture.engineSerial],
+        holdSerials: [fixture.engineSerial, 999],
         channel: nil,
         serial: 501,
         dryRun: false,
@@ -165,19 +165,29 @@ import ArcAliveUpdateCore
     let description = root.appendingPathComponent("carry-description.json")
     try JSONSerialization.data(withJSONObject: rewritten, options: [.sortedKeys]).write(to: description)
     let second = root.appendingPathComponent("carry-second.json")
-    let result = try ManifestAuthoring.update(
-        descriptionFile: description,
-        existingEnvelope: held,
-        delegationFile: fixture.delegationFile,
-        releaseKeyFile: fixture.releaseKeyFile,
-        rootPublicKeys: fixture.rootPublicKeys,
-        output: second,
-        payloadOutput: nil,
-        serial: nil,
-        dryRun: true,
-        now: Date()
-    )
-    releaseExpectEqual(result.holds, [fixture.engineSerial])
+    func update() throws -> ManifestSignResult {
+        try ManifestAuthoring.update(
+            descriptionFile: description,
+            existingEnvelope: held,
+            delegationFile: fixture.delegationFile,
+            releaseKeyFile: fixture.releaseKeyFile,
+            rootPublicKeys: fixture.rootPublicKeys,
+            output: second,
+            payloadOutput: nil,
+            serial: nil,
+            dryRun: true,
+            now: Date()
+        )
+    }
+    releaseExpectThrows(try update()) { error in
+        releaseExpectTrue(String(describing: error).contains("published hold \(fixture.engineSerial) is carried forward"))
+    }
+
+    rewritten["holds"] = [fixture.engineSerial]
+    try JSONSerialization.data(withJSONObject: rewritten, options: [.sortedKeys]).write(to: description)
+    let result = try update()
+    releaseExpectEqual(result.holds, [999, fixture.engineSerial])
+    rewritten.removeValue(forKey: "holds")
     releaseExpectEqual(result.rolloutPercent, 35)
     releaseExpectEqual(result.delegationVersion, 1)
 
@@ -196,7 +206,7 @@ import ArcAliveUpdateCore
         dryRun: true,
         now: Date()
     )
-    releaseExpectEqual(removed.holds, [])
+    releaseExpectEqual(removed.holds, [999])
 }
 
 @Test func publishPlanWritesPagesLayoutAndDryRunWritesNothing() throws {
