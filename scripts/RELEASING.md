@@ -266,7 +266,21 @@ python3 tests/test-ci-verify.py
 
 The dry-run creates fresh random test keys outside the repository, signs a temporary `docs/` tree with the release tool, verifies a passing case, and checks that signature, monotonicity, notes, payload-sidecar, asset, expiry and missing-production-anchor failures are each rejected.
 
-## 10. Weekly release checklist
+## 10. Build and publish the installer zip
+
+Rebuild the installer whenever stable gets a new runtime, and at least once per manifest re-signing period so new users start from a fresh seed. After the stable manifest is live:
+
+```sh
+SEED_MANIFEST=docs/update/v1/stable.json \
+RUNTIME_ZIP=release-work/runtime-14/ArcAliveRuntime-1.4.0-14.zip \
+scripts/make-installer.sh
+```
+
+The script refuses a runtime zip that is not exactly the seed manifest's target runtime (size and SHA-256) and a helper or dylib that contains test-only controls. Upload `dist/Arc Alive Installer.zip` to a new immutable GitHub Release and mark it latest. Put the SHA-256 the script prints into that release's notes. Download it again from its public URL, compare the SHA-256, unzip it and run the installer once on a test account before announcing it.
+
+The installer is not code signed or notarized: anyone who can change the GitHub release can change what new users run. Keep hardware-key two-factor authentication on the GitHub account.
+
+## 11. Weekly release checklist
 
 1. Build and sign the engine and runtime outside the repository.
 2. Package the engine and runtime (sections 3 and 4).
@@ -277,3 +291,4 @@ The dry-run creates fresh random test keys outside the repository, signs a tempo
 7. Let the owner Mac and the VM update from beta.
 8. Repeat steps 4 to 6 for stable at a low rollout, then `promote` (section 8).
 9. If problems appear: `hold` with rollout 0, or an emergency rollback.
+10. When stable has a new runtime, rebuild and publish the installer zip (section 10).

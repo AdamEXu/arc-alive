@@ -68,20 +68,13 @@ Arc Alive keeps no profile backups. A newer replacement engine can upgrade profi
 
 ## Building a release zip
 
-On a Mac with Xcode Command Line Tools:
+The installer zip is built from a published runtime asset and the signed manifest that names it (see `scripts/RELEASING.md`, section 10):
 
 ```sh
-make
-scripts/make-release.sh
+SEED_MANIFEST=docs/update/v1/stable.json RUNTIME_ZIP=/path/to/ArcAliveRuntime-V-N.zip scripts/make-release.sh
 ```
 
-To include a replacement engine:
-
-```sh
-ENGINE=/path/to/ArcCore.framework scripts/make-release.sh
-```
-
-The zip is written to `dist/`. `ARC_APP=/path/to/Arc.app` can select the official Arc used for engine compatibility checks. The engine check reads the ArcCore compatibility version required by that Arc executable, so the replacement must be stamped at or above that version for the release being patched. The install path in the release package uses only base macOS tools plus the prebuilt helpers in the package. It does not use Python, clang, make, xxd, otool, lipo or nm.
+`RUNTIME_ZIP` must be byte for byte the runtime asset that the seed manifest's release targets, and its helper and dylib must be release builds; the script refuses anything else. `Payload/` is that runtime unchanged. The engine is not in the zip: the installer downloads it from the GitHub release named by the manifest and verifies it. The zip is written to `dist/`. The install path in the release package uses only base macOS tools plus the prebuilt helpers in the package. It does not use Python, clang, make, xxd, otool, lipo or nm.
 
 `apply.sh` remains available for advanced use after `make`:
 
