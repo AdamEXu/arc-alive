@@ -4,16 +4,17 @@ import ArcAliveUpdateCore
 @testable import ArcAliveUpdater
 
 @Suite(.serialized) struct StoreInstallerTests {
-    @Test
-    func initialInstallCreatesHardenedStoreAndFirstGeneration() async throws {
-        let root = try makeTempDirectory("install")
+    private func makeInstaller(_ name: String) throws -> (store: URL, installer: StoreInstaller) {
+        let root = try makeTempDirectory(name)
         let serverRoot = root.appendingPathComponent("assets", isDirectory: true)
         try FileManager.default.createDirectory(at: serverRoot, withIntermediateDirectories: true)
         let keys = try UpdaterTestKeys.load()
         let engine = try FixtureFactory.createEngineFixture(in: root)
         let engineAsset = try FixtureFactory.packageEngine(fixture: engine, into: serverRoot)
-        let runtimeAsset = try FixtureFactory.createRuntimeAsset(into: serverRoot, certificateSHA1: engine.certificateSHA1)
+        _ = try FixtureFactory.createRuntimeAsset(into: serverRoot, certificateSHA1: engine.certificateSHA1)
         let runtimePayload = serverRoot.appendingPathComponent("runtime-payload", isDirectory: true)
+        try Data("stand-in for the runtime dylib\n".utf8).write(to: runtimePayload.appendingPathComponent("ArcKeepAlive.dylib"))
+        let runtimeAsset = try FixtureFactory.packagePayload(payload: runtimePayload, into: serverRoot, name: "runtime.zip", certificateSHA1: engine.certificateSHA1)
         let engineAssetJSON = ManifestFactory.asset(
             urls: [engineAsset.zipFile.absoluteURL.absoluteString],
             size: engineAsset.size,
@@ -63,6 +64,12 @@ import ArcAliveUpdateCore
                 verificationTools: tools
             )
         )
+        return (store, installer)
+    }
+
+    @Test
+    func initialInstallCreatesHardenedStoreAndFirstGeneration() async throws {
+        let (store, installer) = try makeInstaller("install")
         let result = try await installer.install()
         requireEqual(result.result, "installed")
         requireEqual(result.generation, 1)
@@ -128,5 +135,93 @@ import ArcAliveUpdateCore
         } catch {
             requireTrue(String(describing: error).contains("writable") || String(describing: error).contains("write"), "unexpected error \(error)")
         }
+    }
+
+    @Test
+    func rerunRepairsAnActiveGenerationWhoseEngineWasDeleted() async throws {
+        let (store, installer) = try makeInstaller("install-repair")
+        _ = try await installer.install()
+        let layout = StoreLayout(root: store)
+        var before = stat()
+        requireEqual(lstat(layout.runLockFile.path, &before), 0)
+        try FileManager.default.removeItem(at: layout.engineDirectory(serial: 2_026_112_601))
+
+        let repaired = try await installer.install()
+        requireEqual(repaired.result, "installed")
+        requireEqual(repaired.generation, 2)
+        let activeTarget = try FileManager.default.destinationOfSymbolicLink(atPath: layout.activeLink.path)
+        requireEqual(activeTarget, "Generations/2")
+        requireTrue(FileManager.default.fileExists(atPath: layout.activeLink.appendingPathComponent("ArcCore.framework/Versions/A/ArcCore").path))
+        requireTrue(FileManager.default.fileExists(atPath: layout.engineDirectory(serial: 2_026_112_601).appendingPathComponent("engine.json").path))
+        var after = stat()
+        requireEqual(lstat(layout.runLockFile.path, &after), 0)
+        requireEqual(before.st_ino, after.st_ino)
+        let state = try StateStore.loadState(layout: layout)
+        requireEqual(state.channels["stable"]?.highestManifestSerial, 2_026_112_602)
+    }
+
+    @Test
+    func rerunReplacesADamagedRuntime() async throws {
+        let (store, installer) = try makeInstaller("install-runtime-repair")
+        _ = try await installer.install()
+        let layout = StoreLayout(root: store)
+        let dylib = layout.runtimeDirectory(serial: 14).appendingPathComponent("ArcKeepAlive.dylib")
+        let original = try Data(contentsOf: dylib)
+        try FileManager.default.removeItem(at: dylib)
+
+        let repaired = try await installer.install()
+        requireEqual(repaired.result, "installed")
+        let restored = try Data(contentsOf: dylib)
+        requireEqual(restored, original)
+    }
+
+    @Test
+    func activationWaitsForRunningArc() async throws {
+        let (store, installer) = try makeInstaller("install-running")
+        _ = try await installer.install()
+        let layout = StoreLayout(root: store)
+        try FileManager.default.removeItem(at: layout.activeLink)
+        let descriptor = open(layout.runLockFile.path, O_RDONLY)
+        requireTrue(descriptor >= 0)
+        defer { close(descriptor) }
+        requireEqual(flock(descriptor, LOCK_SH), 0)
+        do {
+            _ = try await installer.install()
+            Issue.record("activation should refuse while run.lock is held")
+        } catch UpdaterError.lockBusy {
+        }
+        var status = stat()
+        requireTrue(lstat(layout.activeLink.path, &status) != 0)
+    }
+
+    @Test
+    func installRefusesAStoreRootThatIsASymlink() async throws {
+        let root = try makeTempDirectory("install-symlink-root")
+        let target = root.appendingPathComponent("victim", isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: target.path)
+        let store = root.appendingPathComponent("Store")
+        try FileManager.default.createSymbolicLink(at: store, withDestinationURL: target)
+        let seed = root.appendingPathComponent("seed.json")
+        try Data("{}".utf8).write(to: seed)
+        let installer = StoreInstaller(
+            storeRoot: store,
+            options: InstallOptions(
+                runtimePayload: root,
+                seedManifest: seed,
+                arcBuild: 91_540,
+                rootKeys: [],
+                verificationTools: VerificationTools(verifyCodeSignatures: false, verifyEngineCompatibility: false, performDLCheck: false)
+            )
+        )
+        do {
+            _ = try await installer.install()
+            Issue.record("a symlinked store root should be rejected")
+        } catch {
+        }
+        let attributes = try FileManager.default.attributesOfItem(atPath: target.path)
+        requireEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+        let contents = try FileManager.default.contentsOfDirectory(atPath: target.path)
+        requireEqual(contents, [])
     }
 }

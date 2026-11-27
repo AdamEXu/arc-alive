@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import ArcAliveUpdateCore
 
 public struct InstallOptions {
@@ -93,18 +94,27 @@ public final class StoreInstaller {
             options.logger?.log("install_already_present", details: ["generation": String(active.generation)])
             return active
         }
+        let lock = try UpdateLock(layout: layout)
+        defer { withExtendedLifetime(lock) {} }
 
-        let verified = try await verifiedSeedManifest()
+        var state = loadStateForInstall()
+        let verified = try await verifiedSeedManifest(channelState: state.channels[options.channel] ?? ChannelTrustState())
         let candidate = try selectCandidate(manifest: verified.manifest, installID: metadata.installID)
         try await installRuntime(candidate.runtime)
         try await installEngine(candidate.engine)
         let generation = try writeGeneration(candidate: candidate)
+        try createRunLockIfMissing()
         try activate(generation: generation)
         metadata.shellFormat = options.shellFormat
         metadata.arcBuild = options.arcBuild
         try StateStore.saveMetadata(metadata, layout: layout)
-        try StateStore.saveState(UpdateState(), layout: layout)
-        try AtomicFileWriter.write(Data(), to: layout.runLockFile)
+        var channelState = state.channels[options.channel] ?? ChannelTrustState()
+        channelState.highestManifestSerial = max(channelState.highestManifestSerial, verified.manifest.serial)
+        channelState.highestDelegationVersion = max(channelState.highestDelegationVersion, verified.delegation.version)
+        channelState.lastAcceptedManifestAt = options.now()
+        channelState.manifestURLs = verified.manifest.manifestURLs
+        state.channels[options.channel] = channelState
+        try StateStore.saveState(state, layout: layout)
         let result = InstallResult(
             result: "installed",
             store: layout.root.path,
@@ -122,12 +132,50 @@ public final class StoreInstaller {
     }
 
     private func prepareStore() throws {
-        try StoreValidator.createDirectory(layout.root)
+        try createStoreRoot()
+        try StoreValidator.validate(layout: layout, uid: getuid())
         try StoreValidator.createDirectory(layout.generationsDirectory)
         try StoreValidator.createDirectory(layout.enginesDirectory)
         try StoreValidator.createDirectory(layout.runtimesDirectory)
         try StoreValidator.createDirectory(layout.stagingDirectory, mode: 0o700)
         try StoreValidator.validate(layout: layout, uid: getuid())
+    }
+
+    // /Users/Shared is world-writable: another account can race us to the name,
+    // so an existing entry is never chmod-ed by path, only validated.
+    private func createStoreRoot() throws {
+        let path = layout.root.path
+        if mkdir(path, 0o700) != 0 {
+            guard errno == EEXIST else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            return
+        }
+        let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { close(descriptor) }
+        guard fchmod(descriptor, StoreValidator.directoryMode) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    private func loadStateForInstall() -> UpdateState {
+        do {
+            return try StateStore.loadState(layout: layout)
+        } catch {
+            options.logger?.log("install_state_reset", details: ["error": String(describing: error)])
+            return UpdateState()
+        }
+    }
+
+    private func createRunLockIfMissing() throws {
+        let descriptor = open(layout.runLockFile.path, O_RDONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        guard descriptor >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        close(descriptor)
     }
 
     private func loadOrCreateMetadata() throws -> StoreMetadata {
@@ -152,6 +200,14 @@ public final class StoreInstaller {
         guard FileManager.default.fileExists(atPath: metadataFile.path),
               let metadata = try? StateStore.loadGenerationMetadata(at: metadataFile),
               let number = Int(active.lastPathComponent) else { return nil }
+        let shellTargets = [
+            layout.activeLink.appendingPathComponent("ArcCore.framework/Versions/A/ArcCore"),
+            layout.activeLink.appendingPathComponent("Runtime/ArcKeepAlive.dylib")
+        ]
+        if let missing = shellTargets.first(where: { !FileManager.default.fileExists(atPath: $0.path) }) {
+            options.logger?.log("install_active_generation_broken", details: ["generation": String(number), "missing": missing.path])
+            return nil
+        }
         return InstallResult(
             result: "already_installed",
             store: layout.root.path,
@@ -162,9 +218,14 @@ public final class StoreInstaller {
         )
     }
 
-    private func verifiedSeedManifest() async throws -> VerifiedManifest {
+    private func verifiedSeedManifest(channelState: ChannelTrustState) async throws -> VerifiedManifest {
         let verifier = ManifestVerifier(rootKeys: options.rootKeys)
-        let context = VerificationContext(now: options.now(), channel: options.channel)
+        let context = VerificationContext(
+            now: options.now(),
+            channel: options.channel,
+            highestAcceptedManifestSerial: channelState.highestManifestSerial,
+            highestAcceptedDelegationVersion: channelState.highestDelegationVersion
+        )
         let seedData = try Data(contentsOf: options.seedManifest)
         do {
             let verified = try verifier.verify(envelopeData: seedData, context: context)
@@ -220,22 +281,46 @@ public final class StoreInstaller {
 
     private func installRuntime(_ runtime: RuntimeDescriptor) async throws {
         let finalDirectory = layout.runtimeDirectory(serial: runtime.serial)
+        var displaced: URL?
         if FileManager.default.fileExists(atPath: finalDirectory.path) {
-            try verifyRuntimeDirectory(finalDirectory, runtime: runtime)
-            return
+            do {
+                try verifyRuntimeDirectory(finalDirectory, runtime: runtime)
+                return
+            } catch {
+                options.logger?.log("install_runtime_replaced", details: ["serial": String(runtime.serial), "error": String(describing: error)])
+                displaced = try displace(finalDirectory)
+            }
         }
-        try verifyRuntimeDirectory(options.runtimePayload, runtime: runtime)
-        let parent = finalDirectory.deletingLastPathComponent()
-        try StoreValidator.createDirectory(parent)
-        let temporary = parent.appendingPathComponent(".runtime-\(runtime.serial)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.copyItem(at: options.runtimePayload, to: temporary)
-        try FileUtilities.sanitizeExtractedTree(at: temporary)
         do {
-            try FileManager.default.moveItem(at: temporary, to: finalDirectory)
+            try verifyRuntimeDirectory(options.runtimePayload, runtime: runtime)
+            let parent = finalDirectory.deletingLastPathComponent()
+            try StoreValidator.createDirectory(parent)
+            let temporary = parent.appendingPathComponent(".runtime-\(runtime.serial)-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.copyItem(at: options.runtimePayload, to: temporary)
+            do {
+                try FileUtilities.sanitizeExtractedTree(at: temporary)
+                try verifyRuntimeDirectory(temporary, runtime: runtime)
+                try FileManager.default.moveItem(at: temporary, to: finalDirectory)
+            } catch {
+                try? FileManager.default.removeItem(at: temporary)
+                throw error
+            }
         } catch {
-            try? FileManager.default.removeItem(at: temporary)
+            restore(displaced, to: finalDirectory)
             throw error
         }
+        if let displaced { try? FileManager.default.removeItem(at: displaced) }
+    }
+
+    private func displace(_ directory: URL) throws -> URL {
+        let target = layout.stagingDirectory.appendingPathComponent("displaced-\(UUID().uuidString.lowercased())", isDirectory: true)
+        try FileManager.default.moveItem(at: directory, to: target)
+        return target
+    }
+
+    private func restore(_ displaced: URL?, to directory: URL) {
+        guard let displaced, !FileManager.default.fileExists(atPath: directory.path) else { return }
+        try? FileManager.default.moveItem(at: displaced, to: directory)
     }
 
     private func verifyRuntimeDirectory(_ directory: URL, runtime: RuntimeDescriptor) throws {
@@ -250,10 +335,28 @@ public final class StoreInstaller {
     private func installEngine(_ engine: EngineDescriptor) async throws {
         let finalDirectory = layout.engineDirectory(serial: engine.serial)
         let pin = AssetPin(asset: engine.asset)
-        if FileManager.default.fileExists(atPath: finalDirectory.appendingPathComponent("ArcCore.framework").path) {
-            _ = try ArtifactVerifier.verifyExtractedEngine(root: finalDirectory, pin: pin, serial: engine.serial, tools: options.verificationTools)
-            return
+        var displaced: URL?
+        if FileManager.default.fileExists(atPath: finalDirectory.path) {
+            do {
+                _ = try ArtifactVerifier.verifyExtractedEngine(root: finalDirectory, pin: pin, serial: engine.serial, tools: options.verificationTools)
+                if FileManager.default.fileExists(atPath: finalDirectory.appendingPathComponent("engine.json").path) { return }
+                try writeEngineMetadata(engine, in: finalDirectory)
+                return
+            } catch {
+                options.logger?.log("install_engine_replaced", details: ["serial": String(engine.serial), "error": String(describing: error)])
+                displaced = try displace(finalDirectory)
+            }
         }
+        do {
+            try await downloadEngine(engine, pin: pin, into: finalDirectory)
+        } catch {
+            restore(displaced, to: finalDirectory)
+            throw error
+        }
+        if let displaced { try? FileManager.default.removeItem(at: displaced) }
+    }
+
+    private func downloadEngine(_ engine: EngineDescriptor, pin: AssetPin, into finalDirectory: URL) async throws {
         let transactionDirectory = layout.stagingDirectory.appendingPathComponent("install-engine-\(UUID().uuidString.lowercased())", isDirectory: true)
         try FileManager.default.createDirectory(at: transactionDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: transactionDirectory) }
@@ -276,6 +379,10 @@ public final class StoreInstaller {
             try? FileManager.default.removeItem(at: temporary)
             throw error
         }
+        try writeEngineMetadata(engine, in: finalDirectory)
+    }
+
+    private func writeEngineMetadata(_ engine: EngineDescriptor, in finalDirectory: URL) throws {
         let metadata: [String: Any] = [
             "serial": engine.serial,
             "name": engine.name,
@@ -329,6 +436,14 @@ public final class StoreInstaller {
     }
 
     private func activate(generation: Int) throws {
+        let lockDescriptor = open(layout.runLockFile.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard lockDescriptor >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { close(lockDescriptor) }
+        guard flock(lockDescriptor, LOCK_EX | LOCK_NB) == 0 else {
+            throw UpdaterError.lockBusy
+        }
         let temporary = layout.root.appendingPathComponent(".Active.\(UUID().uuidString).tmp")
         try FileUtilities.removeItemIfExists(at: temporary)
         try FileManager.default.createSymbolicLink(atPath: temporary.path, withDestinationPath: "Generations/\(generation)")
