@@ -13,7 +13,8 @@ public enum ReleaseProcessRunner {
         _ executable: URL,
         arguments: [String],
         currentDirectory: URL? = nil,
-        environment: [String: String]? = nil
+        environment: [String: String]? = nil,
+        standardInput: Data? = nil
     ) throws -> ReleaseProcessResult {
         let process = Process()
         process.executableURL = executable
@@ -34,7 +35,18 @@ public enum ReleaseProcessRunner {
         let stderr = try FileHandle(forWritingTo: stderrURL)
         process.standardOutput = stdout
         process.standardError = stderr
+        var inputPipe: Pipe?
+        if let standardInput {
+            let pipe = Pipe()
+            process.standardInput = pipe
+            inputPipe = pipe
+            _ = standardInput
+        }
         try process.run()
+        if let standardInput, let inputPipe {
+            inputPipe.fileHandleForWriting.write(standardInput)
+            try? inputPipe.fileHandleForWriting.close()
+        }
         process.waitUntilExit()
         try? stdout.close()
         try? stderr.close()
@@ -51,9 +63,10 @@ public enum ReleaseProcessRunner {
         _ executable: URL,
         arguments: [String],
         currentDirectory: URL? = nil,
-        environment: [String: String]? = nil
+        environment: [String: String]? = nil,
+        standardInput: Data? = nil
     ) throws -> ReleaseProcessResult {
-        let result = try run(executable, arguments: arguments, currentDirectory: currentDirectory, environment: environment)
+        let result = try run(executable, arguments: arguments, currentDirectory: currentDirectory, environment: environment, standardInput: standardInput)
         guard result.status == 0 else {
             throw ReleaseToolError.processFailed(
                 path: executable.path,

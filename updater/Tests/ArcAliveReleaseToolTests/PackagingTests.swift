@@ -1,0 +1,165 @@
+import Foundation
+import Testing
+import ArcAliveUpdateCore
+@testable import ArcAliveReleaseTool
+
+@Test func enginePackageUsesWrapperZipAndWritesManifestMetadata() throws {
+    let root = try releaseTemporaryDirectory("engine-package")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let framework = try makeFakeFramework(root: root)
+    let output = root.appendingPathComponent("out", isDirectory: true)
+    let script = root.appendingPathComponent("check-engine.sh")
+    try Data("#!/bin/sh\nexit 0\n".utf8).write(to: script)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+    let arcBinary = root.appendingPathComponent("Arc")
+    try Data("fake arc".utf8).write(to: arcBinary)
+
+    let packager = AssetPackager(signatureVerification: .disabledForTests)
+    let result = try packager.packageEngine(EnginePackageOptions(
+        framework: framework,
+        outputDirectory: output,
+        serial: 2_026_112_601,
+        name: "159.0.8154.34-r2",
+        chromium: "159.0.8154.34",
+        architectures: ["arm64"],
+        minimumMacOS: "12.0",
+        runtimeMinimum: 12,
+        shellFormats: [2],
+        arcBuilds: [91540],
+        sameProfileAs: [2_026_111_901],
+        certificateSHA1: String(repeating: "c", count: 40),
+        checkEngineScript: script,
+        arcBinaries: [arcBinary]
+    ))
+
+    let actualZipSize = try ReleaseFileUtilities.fileSize(at: URL(fileURLWithPath: result.zipFile))
+    let actualZipSHA = try ReleaseFileUtilities.sha256File(at: URL(fileURLWithPath: result.zipFile))
+    releaseExpectEqual(result.size, actualZipSize)
+    releaseExpectEqual(result.sha256, actualZipSHA)
+    releaseExpectEqual(result.checks, [arcBinary.path])
+    let metadata = try jsonObject(at: URL(fileURLWithPath: result.metadataFile))
+    releaseExpectEqual((metadata["serial"] as? NSNumber)?.uint64Value, 2_026_112_601)
+    let asset = try releaseRequire(metadata["asset"] as? [String: Any])
+    releaseExpectEqual(asset["sha256"] as? String, result.sha256)
+    releaseExpectEqual(asset["tree_sha256"] as? String, result.treeSHA256)
+
+    let extracted = root.appendingPathComponent("extracted", isDirectory: true)
+    try FileManager.default.createDirectory(at: extracted, withIntermediateDirectories: true)
+    _ = try ReleaseProcessRunner.requireSuccess(URL(fileURLWithPath: "/usr/bin/ditto"), arguments: ["-x", "-k", "--noqtn", "--noacl", result.zipFile, extracted.path])
+    let entries = try FileManager.default.contentsOfDirectory(atPath: extracted.path)
+    releaseExpectEqual(entries, ["ArcCore.framework"])
+    let extractedFramework = extracted.appendingPathComponent("ArcCore.framework", isDirectory: true)
+    let extractedTreeHash = try FrameworkTreeHash.hash(rootAt: extractedFramework)
+    releaseExpectEqual(extractedTreeHash, result.treeSHA256)
+    releaseExpectTrue(FileManager.default.fileExists(atPath: extractedFramework.appendingPathComponent("Versions/A/Resources/Info.plist").path))
+
+    let secondOutput = root.appendingPathComponent("out-second", isDirectory: true)
+    let second = try packager.packageEngine(EnginePackageOptions(
+        framework: framework,
+        outputDirectory: secondOutput,
+        serial: 2_026_112_601,
+        name: "159.0.8154.34-r2",
+        chromium: "159.0.8154.34",
+        architectures: ["arm64"],
+        minimumMacOS: "12.0",
+        runtimeMinimum: 12,
+        shellFormats: [2],
+        arcBuilds: [91540],
+        sameProfileAs: [],
+        certificateSHA1: String(repeating: "c", count: 40)
+    ))
+    releaseExpectEqual(second.sha256, result.sha256)
+}
+
+@Test func runtimePackageWritesRootZipAndRejectsTestingHelpers() throws {
+    let root = try releaseTemporaryDirectory("runtime-package")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let keys = [Data(repeating: 1, count: 32).base64EncodedString(), Data(repeating: 2, count: 32).base64EncodedString()]
+    let payload = try makeFakeRuntimePayload(root: root, rootKeys: keys, testingMarker: nil)
+    let checkScript = URL(fileURLWithPath: "/Volumes/T9/projects/arc-keepalive-updater/updater/scripts/check-release-binary.sh")
+    let output = root.appendingPathComponent("out", isDirectory: true)
+
+    let packager = AssetPackager(signatureVerification: .disabledForTests)
+    let result = try packager.packageRuntime(RuntimePackageOptions(
+        payload: payload,
+        outputDirectory: output,
+        serial: 14,
+        version: "1.4.0",
+        shellFormats: [2],
+        certificateSHA1: String(repeating: "d", count: 40),
+        rootPublicKeys: keys,
+        checkReleaseBinaryScript: checkScript
+    ))
+    let metadata = try jsonObject(at: URL(fileURLWithPath: result.metadataFile))
+    releaseExpectEqual((metadata["serial"] as? NSNumber)?.uint64Value, 14)
+    releaseExpectEqual(metadata["version"] as? String, "1.4.0")
+
+    let extracted = root.appendingPathComponent("extracted-runtime", isDirectory: true)
+    try FileManager.default.createDirectory(at: extracted, withIntermediateDirectories: true)
+    _ = try ReleaseProcessRunner.requireSuccess(URL(fileURLWithPath: "/usr/bin/ditto"), arguments: ["-x", "-k", "--noqtn", "--noacl", result.zipFile, extracted.path])
+    releaseExpectTrue(FileManager.default.fileExists(atPath: extracted.appendingPathComponent("ArcKeepAlive.dylib").path))
+    releaseExpectTrue(FileManager.default.fileExists(atPath: extracted.appendingPathComponent("bin/arc-alive-update").path))
+    releaseExpectTrue(FileManager.default.fileExists(atPath: extracted.appendingPathComponent("runtime.json").path))
+    let extractedRuntimeTreeHash = try FrameworkTreeHash.hash(rootAt: extracted)
+    releaseExpectEqual(extractedRuntimeTreeHash, result.treeSHA256)
+
+    let badPayload = try makeFakeRuntimePayload(root: root.appendingPathComponent("bad", isDirectory: true), rootKeys: keys, testingMarker: "--test-skip-signature-verification")
+    releaseExpectThrows(try packager.packageRuntime(RuntimePackageOptions(
+        payload: badPayload,
+        outputDirectory: root.appendingPathComponent("bad-out", isDirectory: true),
+        serial: 14,
+        version: "1.4.0",
+        shellFormats: [2],
+        certificateSHA1: String(repeating: "d", count: 40),
+        rootPublicKeys: keys,
+        checkReleaseBinaryScript: checkScript
+    ))) { error in
+        releaseExpectTrue(String(describing: error).contains("test-build controls"))
+    }
+}
+
+@Test func runtimePackageRefusesMissingProductionAnchors() throws {
+    let root = try releaseTemporaryDirectory("runtime-anchors")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let keys = [Data(repeating: 1, count: 32).base64EncodedString(), Data(repeating: 2, count: 32).base64EncodedString()]
+    let payload = try makeFakeRuntimePayload(root: root, rootKeys: [keys[0]], testingMarker: nil)
+    let checkScript = URL(fileURLWithPath: "/Volumes/T9/projects/arc-keepalive-updater/updater/scripts/check-release-binary.sh")
+    releaseExpectThrows(try AssetPackager(signatureVerification: .disabledForTests).packageRuntime(RuntimePackageOptions(
+        payload: payload,
+        outputDirectory: root.appendingPathComponent("out", isDirectory: true),
+        serial: 14,
+        version: "1.4.0",
+        shellFormats: [2],
+        certificateSHA1: String(repeating: "d", count: 40),
+        rootPublicKeys: keys,
+        checkReleaseBinaryScript: checkScript
+    ))) { error in
+        releaseExpectTrue(String(describing: error).contains("production root anchors"))
+    }
+}
+
+func makeFakeFramework(root: URL) throws -> URL {
+    let framework = root.appendingPathComponent("ArcCore.framework", isDirectory: true)
+    let version = framework.appendingPathComponent("Versions/A", isDirectory: true)
+    try FileManager.default.createDirectory(at: version.appendingPathComponent("Resources"), withIntermediateDirectories: true)
+    try Data("fake engine\n".utf8).write(to: version.appendingPathComponent("ArcCore"))
+    try Data("fake plist\n".utf8).write(to: version.appendingPathComponent("Resources/Info.plist"))
+    try FileManager.default.createSymbolicLink(atPath: framework.appendingPathComponent("Versions/Current").path, withDestinationPath: "A")
+    try FileManager.default.createSymbolicLink(atPath: framework.appendingPathComponent("ArcCore").path, withDestinationPath: "Versions/Current/ArcCore")
+    try FileManager.default.createSymbolicLink(atPath: framework.appendingPathComponent("Resources").path, withDestinationPath: "Versions/Current/Resources")
+    return framework
+}
+
+func makeFakeRuntimePayload(root: URL, rootKeys: [String], testingMarker: String?) throws -> URL {
+    let payload = root.appendingPathComponent("payload", isDirectory: true)
+    try FileManager.default.createDirectory(at: payload.appendingPathComponent("bin"), withIntermediateDirectories: true)
+    try Data("fake dylib\n".utf8).write(to: payload.appendingPathComponent("ArcKeepAlive.dylib"))
+    var helper = "fake helper\n" + rootKeys.joined(separator: "\n") + "\n"
+    if let testingMarker {
+        helper += testingMarker + "\n"
+    }
+    try Data(helper.utf8).write(to: payload.appendingPathComponent("bin/arc-alive-update"))
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: payload.appendingPathComponent("bin/arc-alive-update").path)
+    try Data("#!/bin/sh\nexit 0\n".utf8).write(to: payload.appendingPathComponent("check-engine.sh"))
+    return payload
+}

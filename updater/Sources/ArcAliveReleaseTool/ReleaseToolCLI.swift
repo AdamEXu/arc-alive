@@ -10,7 +10,9 @@ public enum ArcAliveReleaseToolCLI {
         switch domain {
         case "keys":
             return try runKeys(arguments: rest)
-        case "package", "manifest", "notes", "publish":
+        case "package":
+            return try runPackage(arguments: rest)
+        case "manifest", "notes", "publish":
             throw ReleaseToolError.usage("\(domain) is not implemented yet\n\(usage())")
         case "help", "--help", "-h":
             return usage() + "\n"
@@ -93,13 +95,120 @@ public enum ArcAliveReleaseToolCLI {
         }
     }
 
+    static func runPackage(arguments: [String]) throws -> String {
+        guard let command = arguments.first else {
+            throw ReleaseToolError.usage("usage: arc-alive-release package engine|runtime ...")
+        }
+        let rest = Array(arguments.dropFirst())
+        switch command {
+        case "engine":
+            let options = try CLIParser.parse(
+                rest,
+                valueOptions: [
+                    "framework", "output-dir", "serial", "name", "chromium", "arch", "min-macos", "runtime-min",
+                    "shell-format", "arc-build", "same-profile-as", "cert-sha1", "asset-name", "metadata-output",
+                    "check-engine-script", "arc-binary"
+                ]
+            )
+            try CLIParser.requireNoPositional(options)
+            let shellFormats = try options.uint64List("shell-format").map(Int.init)
+            let arcBuilds = try options.uint64List("arc-build")
+            let package = try AssetPackager().packageEngine(EnginePackageOptions(
+                framework: try options.requiredURL("framework"),
+                outputDirectory: try options.requiredURL("output-dir"),
+                serial: try options.requiredUInt64("serial"),
+                name: try options.required("name"),
+                chromium: try options.required("chromium"),
+                architectures: options.stringList("arch").isEmpty ? [currentlyCompiledArchitecture()] : options.stringList("arch"),
+                minimumMacOS: try options.required("min-macos"),
+                runtimeMinimum: try options.requiredUInt64("runtime-min"),
+                shellFormats: shellFormats.isEmpty ? [2] : shellFormats,
+                arcBuilds: arcBuilds.isEmpty ? defaultArcBuilds : arcBuilds,
+                sameProfileAs: try options.uint64List("same-profile-as"),
+                certificateSHA1: try options.required("cert-sha1"),
+                assetName: options.value("asset-name"),
+                metadataOutput: options.url("metadata-output"),
+                checkEngineScript: options.url("check-engine-script"),
+                arcBinaries: options.allValues("arc-binary").map { URL(fileURLWithPath: $0) }
+            ))
+            return try packageOutput(package)
+        case "runtime":
+            let options = try CLIParser.parse(
+                rest,
+                valueOptions: [
+                    "payload", "output-dir", "serial", "version", "shell-format", "cert-sha1", "root-public-key",
+                    "check-script", "asset-name", "metadata-output"
+                ]
+            )
+            try CLIParser.requireNoPositional(options)
+            let shellFormats = try options.uint64List("shell-format").map(Int.init)
+            let checkScript = options.url("check-script") ?? defaultCheckReleaseBinaryScript()
+            guard let checkScript else {
+                throw ReleaseToolError.usage("missing required option --check-script")
+            }
+            let rootKeys = options.allValues("root-public-key")
+            let package = try AssetPackager().packageRuntime(RuntimePackageOptions(
+                payload: try options.requiredURL("payload"),
+                outputDirectory: try options.requiredURL("output-dir"),
+                serial: try options.requiredUInt64("serial"),
+                version: try options.required("version"),
+                shellFormats: shellFormats.isEmpty ? [2] : shellFormats,
+                certificateSHA1: try options.required("cert-sha1"),
+                rootPublicKeys: rootKeys,
+                checkReleaseBinaryScript: checkScript,
+                assetName: options.value("asset-name"),
+                metadataOutput: options.url("metadata-output")
+            ))
+            return try packageOutput(package)
+        default:
+            throw ReleaseToolError.usage("unknown package command \(command)")
+        }
+    }
+
+    static func packageOutput(_ package: PackageResult) throws -> String {
+        try ReleaseJSON.outputObject([
+            "ok": true,
+            "zip": package.zipFile,
+            "metadata": package.metadataFile,
+            "size": package.size,
+            "sha256": package.sha256,
+            "unpacked_size": package.unpackedSize,
+            "tree_sha256": package.treeSHA256,
+            "cert_sha1": package.certificateSHA1,
+            "checks": package.checks
+        ])
+    }
+
+    static func defaultCheckReleaseBinaryScript() -> URL? {
+        var current = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true).standardizedFileURL
+        while true {
+            let fromRepo = current.appendingPathComponent("updater/scripts/check-release-binary.sh")
+            if FileManager.default.isExecutableFile(atPath: fromRepo.path) { return fromRepo }
+            let fromUpdater = current.appendingPathComponent("scripts/check-release-binary.sh")
+            if FileManager.default.isExecutableFile(atPath: fromUpdater.path) { return fromUpdater }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path { return nil }
+            current = parent
+        }
+    }
+
+    static func currentlyCompiledArchitecture() -> String {
+        #if arch(arm64)
+        "arm64"
+        #else
+        "x86_64"
+        #endif
+    }
+
+    static let defaultArcBuilds: [UInt64] = [89123, 89666, 90280, 90370, 90755, 90936, 91305, 91404, 91442, 91540]
+
     static func usage() -> String {
         """
         usage: arc-alive-release <command> [options]
           keys generate --output DIR [--force]
           keys delegation --root-key FILE --release-key FILE [--version N | --bump-from FILE] [--lifetime-months 18] [--revoke KEYID] [--output FILE]
-          package engine ...
-          package runtime ...
+          package engine --framework DIR --output-dir DIR --serial N --name NAME --chromium V --min-macos V --runtime-min N --cert-sha1 HEX [options]
+          package runtime --payload DIR --output-dir DIR --serial N --version V --cert-sha1 HEX --root-public-key B64 --root-public-key B64 [options]
           manifest propose|sign|update|promote|hold ...
           notes render ...
           publish plan ...
