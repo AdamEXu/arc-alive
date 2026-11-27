@@ -2,6 +2,20 @@ import CryptoKit
 import Foundation
 import Darwin
 
+public struct UnpackedSizeCapExceeded: Error, Equatable, Sendable, CustomStringConvertible {
+    public let expected: UInt64
+    public let actual: UInt64
+
+    public init(expected: UInt64, actual: UInt64) {
+        self.expected = expected
+        self.actual = actual
+    }
+
+    public var description: String {
+        "unpacked size cap exceeded: expected at most \(expected), wrote \(actual)"
+    }
+}
+
 public enum FileUtilities {
     public static func sha256File(at url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
@@ -58,12 +72,70 @@ public enum FileUtilities {
         }
     }
 
-    public static func extractZip(_ archive: URL, into directory: URL) throws {
-        _ = try ProcessRunner.requireSuccess(
-            URL(fileURLWithPath: "/usr/bin/ditto"),
-            arguments: ["-x", "-k", "--noqtn", "--noacl", archive.path, directory.path]
-        )
+    public static func extractZip(_ archive: URL, into directory: URL, maximumUnpackedBytes: UInt64? = nil) throws {
+        let ditto = URL(fileURLWithPath: "/usr/bin/ditto")
+        let arguments = ["-x", "-k", "--noqtn", "--noacl", archive.path, directory.path]
+        if maximumUnpackedBytes == nil {
+            _ = try ProcessRunner.requireSuccess(ditto, arguments: arguments)
+        } else {
+            try runExtractionProcess(ditto, arguments: arguments, directory: directory, maximumUnpackedBytes: maximumUnpackedBytes)
+        }
         try sanitizeExtractedTree(at: directory)
+    }
+
+    private static func runExtractionProcess(_ executable: URL, arguments: [String], directory: URL, maximumUnpackedBytes: UInt64?) throws {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        let temporaryBase = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.temporaryDirectory
+        let temporary = temporaryBase.appendingPathComponent("arc-alive-extract-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let stdoutURL = temporary.appendingPathComponent("stdout")
+        let stderrURL = temporary.appendingPathComponent("stderr")
+        FileManager.default.createFile(atPath: stdoutURL.path, contents: nil)
+        FileManager.default.createFile(atPath: stderrURL.path, contents: nil)
+        let stdout = try FileHandle(forWritingTo: stdoutURL)
+        let stderr = try FileHandle(forWritingTo: stderrURL)
+        process.standardOutput = stdout
+        process.standardError = stderr
+        try process.run()
+
+        var exceededActual: UInt64?
+        while process.isRunning {
+            if let maximumUnpackedBytes,
+               let actual = try? directorySize(at: directory),
+               actual > maximumUnpackedBytes {
+                exceededActual = actual
+                process.terminate()
+                let deadline = Date().addingTimeInterval(1)
+                while process.isRunning && Date() < deadline {
+                    usleep(10_000)
+                }
+                if process.isRunning {
+                    kill(process.processIdentifier, SIGKILL)
+                }
+                break
+            }
+            usleep(50_000)
+        }
+        process.waitUntilExit()
+        try? stdout.close()
+        try? stderr.close()
+
+        if let maximumUnpackedBytes {
+            if let actual = exceededActual ?? (try? directorySize(at: directory)), actual > maximumUnpackedBytes {
+                throw UnpackedSizeCapExceeded(expected: maximumUnpackedBytes, actual: actual)
+            }
+        }
+        guard process.terminationStatus == 0 else {
+            let errData = try Data(contentsOf: stderrURL)
+            throw UpdaterError.processFailed(
+                path: executable.path,
+                status: process.terminationStatus,
+                stderr: String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
     }
 
     public static func sanitizeExtractedTree(at root: URL) throws {
@@ -148,9 +220,14 @@ public enum FileUtilities {
     public static func isMachO(at url: URL) -> Bool {
         guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]), data.count >= 4 else { return false }
         let magic = data.prefix(4)
-        return magic == Data([0xfe, 0xed, 0xfa, 0xcf]) ||
+        return magic == Data([0xfe, 0xed, 0xfa, 0xce]) ||
+            magic == Data([0xce, 0xfa, 0xed, 0xfe]) ||
+            magic == Data([0xfe, 0xed, 0xfa, 0xcf]) ||
             magic == Data([0xcf, 0xfa, 0xed, 0xfe]) ||
-            magic == Data([0xca, 0xfe, 0xba, 0xbe])
+            magic == Data([0xca, 0xfe, 0xba, 0xbe]) ||
+            magic == Data([0xbe, 0xba, 0xfe, 0xca]) ||
+            magic == Data([0xca, 0xfe, 0xba, 0xbf]) ||
+            magic == Data([0xbf, 0xba, 0xfe, 0xca])
     }
 
     public static func regularFiles(under url: URL) throws -> [URL] {

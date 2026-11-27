@@ -442,6 +442,9 @@ public final class UpdateCoordinator {
             throw error
         } catch let error as SimulatedCrash {
             throw error
+        } catch let error as UpdaterError {
+            if error.isOutOfSpace { throw error }
+            throw TransactionFailure(underlying: error)
         } catch {
             throw TransactionFailure(underlying: error)
         }
@@ -512,10 +515,8 @@ public final class UpdateCoordinator {
         try AtomicFileWriter.write(envelope, to: envelopeFile, mode: 0o600)
 
         var assets: [TransactionAsset] = []
-        var requiredSpace: UInt64 = 500 * 1024 * 1024
         if !FileManager.default.fileExists(atPath: layout.engineDirectory(serial: candidate.engine.serial).path) {
             let pin = AssetPin(asset: candidate.engine.asset)
-            requiredSpace += pin.size + pin.unpackedSize
             assets.append(TransactionAsset(
                 kind: .engine,
                 serial: candidate.engine.serial,
@@ -526,7 +527,6 @@ public final class UpdateCoordinator {
         }
         if !FileManager.default.fileExists(atPath: layout.runtimeDirectory(serial: candidate.runtime.serial).path) {
             let pin = AssetPin(asset: candidate.runtime.asset)
-            requiredSpace += pin.size + pin.unpackedSize
             assets.append(TransactionAsset(
                 kind: .runtime,
                 serial: candidate.runtime.serial,
@@ -535,10 +535,7 @@ public final class UpdateCoordinator {
                 extractDirectory: transactionDirectory.appendingPathComponent("extracted-runtime-\(candidate.runtime.serial)", isDirectory: true).path
             ))
         }
-        let availableCapacity = availableCapacityOverride ?? FileUtilities.volumeAvailableCapacity(at: layout.root)
-        guard availableCapacity >= requiredSpace else {
-            throw UpdaterError.notEnoughDiskSpace(required: requiredSpace, available: availableCapacity)
-        }
+        try ensureEnoughSpace(for: assets)
 
         let now = options.now()
         var transaction = UpdateTransaction(
@@ -576,6 +573,10 @@ public final class UpdateCoordinator {
     }
 
     private func processTransaction(state: inout UpdateState, transaction: inout UpdateTransaction) async throws -> CheckOutcome {
+        for asset in transaction.assets where !asset.extractionComplete {
+            try? FileUtilities.removeItemIfExists(at: URL(fileURLWithPath: asset.extractDirectory, isDirectory: true))
+        }
+        try ensureEnoughSpace(for: transaction.assets)
         let client = HTTPClient(options: options.http)
         let totalBytes = transaction.assets.reduce(UInt64(0)) { $0 + $1.pin.size }
         var initialBytes: [Int: UInt64] = [:]
@@ -654,7 +655,11 @@ public final class UpdateCoordinator {
                 let extractDirectory = URL(fileURLWithPath: asset.extractDirectory, isDirectory: true)
                 try FileUtilities.removeItemIfExists(at: extractDirectory)
                 try FileManager.default.createDirectory(at: extractDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                try FileUtilities.extractZip(URL(fileURLWithPath: asset.partFile), into: extractDirectory)
+                do {
+                    try FileUtilities.extractZip(URL(fileURLWithPath: asset.partFile), into: extractDirectory, maximumUnpackedBytes: asset.pin.unpackedSize)
+                } catch let error as UnpackedSizeCapExceeded {
+                    throw UpdaterError.unpackedSizeExceeded(kind: asset.kind, serial: asset.serial, expected: error.expected, actual: error.actual)
+                }
                 asset.extractionComplete = true
                 transaction.assets[index] = asset
                 try saveTransactionState(state: &state, transaction: &transaction)
@@ -707,6 +712,23 @@ public final class UpdateCoordinator {
             runtimeSerial: transaction.targetRuntimeSerial,
             generation: transaction.generation
         )
+    }
+
+    private func ensureEnoughSpace(for assets: [TransactionAsset]) throws {
+        var requiredSpace: UInt64 = 500 * 1024 * 1024
+        for asset in assets where !asset.installedInStore {
+            if !asset.downloadComplete {
+                let partSize = (try? FileUtilities.fileSize(at: URL(fileURLWithPath: asset.partFile))) ?? 0
+                requiredSpace += asset.pin.size - min(partSize, asset.pin.size)
+            }
+            if !asset.extractionComplete {
+                requiredSpace += asset.pin.unpackedSize
+            }
+        }
+        let availableCapacity = availableCapacityOverride ?? FileUtilities.volumeAvailableCapacity(at: layout.root)
+        guard availableCapacity >= requiredSpace else {
+            throw UpdaterError.notEnoughDiskSpace(required: requiredSpace, available: availableCapacity)
+        }
     }
 
     private func markAlreadyInstalledAsset(_ asset: inout TransactionAsset, finalDirectory: URL) -> Bool {

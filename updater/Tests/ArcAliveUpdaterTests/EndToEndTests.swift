@@ -23,14 +23,15 @@ struct EndToEndFixture {
         issuedOffset: TimeInterval = -3600,
         engineURLs: [String]? = nil,
         holds: [UInt64] = [],
-        engineAssetOverride: AssetFixture? = nil
+        engineAssetOverride: AssetFixture? = nil,
+        engineUnpackedSizeOverride: UInt64? = nil
     ) throws -> Data {
         let engineAsset = engineAssetOverride ?? self.engineAsset
         let engineAssetJSON = ManifestFactory.asset(
             urls: engineURLs ?? [server.url(interruptBytes == 0 ? "engine.zip" : "interrupt/engine.zip")],
             size: engineAsset.size,
             sha256: engineAsset.sha256,
-            unpackedSize: engineAsset.unpackedSize,
+            unpackedSize: engineUnpackedSizeOverride ?? engineAsset.unpackedSize,
             treeSHA256: engineAsset.treeSHA256,
             certificateSHA1: engineAsset.certificateSHA1
         )
@@ -232,6 +233,53 @@ final class EventCollector: @unchecked Sendable {
         let outcome = try await fixture.coordinator().check(manual: true)
         requireEqual(outcome.result, "no_update")
         requireEqual(outcome.reason, "quarantined")
+    }
+
+    @Test
+    func freeSpaceIsRecheckedWhenResumingDownload() async throws {
+        let fixture = try makeEndToEndFixture(name: "resume-space", interruptBytes: 1024)
+        defer { fixture.server.stop() }
+        do {
+            _ = try await fixture.coordinator().check(manual: true)
+            Issue.record("first interrupted download should fail")
+        } catch {
+        }
+        guard let partPath = try fixture.coordinator().status().transaction?.assets.first(where: { $0.kind == .engine })?.partFile else {
+            Issue.record("missing interrupted part file")
+            return
+        }
+        let partialSize = try FileUtilities.fileSize(at: URL(fileURLWithPath: partPath))
+
+        let coordinator = fixture.coordinator()
+        coordinator.availableCapacityOverride = 1
+        do {
+            _ = try await coordinator.check(manual: true)
+            Issue.record("resumed download should fail the free-space recheck")
+        } catch {
+            requireTrue(String(describing: error).contains("not enough disk space"), "unexpected error \(error)")
+        }
+        let sizeAfterFailure = try FileUtilities.fileSize(at: URL(fileURLWithPath: partPath))
+        requireEqual(sizeAfterFailure, partialSize)
+        let statusAfterFailure = try coordinator.status()
+        requireTrue(statusAfterFailure.transaction != nil)
+
+        let outcome = try await fixture.coordinator().check(manual: true)
+        requireEqual(outcome.result, "staged")
+    }
+
+    @Test
+    func engineExtractionCapIsEnforcedBeforeTreeVerification() async throws {
+        let fixture = try makeEndToEndFixture(name: "extraction-cap")
+        defer { fixture.server.stop() }
+        try fixture.writeManifest(fixture.manifestData(engineUnpackedSizeOverride: fixture.engineAsset.unpackedSize - 1))
+        do {
+            _ = try await fixture.coordinator().check(manual: true)
+            Issue.record("an engine over its unpacked size cap should fail")
+        } catch {
+            requireTrue(String(describing: error).contains("unpacked size cap exceeded"), "unexpected error \(error)")
+        }
+        let layout = StoreLayout(root: fixture.store)
+        requireTrue(!FileManager.default.fileExists(atPath: layout.engineDirectory(serial: 2_026_112_601).path))
     }
 
     @Test

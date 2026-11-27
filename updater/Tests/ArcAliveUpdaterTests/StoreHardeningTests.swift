@@ -216,6 +216,47 @@ private func lastResult(_ collector: EventCollector) -> [String: Any]? {
     }
 }
 
+struct ExtractionCapAndMachOTests {
+    @Test
+    func machODetectionCoversThinAndFat32And64BitMagics() throws {
+        let root = try makeTempDirectory("macho-magic")
+        let magics: [[UInt8]] = [
+            [0xfe, 0xed, 0xfa, 0xce], [0xce, 0xfa, 0xed, 0xfe],
+            [0xfe, 0xed, 0xfa, 0xcf], [0xcf, 0xfa, 0xed, 0xfe],
+            [0xca, 0xfe, 0xba, 0xbe], [0xbe, 0xba, 0xfe, 0xca],
+            [0xca, 0xfe, 0xba, 0xbf], [0xbf, 0xba, 0xfe, 0xca]
+        ]
+        for (index, magic) in magics.enumerated() {
+            let file = root.appendingPathComponent("magic-\(index)")
+            try Data(magic + [0, 0, 0, 0]).write(to: file)
+            requireTrue(FileUtilities.isMachO(at: file), "magic \(index) was not detected")
+        }
+        let text = root.appendingPathComponent("text")
+        try Data("not macho".utf8).write(to: text)
+        requireTrue(!FileUtilities.isMachO(at: text))
+    }
+
+    @Test
+    func extractionCapRejectsOversizedArchive() throws {
+        let root = try makeTempDirectory("extract-cap")
+        let payload = root.appendingPathComponent("payload", isDirectory: true)
+        try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: true)
+        try Data(repeating: 0, count: 2 * 1024 * 1024).write(to: payload.appendingPathComponent("large.bin"))
+        let zip = root.appendingPathComponent("large.zip")
+        try requireProcess("/usr/bin/ditto", ["-c", "-k", payload.path, zip.path])
+        let output = root.appendingPathComponent("output", isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        requireThrows(try FileUtilities.extractZip(zip, into: output, maximumUnpackedBytes: 1024 * 1024)) { error in
+            guard let cap = error as? UnpackedSizeCapExceeded else {
+                Issue.record("unexpected error \(error)")
+                return
+            }
+            requireEqual(cap.expected, 1024 * 1024)
+            requireTrue(cap.actual > cap.expected)
+        }
+    }
+}
+
 struct ExtractionSanitizerTests {
     @Test
     func symlinkContainmentIsLexical() {
