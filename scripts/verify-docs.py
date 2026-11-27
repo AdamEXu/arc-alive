@@ -403,7 +403,7 @@ def verify_docs(args):
             "notes_file": notes_path,
             "manifest_expires": format_time(manifest_expires),
             "manifest_days_remaining": round(manifest_days, 2),
-            "manifest_expiry_reminder": manifest_days < 14,
+            "manifest_expiry_reminder": manifest_days < 30,
             "delegation_expires": format_time(delegation_expiry),
             "delegation_days_remaining": round(delegation_days, 2),
             "delegation_expiry_reminder": delegation_days < 120,
