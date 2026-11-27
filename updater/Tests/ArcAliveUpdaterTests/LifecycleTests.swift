@@ -315,6 +315,20 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         requireEqual(cleanExitState.cleanExit, false)
     }
 
+
+    @Test
+    func checkDuringProbationIsBusyAndDoesNotEraseLifecycleState() async throws {
+        let fixture = try makeLifecycleFixture(name: "u5-check-probation")
+        _ = try activateFixture(fixture)
+        let coordinator = UpdateCoordinator(storeRoot: fixture.store, options: UpdaterOptions(manifestURLs: ["http://127.0.0.1:1/unused.json"]))
+        let outcome = try await coordinator.check(manual: true)
+        requireEqual(outcome.result, "busy")
+        requireEqual(outcome.state, "probation")
+        let state = try StateStore.loadState(layout: fixture.layout)
+        requireEqual(state.phase, .probation)
+        requireTrue(state.activation != nil)
+    }
+
     @Test
     func cleanupPrunesOnlyUnreferencedStoreContent() throws {
         let fixture = try makeLifecycleFixture(name: "u5-cleanup")

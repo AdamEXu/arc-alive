@@ -228,6 +228,9 @@ public final class UpdateCoordinator {
 
     private func performCheck(manual: Bool, noStage: Bool, metadata: StoreMetadata) async throws -> CheckOutcome {
         var state = try StateStore.loadState(layout: layout)
+        if state.phase == .activating || state.phase == .probation || state.phase == .rollingBack {
+            return CheckOutcome(result: "busy", state: state.phase, generation: state.stagedGeneration, reason: "busy", error: "update lifecycle is \(state.phase.rawValue)", ok: false)
+        }
         if let transaction = state.transaction, !transactionIsInsideStaging(transaction) {
             options.logger?.log("transaction_dropped", transaction: transaction.id, details: ["reason": "paths outside staging"])
             state.transaction = nil
