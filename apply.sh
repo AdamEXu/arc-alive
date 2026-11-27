@@ -91,6 +91,8 @@ format: 1
 engine: $([ -n "$ENGINE" ] && echo replacement || echo official)
 EOF2
 xattr -cr "$DEST" 2>/dev/null || true
+icon_name="$(printf 'Icon\r')"
+rm -f "$DEST/$icon_name"
 rm -f "$DEST/Contents/embedded.provisionprofile"
 
 echo "[*] Injecting $DYLIB_NAME"

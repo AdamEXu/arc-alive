@@ -35,3 +35,4 @@ void KAInstallAccountControls(void);
 void KAInstallFirestore(void);
 void KAInstallFlags(void);
 void KAInstallUpdates(void);
+void KAInstallBundleHygiene(void);

@@ -129,12 +129,27 @@ validate_stock_app() {
   sum="$(shasum -a 256 "$app/Contents/MacOS/Arc" 2>/dev/null | awk '{print $1}')"
   [ "$sum" = "$expected" ] || { CHECK_REASON="its Arc executable has been changed or is not the untouched official build"; return 1; }
   local requirement='anchor apple generic and identifier "company.thebrowser.Browser" and certificate leaf[subject.OU] = S6N382Y83G'
-  if ! codesign --verify --deep --strict -R="$requirement" "$app" >/dev/null 2>&1; then
-    # Finder metadata added after installation is outside the sealed bundle but
-    # makes --strict fail; the deep check still validates every sealed resource.
-    codesign --verify --deep -R="$requirement" "$app" >/dev/null 2>&1 || { CHECK_REASON="its The Browser Company code signature is not intact"; return 1; }
+  if codesign --verify --deep --strict -R="$requirement" "$app" >/dev/null 2>&1; then
+    return 0
   fi
-  return 0
+
+  # Arc can add an unsealed Icon\r file when it applies its custom app icon.
+  # Only that exact file is tolerated, and only by checking a temporary copy.
+  local icon_name check_tmp
+  icon_name="$(printf 'Icon\r')"
+  if [ -e "$app/$icon_name" ]; then
+    check_tmp="$(mktemp -d "${TMPDIR:-/tmp}/arc-alive-stock-check.XXXXXX")" || { CHECK_REASON="there was not enough temporary space to verify its signature"; return 1; }
+    if ditto "$app" "$check_tmp/Arc.app" >/dev/null 2>&1; then
+      rm -f "$check_tmp/Arc.app/$icon_name"
+      if codesign --verify --deep --strict -R="$requirement" "$check_tmp/Arc.app" >/dev/null 2>&1; then
+        rm -rf "$check_tmp"
+        return 0
+      fi
+    fi
+    rm -rf "$check_tmp"
+  fi
+  CHECK_REASON="its The Browser Company code signature is not intact"
+  return 1
 }
 
 validate_pinned_app() {

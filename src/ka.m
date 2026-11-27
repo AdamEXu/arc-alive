@@ -113,6 +113,7 @@ __attribute__((constructor)) static void KAInit(void) {
         KAInstallFirestore();
         KAInstallFlags();
         KAInstallUpdates();
+        KAInstallBundleHygiene();
         KALog(@"installed (config: %@)", KAConfigPath());
     }
 }
