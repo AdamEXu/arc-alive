@@ -17,6 +17,27 @@ usage() {
 [ -f "$SEED_MANIFEST" ] || usage
 [ -f "$RUNTIME_ZIP" ] || usage
 
+echo "[*] Checking the runtime zip against the seed manifest"
+python3 -I - "$SEED_MANIFEST" "$RUNTIME_ZIP" <<'PY' || exit 1
+import base64, hashlib, json, os, sys
+envelope_path, zip_path = sys.argv[1], sys.argv[2]
+try:
+    envelope = json.load(open(envelope_path, "rb"))
+    payload = json.loads(base64.b64decode(envelope["payload"], validate=True))
+    serial = payload["release"]["runtime"]
+    asset = next(entry["asset"] for entry in payload["runtimes"] if entry["serial"] == serial)
+except Exception as error:
+    sys.exit(f"error: {envelope_path} is not a signed manifest envelope naming a runtime: {error}")
+digest = hashlib.sha256()
+with open(zip_path, "rb") as handle:
+    for block in iter(lambda: handle.read(1 << 20), b""):
+        digest.update(block)
+size = os.path.getsize(zip_path)
+if size != asset["size"] or digest.hexdigest() != asset["sha256"]:
+    sys.exit(f"error: {zip_path} is not runtime {serial} of the seed manifest "
+             f"(size {size}, sha256 {digest.hexdigest()}; manifest has {asset['size']}, {asset['sha256']})")
+PY
+
 echo "[*] Assembling installer folder"
 rm -rf "$STAGE"
 mkdir -p "$FOLDER"
@@ -31,6 +52,8 @@ for required in apply.sh check-engine.sh signing-identity.sh config.default.json
   ArcKeepAlive.dylib runtime.json bin/arc-alive-update store-root.txt bin/inject bin/macho-scan bin/keychain-grant bin/app-swap; do
   [ -e "$FOLDER/Payload/$required" ] || { echo "error: $RUNTIME_ZIP has no $required" >&2; exit 1; }
 done
+"$ROOT/updater/scripts/check-release-binary.sh" "$FOLDER/Payload/bin/arc-alive-update"
+"$ROOT/updater/scripts/check-release-binary.sh" "$FOLDER/Payload/ArcKeepAlive.dylib"
 xattr -cr "$FOLDER" 2>/dev/null || true
 if [ -n "${STAGE_ONLY:-}" ]; then
   echo "[*] Staged: $FOLDER"
