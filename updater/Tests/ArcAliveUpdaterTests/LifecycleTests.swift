@@ -178,6 +178,35 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     }
 
     @Test
+    func activationWaitsForLeftoverHelpersStartedThroughTheShell() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-activate-leftovers")
+        try stageGenerationTwo(fixture: fixture)
+        let app = fixture.root.appendingPathComponent("Shell Arc.app", isDirectory: true)
+        let helper = app.appendingPathComponent("Contents/Frameworks/ArcCore.framework/Helpers/Arc Helper")
+        try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: helper)
+        let leftover = Process()
+        leftover.executableURL = helper
+        leftover.arguments = ["0.6"]
+        try leftover.run()
+        defer {
+            if leftover.isRunning { leftover.terminate() }
+            leftover.waitUntilExit()
+        }
+        let lifecycle = UpdateLifecycle(storeRoot: fixture.store, options: LifecycleOptions(
+            profileDirectory: fixture.profile,
+            userStateFile: fixture.userStateFile,
+            backupRoot: fixture.backupRoot,
+            arcApplication: app
+        ))
+        let started = Date()
+        let output = try lifecycle.activate()
+        requireEqual(output.result, "activated")
+        requireTrue(Date().timeIntervalSince(started) >= 0.4)
+        requireTrue(!leftover.isRunning)
+    }
+
+    @Test
     func activationRefusesGenerationWithoutExternalFrameworkCapability() throws {
         let fixture = try makeLifecycleFixture(name: "u5-capability", targetCapable: false)
         try stageGenerationTwo(fixture: fixture)

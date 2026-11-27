@@ -1040,11 +1040,13 @@ public final class UpdateLifecycle {
         let generationPath = layout.generationDirectory(generation).resolvingSymlinksInPath().path
         guard let metadata = try? StateStore.loadGenerationMetadata(at: layout.generationDirectory(generation).appendingPathComponent("generation.json")) else { return }
         let enginePath = layout.engineDirectory(serial: metadata.engineSerial).path
+        // Engine helpers started through the shell report paths inside the app, not inside the store.
+        let shellPath = options.arcApplication.standardizedFileURL.path + "/Contents/"
         let deadline = options.now().addingTimeInterval(10)
         while options.now() < deadline {
             let result = try? ProcessRunner.run(URL(fileURLWithPath: "/bin/ps"), arguments: ["-axo", "pid=,comm="], timeout: 2)
             let matches = result?.stdout.split(separator: "\n").contains { line in
-                line.contains(generationPath) || line.contains(enginePath)
+                line.contains(generationPath) || line.contains(enginePath) || line.contains(shellPath)
             } ?? false
             if !matches { return }
             usleep(200_000)
