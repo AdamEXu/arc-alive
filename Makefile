@@ -46,4 +46,16 @@ build/config_default.h: config.default.json
 clean:
 	rm -rf build
 
-.PHONY: all clean
+
+build/ArcKeepAlive-testing.dylib: $(SRC) src/ka.h build/config_default.h build/store_root.h
+	@mkdir -p build
+	clang $(ARCHS) $(CFLAGS) -DKA_UPDATE_GATE_TESTING=1 $(LDFLAGS) -o $@ $(SRC)
+
+testing-runtime: build/ArcKeepAlive-testing.dylib build/store_root.h
+	./scripts/render-store-root.sh
+	DEVELOPER_DIR="$${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" swift build -c release --package-path updater --build-path updater/.build-testing -Xswiftc -DTESTING --product arc-alive-update
+	@mkdir -p build/testing
+	cp updater/.build-testing/release/arc-alive-update build/testing/arc-alive-update
+	cp build/ArcKeepAlive-testing.dylib build/testing/ArcKeepAlive.dylib
+
+.PHONY: all clean testing-runtime

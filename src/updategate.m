@@ -49,6 +49,7 @@ static CFUserNotificationRef gProgressNotice;
 #ifdef KA_UPDATE_GATE_TESTING
 static NSString *gTestStoreRoot;
 static NSString *gTestUserStateFile;
+static NSString *gTestHelperPath;
 static BOOL gTestExecDisabled = YES;
 static NSMutableArray *gTestNotices;
 static NSMutableArray *gTestClearedRelaunchKeys;
@@ -68,6 +69,10 @@ NSArray *KAUpdateGateTestProgressEvents(void) {
 
 void KAUpdateGateTestSetStoreRoot(NSString *root) {
     gTestStoreRoot = [root copy];
+}
+
+void KAUpdateGateTestSetHelperPath(NSString *path) {
+    gTestHelperPath = [path copy];
 }
 
 void KAUpdateGateTestSetUserStateFile(NSString *path) {
@@ -183,6 +188,11 @@ static NSString *KAUpdateBackupRoot(void) {
 }
 
 static NSString *KAUpdateHelperPath(NSString *root) {
+#ifdef KA_UPDATE_GATE_TESTING
+    if (gTestHelperPath) return gTestHelperPath;
+    NSString *environmentPath = NSProcessInfo.processInfo.environment[@"ARC_ALIVE_UPDATE_TEST_HELPER"];
+    if (environmentPath.length) return environmentPath;
+#endif
     return [root stringByAppendingPathComponent:@"Active/Runtime/bin/arc-alive-update"];
 }
 
@@ -389,6 +399,13 @@ static NSArray *KAUpdateHelperArguments(NSArray *command, NSString *root) {
                                       @"--backup-root", KAUpdateBackupRoot() ]];
     NSString *executable = KAUpdateCurrentExecutablePath();
     if (executable) [arguments addObjectsFromArray:@[ @"--arc-binary", executable ]];
+#ifdef KA_UPDATE_GATE_TESTING
+    NSDictionary *environment = NSProcessInfo.processInfo.environment;
+    NSString *rootKeys = environment[@"ARC_ALIVE_UPDATE_TEST_ROOT_KEYS"];
+    if (rootKeys.length) {
+        [arguments addObjectsFromArray:@[ @"--allow-insecure-localhost", @"--test-root-keys", rootKeys ]];
+    }
+#endif
     return arguments;
 }
 

@@ -38,6 +38,7 @@ int main(int argc, char **argv) {
         NSString *reportPath = @(argv[4]);
         KAUpdateGateTestSetStoreRoot(store);
         KAUpdateGateTestSetUserStateFile(userState);
+        if (getenv("KA_TEST_HELPER_PATH")) KAUpdateGateTestSetHelperPath(@(getenv("KA_TEST_HELPER_PATH")));
         KAUpdateGateTestSetTiming(0.05, 0.05, 0.05, 0.01, 0.1);
         const char *timeout = getenv("KA_TEST_HELPER_TIMEOUT");
         if (timeout) KAUpdateGateTestSetHelperTimeouts(atof(timeout), atof(timeout), atof(timeout), 0.2);
