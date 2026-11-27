@@ -614,7 +614,6 @@ public final class UpdateLifecycle {
         if !restore.currentMovedAside {
             if FileManager.default.fileExists(atPath: profileURL.path) {
                 try FileManager.default.moveItem(at: profileURL, to: asideURL)
-            } else if !FileManager.default.fileExists(atPath: asideURL.path) {
             }
             restore.currentMovedAside = true
             userState.profileRestore = restore
