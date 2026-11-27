@@ -91,6 +91,16 @@ func makeLifecycleFixture(name: String, targetCapable: Bool = true) throws -> Li
     return fixture
 }
 
+func restoreGenerationTwoArtifacts(_ fixture: LifecycleFixture) throws {
+    let framework = fixture.layout.engineDirectory(serial: 1001).appendingPathComponent("ArcCore.framework/Versions/A/Resources", isDirectory: true)
+    try FileManager.default.createDirectory(at: framework, withIntermediateDirectories: true)
+    let plist: [String: Any] = ["ArcAliveExternalFramework": true]
+    try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: framework.appendingPathComponent("Info.plist"))
+    try Data("engine".utf8).write(to: framework.deletingLastPathComponent().appendingPathComponent("ArcCore"))
+    try FileManager.default.createDirectory(at: fixture.layout.runtimeDirectory(serial: 14), withIntermediateDirectories: true)
+    try Data("runtime".utf8).write(to: fixture.layout.runtimeDirectory(serial: 14).appendingPathComponent("runtime.txt"))
+}
+
 func stageGenerationTwo(fixture: LifecycleFixture) throws {
     var state = UpdateState()
     state.phase = .staged
@@ -335,6 +345,7 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         let asides = { ((try? FileManager.default.contentsOfDirectory(atPath: fixture.root.path)) ?? []).filter { $0.hasPrefix("Arc profile from failed update ") } }
         requireEqual(asides().count, 1)
 
+        try restoreGenerationTwoArtifacts(fixture)
         let next = try activateFixture(fixture)
         let backup = try next.backupProfile()
         requireEqual(backup.result, "created")
@@ -614,6 +625,11 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         requireEqual(output.result, "rolled_back")
         requireEqual(opens, 2)
         try requireActive(fixture.layout, "Generations/1")
+        let layout = fixture.layout
+        requireTrue(!FileManager.default.fileExists(atPath: layout.engineDirectory(serial: 1001).path))
+        requireTrue(!FileManager.default.fileExists(atPath: layout.runtimeDirectory(serial: 14).path))
+        requireTrue(FileManager.default.fileExists(atPath: layout.engineDirectory(serial: 1000).path))
+        requireTrue(FileManager.default.fileExists(atPath: layout.runtimeDirectory(serial: 13).path))
     }
 
     @Test

@@ -740,12 +740,7 @@ public final class UpdateLifecycle {
         state.lastResult = "rollback"
         state.lastError = nil
         try StateStore.saveState(state, layout: layout)
-        if let activation, activation.fromEngineSerial != targetMetadata.engineSerial {
-            try removeStoreDirectory(layout.engineDirectory(serial: activation.fromEngineSerial), parent: layout.enginesDirectory)
-        }
-        if let activation, activation.fromRuntimeSerial != targetMetadata.runtimeSerial {
-            try removeStoreDirectory(layout.runtimeDirectory(serial: activation.fromRuntimeSerial), parent: layout.runtimesDirectory)
-        }
+        try removeRolledBackArtifacts(generation: rollback.fromGeneration, state: state)
         try removeUnmanagedBackups(referencedPath: nil)
         options.logger?.log("rollback_completed", details: ["from": String(rollback.fromGeneration), "to": String(rollback.toGeneration), "reason": rollback.reason])
     }
@@ -944,6 +939,33 @@ public final class UpdateLifecycle {
             }
         }
         return (removedGenerations.sorted(), removedEngines.sorted(), removedRuntimes.sorted())
+    }
+
+    /// The failed generation's folder stays until the next commit prunes it: new generation numbers are
+    /// the highest existing one plus one, and a reused number would look like the failed activation again.
+    private func removeRolledBackArtifacts(generation: Int, state: UpdateState) throws {
+        guard try requiredActiveGenerationNumber() != generation, state.stagedGeneration != generation else { return }
+        let metadataURL = layout.generationDirectory(generation).appendingPathComponent("generation.json")
+        guard let failed = try? StateStore.loadGenerationMetadata(at: metadataURL) else { return }
+        var referencedEngines = Set<UInt64>()
+        var referencedRuntimes = Set<UInt64>()
+        if let transaction = state.transaction {
+            referencedEngines.insert(transaction.targetEngineSerial)
+            referencedRuntimes.insert(transaction.targetRuntimeSerial)
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: layout.generationsDirectory.path)
+        for name in names where Int(name) != nil && Int(name) != generation {
+            let url = layout.generationsDirectory.appendingPathComponent(name).appendingPathComponent("generation.json")
+            guard let metadata = try? StateStore.loadGenerationMetadata(at: url) else { return }
+            referencedEngines.insert(metadata.engineSerial)
+            referencedRuntimes.insert(metadata.runtimeSerial)
+        }
+        if !referencedEngines.contains(failed.engineSerial) {
+            try removeStoreDirectory(layout.engineDirectory(serial: failed.engineSerial), parent: layout.enginesDirectory)
+        }
+        if !referencedRuntimes.contains(failed.runtimeSerial) {
+            try removeStoreDirectory(layout.runtimeDirectory(serial: failed.runtimeSerial), parent: layout.runtimesDirectory)
+        }
     }
 
     private func removeStoreDirectory(_ url: URL, parent: URL) throws {
