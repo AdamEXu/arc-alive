@@ -24,7 +24,10 @@ struct LifecycleFixture {
             processExists: processExists,
             findArcProcess: findArcProcess,
             relaunchAppearanceTimeout: 0.05,
-            supervisorHandoffTimeout: 0.3
+            supervisorHandoffTimeout: 0.3,
+            relaunchRetryDelays: [0.01, 0.02],
+            relaunchRetryTimeout: 0.06,
+            stableLaunchInterval: 0.08
         ))
     }
 }
@@ -551,6 +554,134 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     @Test
     func missingRelaunchGraceOutlastsASlowLaunch() {
         requireTrue(LifecycleOptions().relaunchAppearanceTimeout >= 10)
+    }
+
+    @Test
+    func superviseRetriesFailedRelaunchAndClearsTheDeathWhenAllFail() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-supervise-relaunch-fails")
+        _ = try activateFixture(fixture)
+        let log = fixture.root.appendingPathComponent("update.log")
+        var opens = 0
+        let lifecycle = UpdateLifecycle(storeRoot: fixture.store, options: LifecycleOptions(
+            logger: UpdateLogger(file: log),
+            profileDirectory: fixture.profile,
+            userStateFile: fixture.userStateFile,
+            backupRoot: fixture.backupRoot,
+            pollInterval: 0.01,
+            openArc: {
+                opens += 1
+                throw POSIXError(.ECONNABORTED)
+            },
+            processExists: { _ in false },
+            findArcProcess: { _ in nil },
+            relaunchAppearanceTimeout: 0.02,
+            relaunchRetryDelays: [0.01, 0.02],
+            relaunchRetryTimeout: 0.06
+        ))
+        let output = try lifecycle.supervise(pid: 123)
+        requireEqual(output.result, "relaunch_failed")
+        requireTrue(opens >= 3)
+        let state = try StateStore.loadState(layout: fixture.layout)
+        requireEqual(state.phase, .probation)
+        requireEqual(state.activation?.launchCrashes, 0)
+        try requireActive(fixture.layout, "Generations/2")
+        let text = String(decoding: try Data(contentsOf: log), as: UTF8.self)
+        requireTrue(text.contains("probation_relaunch_attempt"))
+        requireTrue(text.contains("outcome=failed"))
+        requireTrue(text.contains("probation_relaunch_failed"))
+        requireTrue(!text.contains("rollback_started"))
+    }
+
+    @Test
+    func superviseRelaunchRetryCanSucceed() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-supervise-relaunch-retry")
+        _ = try activateFixture(fixture)
+        var opens = 0
+        let output = try fixture.lifecycle(openArc: {
+            opens += 1
+            if opens == 1 { throw POSIXError(.ECONNABORTED) }
+        }, processExists: { pid in
+            if pid == 124 {
+                try? UserStateStore.update(at: fixture.userStateFile) { $0.cleanExit = true }
+            }
+            return false
+        }, findArcProcess: { _ in opens >= 2 ? 124 : nil }).supervise(pid: 123)
+        requireEqual(output.result, "clean_exit")
+        requireEqual(opens, 2)
+        let state = try StateStore.loadState(layout: fixture.layout)
+        requireEqual(state.phase, .probation)
+        requireEqual(state.activation?.launchCrashes, 0)
+    }
+
+    @Test
+    func superviseResetsCrashCountAfterAStableLaunch() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-supervise-stable-reset")
+        _ = try activateFixture(fixture)
+        var state = try StateStore.loadState(layout: fixture.layout)
+        state.activation?.launchCrashes = 1
+        try StateStore.saveState(state, layout: fixture.layout)
+        let log = fixture.root.appendingPathComponent("update.log")
+        let started = Date()
+        let lifecycle = UpdateLifecycle(storeRoot: fixture.store, options: LifecycleOptions(
+            logger: UpdateLogger(file: log),
+            profileDirectory: fixture.profile,
+            userStateFile: fixture.userStateFile,
+            backupRoot: fixture.backupRoot,
+            pollInterval: 0.01,
+            openArc: {},
+            processExists: { _ in
+                if Date().timeIntervalSince(started) < 0.12 { return true }
+                try? UserStateStore.update(at: fixture.userStateFile) { $0.cleanExit = true }
+                return false
+            },
+            findArcProcess: { _ in nil },
+            stableLaunchInterval: 0.05
+        ))
+        let output = try lifecycle.supervise(pid: 123)
+        requireEqual(output.result, "clean_exit")
+        state = try StateStore.loadState(layout: fixture.layout)
+        requireEqual(state.activation?.launchCrashes, 0)
+        let text = String(decoding: try Data(contentsOf: log), as: UTF8.self)
+        requireTrue(text.contains("reason=launch_stable"))
+    }
+
+    @Test
+    func superviseFallsBackToPosixSpawnWhenOpenFails() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-supervise-posix-fallback")
+        _ = try activateFixture(fixture)
+        let app = fixture.root.appendingPathComponent("Fake Arc.app", isDirectory: true)
+        let executable = app.appendingPathComponent("Contents/MacOS/Arc")
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let source = fixture.root.appendingPathComponent("pause.c")
+        try Data("#include <unistd.h>\nint main(void) { usleep(500000); return 0; }\n".utf8).write(to: source)
+        try requireProcess("/usr/bin/clang", [source.path, "-o", executable.path])
+        let fakeOpen = fixture.root.appendingPathComponent("fake-open")
+        try Data("#!/bin/sh\nexit 1\n".utf8).write(to: fakeOpen)
+        chmod(fakeOpen.path, 0o755)
+        let log = fixture.root.appendingPathComponent("update.log")
+        let lifecycle = UpdateLifecycle(storeRoot: fixture.store, options: LifecycleOptions(
+            logger: UpdateLogger(file: log),
+            profileDirectory: fixture.profile,
+            userStateFile: fixture.userStateFile,
+            backupRoot: fixture.backupRoot,
+            arcApplication: app,
+            openExecutable: fakeOpen,
+            pollInterval: 0.01,
+            processExists: { pid in
+                if pid != 123 {
+                    try? UserStateStore.update(at: fixture.userStateFile) { $0.cleanExit = true }
+                }
+                return false
+            },
+            relaunchAppearanceTimeout: 0.8,
+            relaunchRetryDelays: [0.01],
+            relaunchRetryTimeout: 0.5
+        ))
+        let output = try lifecycle.supervise(pid: 123)
+        requireEqual(output.result, "clean_exit")
+        let text = String(decoding: try Data(contentsOf: log), as: UTF8.self)
+        requireTrue(text.contains("method=posix_spawn"))
+        requireTrue(text.contains("outcome=found"))
     }
 
     @Test

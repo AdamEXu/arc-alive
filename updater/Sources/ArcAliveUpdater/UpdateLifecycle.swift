@@ -18,6 +18,9 @@ public struct LifecycleOptions {
     public var findArcProcess: ((Int32) -> Int32?)?
     public var relaunchAppearanceTimeout: TimeInterval
     public var supervisorHandoffTimeout: TimeInterval
+    public var relaunchRetryDelays: [TimeInterval]
+    public var relaunchRetryTimeout: TimeInterval
+    public var stableLaunchInterval: TimeInterval
 
     public init(
         logger: UpdateLogger? = nil,
@@ -35,7 +38,10 @@ public struct LifecycleOptions {
         availableCapacity: ((URL) -> UInt64)? = nil,
         findArcProcess: ((Int32) -> Int32?)? = nil,
         relaunchAppearanceTimeout: TimeInterval = 15,
-        supervisorHandoffTimeout: TimeInterval = 60
+        supervisorHandoffTimeout: TimeInterval = 60,
+        relaunchRetryDelays: [TimeInterval] = [0.5, 1, 2, 4, 4, 4, 4, 4, 4],
+        relaunchRetryTimeout: TimeInterval = 30,
+        stableLaunchInterval: TimeInterval = 15
     ) {
         self.logger = logger
         self.now = now
@@ -53,6 +59,9 @@ public struct LifecycleOptions {
         self.findArcProcess = findArcProcess
         self.relaunchAppearanceTimeout = relaunchAppearanceTimeout
         self.supervisorHandoffTimeout = supervisorHandoffTimeout
+        self.relaunchRetryDelays = relaunchRetryDelays
+        self.relaunchRetryTimeout = relaunchRetryTimeout
+        self.stableLaunchInterval = stableLaunchInterval
     }
 }
 
@@ -399,6 +408,7 @@ public final class UpdateLifecycle {
         return try withExtendedLifetime(supervisorLock) {
             try UserStateStore.update(at: options.userStateFile) { $0.cleanExit = false }
             var supervised: Int32? = pid
+            var supervisedSince = options.now()
             while true {
                 if let supervised {
                     while processExists(supervised) {
@@ -409,6 +419,10 @@ public final class UpdateLifecycle {
                         if activation.commitStartedAt != nil {
                             return LifecycleOutput(command: "supervise", result: "commit_in_progress", state: state.phase, generation: activation.toGeneration)
                         }
+                        if activation.launchCrashes > 0,
+                           options.now().timeIntervalSince(supervisedSince) >= options.stableLaunchInterval {
+                            try resetProbationLaunchCrashes(reason: "launch_stable")
+                        }
                         usleep(useconds_t(max(0.01, options.pollInterval) * 1_000_000))
                     }
                 }
@@ -418,6 +432,7 @@ public final class UpdateLifecycle {
                     return userState.cleanExit
                 }
                 if exitedCleanly {
+                    try resetProbationLaunchCrashes(reason: "clean_exit")
                     return LifecycleOutput(command: "supervise", result: "clean_exit", state: .probation)
                 }
                 if let previous = supervised, let survivor = arcProcess(excluding: previous) {
@@ -425,6 +440,7 @@ public final class UpdateLifecycle {
                     options.logger?.log("probation_supervision_moved", details: ["from": String(previous), "to": String(survivor)])
                     try writeSupervisedPID(survivor)
                     supervised = survivor
+                    supervisedSince = options.now()
                     continue
                 }
 
@@ -432,17 +448,27 @@ public final class UpdateLifecycle {
                 case .finished(let output):
                     return output
                 case .relaunch:
-                    if let next = try reopenArcAndFindIt(excluding: supervised ?? pid) {
+                    switch try reopenArcAndFindIt(excluding: supervised ?? pid) {
+                    case .found(let next):
                         try writeSupervisedPID(next)
                         supervised = next
+                        supervisedSince = options.now()
                         continue
+                    case .startedWithoutProcess:
+                        if (try? RunLock(layout: layout, mode: .exclusive)) == nil {
+                            options.logger?.log("probation_relaunch_unidentified", details: ["reason": "an Arc holds the run lock"])
+                            return LifecycleOutput(command: "supervise", result: "handed_off", state: .probation)
+                        }
+                        options.logger?.log("probation_relaunch_not_seen", details: [:])
+                        supervised = nil
+                    case .failed:
+                        if (try? RunLock(layout: layout, mode: .exclusive)) == nil {
+                            options.logger?.log("probation_relaunch_unidentified", details: ["reason": "an Arc holds the run lock"])
+                            return LifecycleOutput(command: "supervise", result: "handed_off", state: .probation)
+                        }
+                        try resetProbationLaunchCrashes(reason: "relaunch_failed")
+                        return LifecycleOutput(command: "supervise", result: "relaunch_failed", state: .probation)
                     }
-                    if (try? RunLock(layout: layout, mode: .exclusive)) == nil {
-                        options.logger?.log("probation_relaunch_unidentified", details: ["reason": "an Arc holds the run lock"])
-                        return LifecycleOutput(command: "supervise", result: "handed_off", state: .probation)
-                    }
-                    options.logger?.log("probation_relaunch_not_seen", details: [:])
-                    supervised = nil
                 }
             }
         }
@@ -486,6 +512,17 @@ public final class UpdateLifecycle {
         return .finished(LifecycleOutput(command: "supervise", result: "rolled_back", state: .idle, generation: rollback.toGeneration, fromGeneration: rollback.fromGeneration, toGeneration: rollback.toGeneration, releaseID: rollback.releaseID, reason: rollback.reason))
     }
 
+    private func resetProbationLaunchCrashes(reason: String) throws {
+        let updateLock = try UpdateLock(layout: layout)
+        defer { _ = updateLock }
+        var state = try StateStore.loadState(layout: layout)
+        guard state.phase == .probation, var activation = state.activation, activation.launchCrashes != 0 else { return }
+        activation.launchCrashes = 0
+        state.activation = activation
+        try StateStore.saveState(state, layout: layout)
+        options.logger?.log("probation_launch_crash_count_reset", details: ["generation": String(activation.toGeneration), "reason": reason])
+    }
+
     private var supervisorLockFile: URL { layout.stagingDirectory.appendingPathComponent("supervise.lock") }
     private var supervisedPIDFile: URL { layout.stagingDirectory.appendingPathComponent("supervise.pid") }
 
@@ -518,11 +555,75 @@ public final class UpdateLifecycle {
         return Int32(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// A relaunch that dies at engine load lives for milliseconds, so the scan runs while `open` is still
-    /// working. Counting an unseen relaunch as a death rolls the release back for good, so the window after
-    /// `open` returns must outlast a slow exec on a busy Mac; only that window is a timing guess.
-    private func reopenArcAndFindIt(excluding previous: Int32) throws -> Int32? {
-        let attempt = ArcOpenAttempt { try self.openArcApplication() }
+    private enum ArcLaunchMethod: String {
+        case injected
+        case openPath = "open_path"
+        case openApplication = "open_app"
+        case posixSpawn = "posix_spawn"
+    }
+
+    private enum RelaunchSearchResult {
+        case found(Int32)
+        case startedWithoutProcess
+        case failed
+    }
+
+    private enum RelaunchAttemptResult {
+        case found(Int32)
+        case startedWithoutProcess
+        case failed(Error)
+    }
+
+    /// A relaunch that dies at engine load lives for milliseconds, so the scan runs while each launcher is
+    /// still working. LaunchServices can transiently refuse a relaunch after a crash, so failures retry for
+    /// a bounded interval before the death is excused instead of being carried forward.
+    private func reopenArcAndFindIt(excluding previous: Int32) throws -> RelaunchSearchResult {
+        let retryDeadline = options.now().addingTimeInterval(options.relaunchRetryTimeout)
+        var round = 0
+        var delayIndex = 0
+        while true {
+            round += 1
+            for method in relaunchMethods(round: round) {
+                let result = scanRelaunch(method: method, excluding: previous)
+                var details = ["method": method.rawValue, "round": String(round)]
+                switch result {
+                case .found(let pid):
+                    details["outcome"] = "found"
+                    details["pid"] = String(pid)
+                    options.logger?.log("probation_relaunch_attempt", details: details)
+                    return .found(pid)
+                case .startedWithoutProcess:
+                    details["outcome"] = "started_no_process"
+                    options.logger?.log("probation_relaunch_attempt", details: details)
+                    return .startedWithoutProcess
+                case .failed(let error):
+                    details["outcome"] = "failed"
+                    details["error"] = String(describing: error)
+                    options.logger?.log("probation_relaunch_attempt", details: details)
+                }
+            }
+            guard options.now() < retryDeadline else {
+                options.logger?.log("probation_relaunch_failed", details: ["rounds": String(round)])
+                return .failed
+            }
+            let delays = options.relaunchRetryDelays.isEmpty ? [0.5] : options.relaunchRetryDelays
+            let delay = max(0.01, delays[min(delayIndex, delays.count - 1)])
+            options.logger?.log("probation_relaunch_backoff", details: ["round": String(round), "seconds": String(delay)])
+            usleep(useconds_t(delay * 1_000_000))
+            delayIndex += 1
+        }
+    }
+
+    private func relaunchMethods(round: Int) -> [ArcLaunchMethod] {
+        if options.openArc != nil { return [.injected] }
+        var methods: [ArcLaunchMethod] = [.openPath]
+        if round >= 2 { methods.append(.openApplication) }
+        if round >= 3 { methods.append(.posixSpawn) }
+        return methods
+    }
+
+    private func scanRelaunch(method: ArcLaunchMethod, excluding previous: Int32) -> RelaunchAttemptResult {
+        let attempt = ArcOpenAttempt { try self.openArcApplication(method: method) }
         attempt.start()
         let scanInterval = useconds_t(min(max(0.005, options.pollInterval), 0.02) * 1_000_000)
         var found: Int32?
@@ -530,11 +631,11 @@ public final class UpdateLifecycle {
         while true {
             if found == nil { found = arcProcess(excluding: previous) }
             if deadline == nil, attempt.finished {
-                if found == nil, let error = attempt.error { throw error }
+                if let error = attempt.error { return .failed(error) }
                 deadline = options.now().addingTimeInterval(options.relaunchAppearanceTimeout)
             }
-            if let found, deadline != nil { return found }
-            if let deadline, options.now() >= deadline { return nil }
+            if let found, deadline != nil { return .found(found) }
+            if let deadline, options.now() >= deadline { return .startedWithoutProcess }
             usleep(scanInterval)
         }
     }
@@ -1311,14 +1412,34 @@ public final class UpdateLifecycle {
         return errno == EPERM
     }
 
-    private func openArcApplication() throws {
+    private func openArcApplication(method: ArcLaunchMethod = .openPath) throws {
         if let openArc = options.openArc {
             try openArc()
             return
         }
-        let result = try ProcessRunner.run(options.openExecutable, arguments: [options.arcApplication.path], timeout: 15)
+        if method == .posixSpawn {
+            try spawnArcExecutable()
+            return
+        }
+        let arguments = method == .openApplication ? ["-a", options.arcApplication.path] : [options.arcApplication.path]
+        let result = try ProcessRunner.run(options.openExecutable, arguments: arguments, timeout: 15)
         guard result.status == 0 else {
             throw UpdaterError.processFailed(path: options.openExecutable.path, status: result.status, stderr: result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
+    private func spawnArcExecutable() throws {
+        let executable = (Bundle(url: options.arcApplication)?.executableURL
+            ?? options.arcApplication.appendingPathComponent("Contents/MacOS/Arc")).resolvingSymlinksInPath()
+        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
+            throw POSIXError(.ENOENT)
+        }
+        var pid = pid_t()
+        var argv: [UnsafeMutablePointer<CChar>?] = [strdup(executable.path), nil]
+        let status = posix_spawn(&pid, executable.path, nil, nil, &argv, nil)
+        free(argv[0])
+        guard status == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: status) ?? .EIO)
         }
     }
 
