@@ -1,3 +1,4 @@
+#!/bin/bash
 # Shared by Install Arc Alive.command and Uninstall Arc Alive.command.
 # Source it with PAYLOAD set, then call start_log before anything else.
 # Terminal output goes through say (fd 3); everything else goes to the log.

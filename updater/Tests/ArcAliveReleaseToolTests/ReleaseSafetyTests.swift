@@ -259,7 +259,7 @@ private func rewriteDescription(_ fixture: ManifestFixture, to url: URL, change:
         shellFormats: [2],
         certificateSHA1: String(repeating: "d", count: 40),
         rootPublicKeys: keys,
-        checkReleaseBinaryScript: URL(fileURLWithPath: "/Volumes/T9/projects/arc-keepalive-updater/updater/scripts/check-release-binary.sh")
+        checkReleaseBinaryScript: checkReleaseBinaryScriptURL()
     ))) { error in
         releaseExpectTrue(String(describing: error).contains("test-only root anchor"))
     }

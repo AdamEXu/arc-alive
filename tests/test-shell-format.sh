@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMPBASE="${TMPDIR:-/tmp}/arc-alive-shell-test.$$"
-trap 'st=$?; if [ "$st" = 0 ]; then rm -rf "$TMPBASE"; else echo "test files kept at $TMPBASE" >&2; fi' EXIT
+trap 'if [ "$?" = 0 ]; then rm -rf "$TMPBASE"; else echo "test files kept at $TMPBASE" >&2; fi' EXIT
 mkdir -p "$TMPBASE"
 
 sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
@@ -79,7 +79,7 @@ cp "$ROOT/build/ArcKeepAlive.dylib" "$PAYLOAD/"
 cp "$ROOT/build/inject" "$ROOT/build/macho-scan" "$ROOT/build/keychain-grant" "$ROOT/build/app-swap" "$PAYLOAD/bin/"
 cp "$ROOT/updater/.build/debug/arc-alive-update" "$PAYLOAD/bin/"
 chmod +x "$PKG/"*.command "$PAYLOAD/apply.sh" "$PAYLOAD/check-engine.sh" "$PAYLOAD/signing-identity.sh" "$PAYLOAD/bin/"*
-printf '%s\n%s\n' "$VERSION $BUILD $EXEC_SHA" > "$PAYLOAD/known-releases.txt"
+printf '%s\n' "$VERSION $BUILD $EXEC_SHA" > "$PAYLOAD/known-releases.txt"
 cat > "$PAYLOAD/pinned-release.txt" <<EOF
 version $VERSION
 build $BUILD

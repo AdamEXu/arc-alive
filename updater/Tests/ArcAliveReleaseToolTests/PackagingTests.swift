@@ -99,7 +99,7 @@ import ArcAliveUpdateCore
     defer { try? FileManager.default.removeItem(at: root) }
     let keys = [Data(repeating: 1, count: 32).base64EncodedString(), Data(repeating: 2, count: 32).base64EncodedString()]
     let payload = try makeFakeRuntimePayload(root: root, rootKeys: keys, testingMarker: nil)
-    let checkScript = URL(fileURLWithPath: "/Volumes/T9/projects/arc-keepalive-updater/updater/scripts/check-release-binary.sh")
+    let checkScript = checkReleaseBinaryScriptURL()
     let output = root.appendingPathComponent("out", isDirectory: true)
 
     let packager = AssetPackager(signatureVerification: .disabledForTests)
@@ -145,7 +145,7 @@ import ArcAliveUpdateCore
     let root = try releaseTemporaryDirectory("runtime-dylib-root")
     defer { try? FileManager.default.removeItem(at: root) }
     let keys = [Data(repeating: 1, count: 32).base64EncodedString(), Data(repeating: 2, count: 32).base64EncodedString()]
-    let checkScript = URL(fileURLWithPath: "/Volumes/T9/projects/arc-keepalive-updater/updater/scripts/check-release-binary.sh")
+    let checkScript = checkReleaseBinaryScriptURL()
     func package(_ payload: URL, _ name: String) throws {
         _ = try AssetPackager(signatureVerification: .disabledForTests).packageRuntime(RuntimePackageOptions(
             payload: payload,
@@ -184,7 +184,7 @@ import ArcAliveUpdateCore
     defer { try? FileManager.default.removeItem(at: root) }
     let keys = [Data(repeating: 1, count: 32).base64EncodedString(), Data(repeating: 2, count: 32).base64EncodedString()]
     let payload = try makeFakeRuntimePayload(root: root, rootKeys: [keys[0]], testingMarker: nil)
-    let checkScript = URL(fileURLWithPath: "/Volumes/T9/projects/arc-keepalive-updater/updater/scripts/check-release-binary.sh")
+    let checkScript = checkReleaseBinaryScriptURL()
     releaseExpectThrows(try AssetPackager(signatureVerification: .disabledForTests).packageRuntime(RuntimePackageOptions(
         payload: payload,
         outputDirectory: root.appendingPathComponent("out", isDirectory: true),

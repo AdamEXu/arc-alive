@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMPBASE="${TMPDIR:-/tmp}/arc-alive-updategate-test.$$"
-trap 'st=$?; if [ "$st" = 0 ]; then rm -rf "$TMPBASE"; else echo "test files kept at $TMPBASE" >&2; fi' EXIT
+trap 'if [ "$?" = 0 ]; then rm -rf "$TMPBASE"; else echo "test files kept at $TMPBASE" >&2; fi' EXIT
 mkdir -p "$TMPBASE"
 
 clang -fobjc-arc -fmodules -O2 -Wall -mmacosx-version-min=13.0 -I"$ROOT/build" \

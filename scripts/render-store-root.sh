@@ -8,7 +8,7 @@ case "$VALUE" in
   *) echo "store-root.txt must contain one absolute path" >&2; exit 1 ;;
 esac
 case "$VALUE" in
-  *'"'*|*'\'*) echo "store root may not contain quotes or backslashes" >&2; exit 1 ;;
+  *'"'*|*"\\"*) echo "store root may not contain quotes or backslashes" >&2; exit 1 ;;
 esac
 
 write_if_changed() {

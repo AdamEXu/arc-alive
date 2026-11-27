@@ -16,9 +16,12 @@ import Testing
 
     @Test
     func testSampleArcCoreFrameworkMatchesShellImplementation() throws {
-        let root = URL(fileURLWithPath: "/Volumes/T9/projects/arc-alive/out/dist/ArcCore.framework")
+        guard let samplePath = ProcessInfo.processInfo.environment["ARC_ALIVE_SAMPLE_ARCCORE"] else {
+            return
+        }
+        let root = URL(fileURLWithPath: samplePath)
         guard FileManager.default.fileExists(atPath: root.path) else {
-            throw TestSupportError.missingValue("sample ArcCore.framework is not present")
+            throw TestSupportError.missingValue("ARC_ALIVE_SAMPLE_ARCCORE does not exist")
         }
 
         let swiftHash = try FrameworkTreeHash.hash(rootAt: root)
