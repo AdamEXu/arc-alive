@@ -11,14 +11,14 @@ jobs:
   swift:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Run Swift tests without changing the keychain search list
         run: updater/scripts/test-updater.sh
 
   release-binary:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Build and scan the release update helper
         run: |
           set -euo pipefail
@@ -30,13 +30,13 @@ jobs:
   updategate:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - run: tests/test-updategate.sh
 
   shell-format:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Ensure Python cryptography is available
         run: |
           python3 -c 'import cryptography' 2>/dev/null || python3 -m pip install --user cryptography==46.0.3
@@ -45,7 +45,7 @@ jobs:
   shellcheck:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Install shellcheck if needed
         run: command -v shellcheck >/dev/null 2>&1 || brew install shellcheck
       - name: Run shellcheck

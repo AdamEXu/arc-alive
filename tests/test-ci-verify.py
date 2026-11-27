@@ -289,6 +289,21 @@ def main():
             expect_failure(name, result, needle, failures)
             cases.append(name)
 
+        def resign_with_payload(docs, mutate):
+            envelope_path = docs / "update" / "v1" / "stable.json"
+            envelope, payload = payload_from_envelope(envelope_path)
+            mutate(payload)
+            payload_path = docs / "update" / "v1" / "stable.payload.json"
+            write_json(payload_path, payload)
+            command = [
+                release_tool, "manifest", "sign", "--payload", payload_path,
+                "--delegation", fixture["delegation"], "--release-key", fixture["release_key"],
+                "--output", envelope_path, "--initial",
+            ]
+            for key in fixture["root_keys"]:
+                command.extend(["--root-public-key", key])
+            run(command)
+
         def bad_signature(docs, previous):
             path = docs / "update" / "v1" / "stable.json"
             envelope = read_envelope(path)
@@ -296,6 +311,24 @@ def main():
             envelope["signatures"][0]["sig"] = ("A" if sig[0] != "A" else "B") + sig[1:]
             write_envelope(path, envelope)
         case("bad-signature", bad_signature, "client verifier rejected")
+
+        def bad_endpoints(docs, previous):
+            def mutate(payload):
+                payload["manifest_urls"] = ["https://example.invalid/stable.json"]
+            resign_with_payload(docs, mutate)
+        case("bad-endpoints", bad_endpoints, "manifest endpoint check failed")
+
+        def bad_asset_repo(docs, previous):
+            def mutate(payload):
+                payload["engines"][0]["asset"]["urls"] = ["https://github.com/other/repo/releases/download/engine-2026112701/engine-test.zip"]
+            resign_with_payload(docs, mutate)
+        case("bad-asset-repo", bad_asset_repo, "not an AdamEXu/arc-alive GitHub Release URL")
+
+        def bad_notes_host(docs, previous):
+            def mutate(payload):
+                payload["release"]["notes_url"] = "https://example.invalid/release-notes/2026.48.1.html"
+            resign_with_payload(docs, mutate)
+        case("bad-notes-host", bad_notes_host, "is not https://arc.axu.dev")
 
         def serial_regression(docs, previous):
             def change(payload, envelope):
