@@ -237,4 +237,48 @@ import ArcAliveUpdateCore
         let installed = try String(contentsOf: dylib, encoding: .utf8)
         requireEqual(installed, "stand-in for the runtime dylib\n")
     }
+
+    @Test
+    func failedFirstInstallRemovesOnlyAStoreCreatedInThisRun() async throws {
+        let root = try makeTempDirectory("install-failure-cleanup")
+        let store = root.appendingPathComponent("Store", isDirectory: true)
+        let installer = try makeInvalidInstaller(store: store, root: root)
+        do {
+            _ = try await installer.install()
+            Issue.record("invalid seed should fail")
+        } catch {
+        }
+        requireTrue(!FileManager.default.fileExists(atPath: store.path))
+
+        let existingRoot = try makeTempDirectory("install-failure-existing")
+        let existingStore = existingRoot.appendingPathComponent("Store", isDirectory: true)
+        try FileManager.default.createDirectory(at: existingStore, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: existingStore.path)
+        let sentinel = existingStore.appendingPathComponent("sentinel")
+        try Data("keep".utf8).write(to: sentinel)
+        let existingInstaller = try makeInvalidInstaller(store: existingStore, root: existingRoot)
+        do {
+            _ = try await existingInstaller.install()
+            Issue.record("invalid seed should fail")
+        } catch {
+        }
+        requireTrue(FileManager.default.fileExists(atPath: existingStore.path))
+        requireTrue(FileManager.default.fileExists(atPath: sentinel.path))
+    }
+
+    private func makeInvalidInstaller(store: URL, root: URL) throws -> StoreInstaller {
+        let runtime = root.appendingPathComponent("runtime", isDirectory: true)
+        try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
+        let seed = root.appendingPathComponent("missing-seed.json")
+        return StoreInstaller(
+            storeRoot: store,
+            options: InstallOptions(
+                runtimePayload: runtime,
+                seedManifest: seed,
+                arcBuild: 91_540,
+                rootKeys: [],
+                verificationTools: VerificationTools(verifyCodeSignatures: false, verifyEngineCompatibility: false, performDLCheck: false)
+            )
+        )
+    }
 }

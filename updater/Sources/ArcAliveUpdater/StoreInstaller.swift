@@ -88,68 +88,98 @@ public final class StoreInstaller {
     }
 
     public func install() async throws -> InstallResult {
-        try prepareStore()
-        var metadata = try loadOrCreateMetadata()
-        if let active = try activeGenerationResult() {
-            options.logger?.log("install_already_present", details: ["generation": String(active.generation)])
-            return active
-        }
-        let lock = try UpdateLock(layout: layout)
-        defer { withExtendedLifetime(lock) {} }
+        let createdStoreRoot = try prepareStore()
+        do {
+            var metadata = try loadOrCreateMetadata()
+            if let active = try activeGenerationResult() {
+                options.logger?.log("install_already_present", details: ["generation": String(active.generation)])
+                return active
+            }
+            let lock = try UpdateLock(layout: layout)
+            defer { withExtendedLifetime(lock) {} }
 
-        var state = loadStateForInstall()
-        let verified = try await verifiedSeedManifest(channelState: state.channels[options.channel] ?? ChannelTrustState())
-        let candidate = try selectCandidate(manifest: verified.manifest, installID: metadata.installID)
-        try await installRuntime(candidate.runtime)
-        try await installEngine(candidate.engine)
-        let generation = try writeGeneration(candidate: candidate)
-        try createRunLockIfMissing()
-        try activate(generation: generation)
-        metadata.shellFormat = options.shellFormat
-        metadata.arcBuild = options.arcBuild
-        try StateStore.saveMetadata(metadata, layout: layout)
-        var channelState = state.channels[options.channel] ?? ChannelTrustState()
-        channelState.highestManifestSerial = max(channelState.highestManifestSerial, verified.manifest.serial)
-        channelState.highestDelegationVersion = max(channelState.highestDelegationVersion, verified.delegation.version)
-        channelState.lastAcceptedManifestAt = options.now()
-        channelState.manifestURLs = verified.manifest.manifestURLs
-        state.channels[options.channel] = channelState
-        try StateStore.saveState(state, layout: layout)
-        let result = InstallResult(
-            result: "installed",
-            store: layout.root.path,
-            generation: generation,
-            engineSerial: candidate.engine.serial,
-            runtimeSerial: candidate.runtime.serial,
-            releaseID: candidate.release.id
-        )
-        options.logger?.log("install_completed", details: [
-            "generation": String(generation),
-            "engine": String(candidate.engine.serial),
-            "runtime": String(candidate.runtime.serial)
-        ])
-        return result
+            var state = loadStateForInstall()
+            let verified = try await verifiedSeedManifest(channelState: state.channels[options.channel] ?? ChannelTrustState())
+            let candidate = try selectCandidate(manifest: verified.manifest, installID: metadata.installID)
+            try await installRuntime(candidate.runtime)
+            try await installEngine(candidate.engine)
+            let generation = try writeGeneration(candidate: candidate)
+            try createRunLockIfMissing()
+            try activate(generation: generation)
+            metadata.shellFormat = options.shellFormat
+            metadata.arcBuild = options.arcBuild
+            try StateStore.saveMetadata(metadata, layout: layout)
+            var channelState = state.channels[options.channel] ?? ChannelTrustState()
+            channelState.highestManifestSerial = max(channelState.highestManifestSerial, verified.manifest.serial)
+            channelState.highestDelegationVersion = max(channelState.highestDelegationVersion, verified.delegation.version)
+            channelState.lastAcceptedManifestAt = options.now()
+            channelState.manifestURLs = verified.manifest.manifestURLs
+            state.channels[options.channel] = channelState
+            try StateStore.saveState(state, layout: layout)
+            let result = InstallResult(
+                result: "installed",
+                store: layout.root.path,
+                generation: generation,
+                engineSerial: candidate.engine.serial,
+                runtimeSerial: candidate.runtime.serial,
+                releaseID: candidate.release.id
+            )
+            options.logger?.log("install_completed", details: [
+                "generation": String(generation),
+                "engine": String(candidate.engine.serial),
+                "runtime": String(candidate.runtime.serial)
+            ])
+            return result
+        } catch {
+            if let createdStoreRoot {
+                removeCreatedStoreRootIfUnchanged(createdStoreRoot)
+            }
+            throw error
+        }
     }
 
-    private func prepareStore() throws {
-        try createStoreRoot()
-        try StoreValidator.validate(layout: layout, uid: getuid())
-        try StoreValidator.createDirectory(layout.generationsDirectory)
-        try StoreValidator.createDirectory(layout.enginesDirectory)
-        try StoreValidator.createDirectory(layout.runtimesDirectory)
-        try StoreValidator.createDirectory(layout.stagingDirectory, mode: 0o700)
-        try StoreValidator.validate(layout: layout, uid: getuid())
+    private struct StoreRootIdentity {
+        var device: dev_t
+        var inode: UInt64
+    }
+
+    private func prepareStore() throws -> StoreRootIdentity? {
+        let created = try createStoreRoot()
+        do {
+            try StoreValidator.validate(layout: layout, uid: getuid())
+            try StoreValidator.createDirectory(layout.generationsDirectory)
+            try StoreValidator.createDirectory(layout.enginesDirectory)
+            try StoreValidator.createDirectory(layout.runtimesDirectory)
+            try StoreValidator.createDirectory(layout.stagingDirectory, mode: 0o700)
+            try StoreValidator.validate(layout: layout, uid: getuid())
+            return created
+        } catch {
+            if let created {
+                removeCreatedStoreRootIfUnchanged(created)
+            }
+            throw error
+        }
+    }
+
+    private func removeCreatedStoreRootIfUnchanged(_ identity: StoreRootIdentity) {
+        var status = stat()
+        guard lstat(layout.root.path, &status) == 0,
+              status.st_mode & S_IFMT == S_IFDIR,
+              status.st_uid == getuid(),
+              status.st_dev == identity.device,
+              UInt64(status.st_ino) == identity.inode else { return }
+        try? FileManager.default.removeItem(at: layout.root)
     }
 
     // /Users/Shared is world-writable: another account can race us to the name,
     // so an existing entry is never chmod-ed by path, only validated.
-    private func createStoreRoot() throws {
+    private func createStoreRoot() throws -> StoreRootIdentity? {
         let path = layout.root.path
         if mkdir(path, 0o700) != 0 {
             guard errno == EEXIST else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
-            return
+            return nil
         }
         let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else {
@@ -159,6 +189,11 @@ public final class StoreInstaller {
         guard fchmod(descriptor, StoreValidator.directoryMode) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return StoreRootIdentity(device: status.st_dev, inode: UInt64(status.st_ino))
     }
 
     private func loadStateForInstall() -> UpdateState {
