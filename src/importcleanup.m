@@ -42,7 +42,7 @@ static BOOL KAImportedDataHealthy(NSDictionary *record, NSString *arcDir) {
 }
 
 // Returns what happened, for the log and the tests.
-NSString *KAImportCleanupCheck(NSString *support, NSString *arcDir) {
+static NSString *KAImportCleanupCheck(NSString *support, NSString *arcDir) {
     NSString *recordPath = [support stringByAppendingPathComponent:KAImportRecordName];
     NSData *data = [NSData dataWithContentsOfFile:recordPath];
     if (!data) return @"no_record";
