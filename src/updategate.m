@@ -21,6 +21,7 @@ static NSTimeInterval KAUpdateBackupRetryDelay = 10;
 static const NSUInteger KAUpdateCommitRetries = 3;
 
 static int gRunLockDescriptor = -1;
+static BOOL gRunLockAdopted;
 static NSString *gGateStoreRoot;
 static BOOL gGateOwner;
 static BOOL gLifecycleInstalled;
@@ -400,6 +401,7 @@ static BOOL KAAdoptRunLock(NSString *root) {
     int fd = atoi(value);
     if (!KAValidateRunLockDescriptor(fd, root)) return NO;
     gRunLockDescriptor = fd;
+    gRunLockAdopted = YES;
     return YES;
 }
 
@@ -711,6 +713,16 @@ void KAUpdateRelaunchAndQuit(void) {
 #ifdef KA_UPDATE_GATE_TESTING
 NSDictionary *KAUpdateGateRunForTesting(void) {
     return KAUpdateGateRun(KAUpdateRoot());
+}
+
+BOOL KAUpdateGateTestRunLockAdopted(void) {
+    return gRunLockAdopted;
+}
+
+BOOL KAUpdateGateTestRunLockCloseOnExec(void) {
+    if (gRunLockDescriptor < 0) return NO;
+    int flags = fcntl(gRunLockDescriptor, F_GETFD);
+    return flags >= 0 && (flags & FD_CLOEXEC) != 0;
 }
 
 void KAUpdateGateTestLaunchFinished(void) {

@@ -60,7 +60,10 @@ void KAInstallArgs(void) {
 
     char path[PATH_MAX];
     uint32_t size = sizeof(path);
-    if (_NSGetExecutablePath(path, &size) != 0) return;
+    if (_NSGetExecutablePath(path, &size) != 0) {
+        KAUpdateGateFinalizeLaunch();
+        return;
+    }
 
     char **nargv = calloc(args.count + 1, sizeof(char *));
     for (NSUInteger i = 0; i < args.count; i++) nargv[i] = strdup(args[i].UTF8String);
