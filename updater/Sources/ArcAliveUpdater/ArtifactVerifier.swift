@@ -119,8 +119,8 @@ public enum ArtifactVerifier {
 
     public static func verifyTree(root: URL, pin: AssetPin, kind: ArtifactKind, serial: UInt64) throws {
         let actualSize = try FileUtilities.directorySize(at: root)
-        guard actualSize <= pin.unpackedSize else {
-            throw UpdaterError.unpackedSizeExceeded(kind: kind, serial: serial, expected: pin.unpackedSize, actual: actualSize)
+        guard actualSize == pin.unpackedSize else {
+            throw UpdaterError.verificationFailed("unpacked size mismatch for \(kind.rawValue) \(serial): expected \(pin.unpackedSize), got \(actualSize)")
         }
         let hash = try FrameworkTreeHash.hash(rootAt: root)
         guard hash == pin.treeSHA256 else {

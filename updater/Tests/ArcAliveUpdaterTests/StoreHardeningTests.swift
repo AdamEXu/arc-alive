@@ -255,19 +255,40 @@ struct ExtractionCapAndMachOTests {
         let root = try makeTempDirectory("extract-cap")
         let payload = root.appendingPathComponent("payload", isDirectory: true)
         try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: true)
-        try Data(repeating: 0, count: 2 * 1024 * 1024).write(to: payload.appendingPathComponent("large.bin"))
+        try Data(repeating: 0, count: 18 * 1024 * 1024).write(to: payload.appendingPathComponent("large.bin"))
         let zip = root.appendingPathComponent("large.zip")
         try requireProcess("/usr/bin/ditto", ["-c", "-k", payload.path, zip.path])
         let output = root.appendingPathComponent("output", isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        requireThrows(try FileUtilities.extractZip(zip, into: output, maximumUnpackedBytes: 1024 * 1024)) { error in
+        requireThrows(try FileUtilities.extractZip(zip, into: output, expectedUnpackedBytes: 1024 * 1024)) { error in
             guard let cap = error as? UnpackedSizeCapExceeded else {
                 Issue.record("unexpected error \(error)")
                 return
             }
-            requireEqual(cap.expected, 1024 * 1024)
+            requireEqual(cap.expected, FileUtilities.extractionHardLimit(forDeclaredUnpackedBytes: 1024 * 1024))
             requireTrue(cap.actual > cap.expected)
         }
+    }
+
+    @Test
+    func extractionIgnoresTransientOvershootWithinTheHardLimitSlack() throws {
+        let output = try makeTempDirectory("extraction-race")
+        let declared = UInt64(1024 * 1024)
+        let script = """
+        cd "$1"
+        dd if=/dev/zero of=final bs=1024 count=1024 status=none
+        dd if=/dev/zero of=transient bs=1024 count=2048 status=none
+        sleep 0.3
+        rm transient
+        """
+        requireNoThrow(try FileUtilities.runExtractionProcess(
+            URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", script, "sh", output.path],
+            directory: output,
+            expectedUnpackedBytes: declared
+        ))
+        let actualSize = try FileUtilities.directorySize(at: output)
+        requireEqual(actualSize, declared)
     }
 }
 

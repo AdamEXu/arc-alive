@@ -693,7 +693,7 @@ public final class UpdateCoordinator {
                 try FileUtilities.removeItemIfExists(at: extractDirectory)
                 try FileManager.default.createDirectory(at: extractDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 do {
-                    try FileUtilities.extractZip(URL(fileURLWithPath: asset.partFile), into: extractDirectory, maximumUnpackedBytes: asset.pin.unpackedSize)
+                    try FileUtilities.extractZip(URL(fileURLWithPath: asset.partFile), into: extractDirectory, expectedUnpackedBytes: asset.pin.unpackedSize)
                 } catch let error as UnpackedSizeCapExceeded {
                     throw UpdaterError.unpackedSizeExceeded(kind: asset.kind, serial: asset.serial, expected: error.expected, actual: error.actual)
                 }

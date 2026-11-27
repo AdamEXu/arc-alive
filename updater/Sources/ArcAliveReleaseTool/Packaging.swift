@@ -374,7 +374,7 @@ public struct AssetPackager {
 
     private func extractLikeHelper(_ zip: URL, into directory: URL, unpackedSize: UInt64) throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try FileUtilities.extractZip(zip, into: directory, maximumUnpackedBytes: unpackedSize)
+        try FileUtilities.extractZip(zip, into: directory, expectedUnpackedBytes: unpackedSize)
         return directory
     }
 

@@ -329,7 +329,7 @@ public final class StoreInstaller {
         try await HTTPClient(options: options.http).downloadAsset(pin: pin, partFile: partFile)
         let extractDirectory = transactionDirectory.appendingPathComponent("extracted", isDirectory: true)
         try FileManager.default.createDirectory(at: extractDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try FileUtilities.extractZip(partFile, into: extractDirectory, maximumUnpackedBytes: pin.unpackedSize)
+        try FileUtilities.extractZip(partFile, into: extractDirectory, expectedUnpackedBytes: pin.unpackedSize)
         try verifyRuntimeDirectory(extractDirectory, runtime: runtime)
         try FileManager.default.moveItem(at: extractDirectory, to: destination)
     }
@@ -387,7 +387,7 @@ public final class StoreInstaller {
         try await client.downloadAsset(pin: pin, partFile: partFile)
         let extractDirectory = transactionDirectory.appendingPathComponent("extracted", isDirectory: true)
         try FileManager.default.createDirectory(at: extractDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try FileUtilities.extractZip(partFile, into: extractDirectory, maximumUnpackedBytes: pin.unpackedSize)
+        try FileUtilities.extractZip(partFile, into: extractDirectory, expectedUnpackedBytes: pin.unpackedSize)
         let framework = try ArtifactVerifier.verifyExtractedEngine(root: extractDirectory, pin: pin, serial: engine.serial, tools: options.verificationTools)
 
         let parent = finalDirectory.deletingLastPathComponent()

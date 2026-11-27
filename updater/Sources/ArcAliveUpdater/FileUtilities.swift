@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Darwin
+import ArcAliveUpdateCore
 
 public struct UnpackedSizeCapExceeded: Error, Equatable, Sendable, CustomStringConvertible {
     public let expected: UInt64
@@ -37,19 +38,13 @@ public enum FileUtilities {
     }
 
     public static func directorySize(at url: URL) throws -> UInt64 {
-        guard let enumerator = FileManager.default.enumerator(
-            at: url,
-            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
-            options: []
-        ) else { return 0 }
-        var total: UInt64 = 0
-        for case let item as URL in enumerator {
-            let values = try item.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-            if values.isRegularFile == true {
-                total += UInt64(values.fileSize ?? 0)
-            }
-        }
-        return total
+        try FileMeasurement.directorySize(at: url)
+    }
+
+    public static func extractionHardLimit(forDeclaredUnpackedBytes declared: UInt64) -> UInt64 {
+        let slack = max(declared / 10, 16 * 1024 * 1024)
+        if declared > UInt64.max - slack { return UInt64.max }
+        return declared + slack
     }
 
     public static func volumeAvailableCapacity(at url: URL) -> UInt64 {
@@ -72,18 +67,18 @@ public enum FileUtilities {
         }
     }
 
-    public static func extractZip(_ archive: URL, into directory: URL, maximumUnpackedBytes: UInt64? = nil) throws {
+    public static func extractZip(_ archive: URL, into directory: URL, expectedUnpackedBytes: UInt64? = nil) throws {
         let ditto = URL(fileURLWithPath: "/usr/bin/ditto")
         let arguments = ["-x", "-k", "--noqtn", "--noacl", archive.path, directory.path]
-        if maximumUnpackedBytes == nil {
+        if expectedUnpackedBytes == nil {
             _ = try ProcessRunner.requireSuccess(ditto, arguments: arguments)
         } else {
-            try runExtractionProcess(ditto, arguments: arguments, directory: directory, maximumUnpackedBytes: maximumUnpackedBytes)
+            try runExtractionProcess(ditto, arguments: arguments, directory: directory, expectedUnpackedBytes: expectedUnpackedBytes)
         }
         try sanitizeExtractedTree(at: directory)
     }
 
-    private static func runExtractionProcess(_ executable: URL, arguments: [String], directory: URL, maximumUnpackedBytes: UInt64?) throws {
+    static func runExtractionProcess(_ executable: URL, arguments: [String], directory: URL, expectedUnpackedBytes: UInt64?) throws {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
@@ -101,11 +96,12 @@ public enum FileUtilities {
         process.standardError = stderr
         try process.run()
 
+        let hardLimit = expectedUnpackedBytes.map(extractionHardLimit(forDeclaredUnpackedBytes:))
         var exceededActual: UInt64?
         while process.isRunning {
-            if let maximumUnpackedBytes,
+            if let hardLimit,
                let actual = try? directorySize(at: directory),
-               actual > maximumUnpackedBytes {
+               actual > hardLimit {
                 exceededActual = actual
                 process.terminate()
                 let deadline = Date().addingTimeInterval(1)
@@ -123,9 +119,9 @@ public enum FileUtilities {
         try? stdout.close()
         try? stderr.close()
 
-        if let maximumUnpackedBytes {
-            if let actual = exceededActual ?? (try? directorySize(at: directory)), actual > maximumUnpackedBytes {
-                throw UnpackedSizeCapExceeded(expected: maximumUnpackedBytes, actual: actual)
+        if let hardLimit {
+            if let actual = exceededActual ?? (try? directorySize(at: directory)), actual > hardLimit {
+                throw UnpackedSizeCapExceeded(expected: hardLimit, actual: actual)
             }
         }
         guard process.terminationStatus == 0 else {
