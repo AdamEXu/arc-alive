@@ -452,4 +452,39 @@ assert report["activate_rc"] == -1, report
 assert document["notices"] == [], document
 PY
 
+S="$TMPBASE/helper-writable-by-others"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" staged
+chmod g+w "$S/store/Runtimes/1/bin"
+write_user_state "$S/user-state.json" 1000
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+report = json.loads((root / "report.json").read_text())["gate"]
+assert report["owner"] is True and report["activate_rc"] == -1, report
+assert not (root / "store/helper-log").exists()
+PY
+
+S="$TMPBASE/store-writable-by-others"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" staged
+chmod o+w "$S/store"
+write_user_state "$S/user-state.json" 1000
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+report = json.loads((root / "report.json").read_text())["gate"]
+assert report["owner"] is False, report
+assert not (root / "store/helper-log").exists()
+PY
+
+S="$TMPBASE/run-lock-fifo"; mkdir -p "$S"
+make_store "$S/store" 0 idle
+rm "$S/store/run.lock"
+mkfifo "$S/store/run.lock"
+write_user_state "$S/user-state.json" 1000
+started=$(date +%s)
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+[ $(( $(date +%s) - started )) -lt 10 ] || { echo "gate blocked on a FIFO run.lock" >&2; exit 1; }
+
 echo "update gate tests passed"

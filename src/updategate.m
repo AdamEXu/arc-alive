@@ -358,7 +358,15 @@ static NSString *KAUpdateStatePhase(NSString *root) {
     return [phase isKindOfClass:[NSString class]] ? phase : nil;
 }
 
+static BOOL KAPathSafeForUser(const char *path, BOOL directory) {
+    struct stat status;
+    if (lstat(path, &status) != 0) return NO;
+    if (status.st_uid != getuid() || (status.st_mode & (S_IWGRP | S_IWOTH))) return NO;
+    return directory ? S_ISDIR(status.st_mode) : S_ISREG(status.st_mode);
+}
+
 static BOOL KAUpdateStoreOwnedByUser(NSString *root) {
+    if (!KAPathSafeForUser(root.fileSystemRepresentation, YES)) return NO;
     NSNumber *owner = KAReadJSONFile([root stringByAppendingPathComponent:@"store.json"])[@"owner_uid"];
     return [owner respondsToSelector:@selector(unsignedIntValue)] && owner.unsignedIntValue == getuid();
 }
@@ -483,11 +491,31 @@ static void KAUpdateFreeArguments(char **arguments) {
 static NSString *KAHelperForRoot(NSString *root, NSString *generation) {
     NSString *helper = generation ? [root stringByAppendingPathComponent:[NSString stringWithFormat:@"Generations/%@/Runtime/bin/arc-alive-update", generation]]
                                   : KAUpdateHelperPath(root);
-    if (![[NSFileManager defaultManager] isExecutableFileAtPath:helper]) {
+    char resolvedRoot[PATH_MAX];
+    char resolvedHelper[PATH_MAX];
+    if (!realpath(root.fileSystemRepresentation, resolvedRoot) || !realpath(helper.fileSystemRepresentation, resolvedHelper)) {
         KALog(@"update gate: helper missing at %@", helper);
         return nil;
     }
-    return helper;
+    size_t rootLength = strlen(resolvedRoot);
+    if (strncmp(resolvedHelper, resolvedRoot, rootLength) != 0 || resolvedHelper[rootLength] != '/' || !KAPathSafeForUser(resolvedRoot, YES)) {
+        KALog(@"update gate: helper %s is not inside a store this account owns", resolvedHelper);
+        return nil;
+    }
+    NSString *current = @(resolvedRoot);
+    NSArray *components = [@(resolvedHelper + rootLength + 1) pathComponents];
+    for (NSUInteger i = 0; i < components.count; i++) {
+        current = [current stringByAppendingPathComponent:components[i]];
+        if (!KAPathSafeForUser(current.fileSystemRepresentation, i + 1 < components.count)) {
+            KALog(@"update gate: refusing helper; %@ is not owned by this account or is writable by others", current);
+            return nil;
+        }
+    }
+    if (access(resolvedHelper, X_OK) != 0) {
+        KALog(@"update gate: helper %s is not executable", resolvedHelper);
+        return nil;
+    }
+    return @(resolvedHelper);
 }
 
 static pid_t KASpawnHelperAt(NSString *helper, NSString *root, NSArray *command, BOOL detached, NSData **stdoutData) {
