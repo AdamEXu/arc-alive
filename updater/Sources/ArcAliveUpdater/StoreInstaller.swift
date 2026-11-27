@@ -292,11 +292,17 @@ public final class StoreInstaller {
             }
         }
         do {
-            try verifyRuntimeDirectory(options.runtimePayload, runtime: runtime)
             let parent = finalDirectory.deletingLastPathComponent()
             try StoreValidator.createDirectory(parent)
             let temporary = parent.appendingPathComponent(".runtime-\(runtime.serial)-\(UUID().uuidString)", isDirectory: true)
-            try FileManager.default.copyItem(at: options.runtimePayload, to: temporary)
+            do {
+                try verifyRuntimeDirectory(options.runtimePayload, runtime: runtime)
+                try FileManager.default.copyItem(at: options.runtimePayload, to: temporary)
+            } catch {
+                options.logger?.log("install_runtime_download", details: ["serial": String(runtime.serial), "payload_error": String(describing: error)])
+                try? FileManager.default.removeItem(at: temporary)
+                try await downloadRuntime(runtime, to: temporary)
+            }
             do {
                 try FileUtilities.sanitizeExtractedTree(at: temporary)
                 try verifyRuntimeDirectory(temporary, runtime: runtime)
@@ -310,6 +316,22 @@ public final class StoreInstaller {
             throw error
         }
         if let displaced { try? FileManager.default.removeItem(at: displaced) }
+    }
+
+    // An installer whose seed manifest expired installs the runtime the newer
+    // online manifest names, which is not the one in its Payload.
+    private func downloadRuntime(_ runtime: RuntimeDescriptor, to destination: URL) async throws {
+        let pin = AssetPin(asset: runtime.asset)
+        let transactionDirectory = layout.stagingDirectory.appendingPathComponent("install-runtime-\(UUID().uuidString.lowercased())", isDirectory: true)
+        try FileManager.default.createDirectory(at: transactionDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: transactionDirectory) }
+        let partFile = transactionDirectory.appendingPathComponent("runtime.zip.part")
+        try await HTTPClient(options: options.http).downloadAsset(pin: pin, partFile: partFile)
+        let extractDirectory = transactionDirectory.appendingPathComponent("extracted", isDirectory: true)
+        try FileManager.default.createDirectory(at: extractDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileUtilities.extractZip(partFile, into: extractDirectory, maximumUnpackedBytes: pin.unpackedSize)
+        try verifyRuntimeDirectory(extractDirectory, runtime: runtime)
+        try FileManager.default.moveItem(at: extractDirectory, to: destination)
     }
 
     private func displace(_ directory: URL) throws -> URL {

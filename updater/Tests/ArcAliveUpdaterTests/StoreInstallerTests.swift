@@ -4,7 +4,7 @@ import ArcAliveUpdateCore
 @testable import ArcAliveUpdater
 
 @Suite(.serialized) struct StoreInstallerTests {
-    private func makeInstaller(_ name: String) throws -> (store: URL, installer: StoreInstaller) {
+    private func makeInstaller(_ name: String, stalePayload: Bool = false) throws -> (store: URL, installer: StoreInstaller) {
         let root = try makeTempDirectory(name)
         let serverRoot = root.appendingPathComponent("assets", isDirectory: true)
         try FileManager.default.createDirectory(at: serverRoot, withIntermediateDirectories: true)
@@ -23,8 +23,11 @@ import ArcAliveUpdateCore
             treeSHA256: engineAsset.treeSHA256,
             certificateSHA1: engineAsset.certificateSHA1
         )
+        if stalePayload {
+            try Data("older runtime\n".utf8).write(to: runtimePayload.appendingPathComponent("ArcKeepAlive.dylib"))
+        }
         let runtimeAssetJSON = ManifestFactory.asset(
-            urls: ["https://example.invalid/runtime.zip"],
+            urls: [stalePayload ? runtimeAsset.zipFile.absoluteURL.absoluteString : "https://example.invalid/runtime.zip"],
             size: runtimeAsset.size,
             sha256: runtimeAsset.sha256,
             unpackedSize: runtimeAsset.unpackedSize,
@@ -223,5 +226,15 @@ import ArcAliveUpdateCore
         requireEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o700)
         let contents = try FileManager.default.contentsOfDirectory(atPath: target.path)
         requireEqual(contents, [])
+    }
+
+    @Test
+    func installDownloadsTheRuntimeWhenThePayloadIsNotTheOneTheManifestNames() async throws {
+        let (store, installer) = try makeInstaller("install-runtime-download", stalePayload: true)
+        let result = try await installer.install()
+        requireEqual(result.result, "installed")
+        let dylib = StoreLayout(root: store).runtimeDirectory(serial: 14).appendingPathComponent("ArcKeepAlive.dylib")
+        let installed = try String(contentsOf: dylib, encoding: .utf8)
+        requireEqual(installed, "stand-in for the runtime dylib\n")
     }
 }
