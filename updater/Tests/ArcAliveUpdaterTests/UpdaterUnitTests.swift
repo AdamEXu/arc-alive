@@ -22,6 +22,20 @@ import ArcAliveUpdateCore
     }
 
     @Test
+    func signedManifestURLsKeepCompiledInEndpointsAsFinalFallback() throws {
+        let merged = UpdaterOptions.appendingCompiledInManifestURLs(
+            to: ["https://updates.example.com/stable.json", "https://arc.axu.dev/update/v1/stable.json"],
+            channel: "stable"
+        )
+        requireEqual(merged, [
+            "https://updates.example.com/stable.json",
+            "https://arc.axu.dev/update/v1/stable.json",
+            "https://raw.githubusercontent.com/AdamEXu/arc-keepalive/pages/update/v1/stable.json"
+        ])
+        requireEqual(UpdateEndpoints.defaultReleaseNotesURL.absoluteString, "https://arc.axu.dev/release-notes/")
+    }
+
+    @Test
     func stateRoundTripsPerChannelHighWaterMarks() throws {
         let root = try makeTempDirectory("state-roundtrip")
         let layout = StoreLayout(root: root)

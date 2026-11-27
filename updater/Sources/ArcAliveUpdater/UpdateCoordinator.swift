@@ -39,10 +39,15 @@ public struct UpdaterOptions {
 
     public func resolvedManifestURLs() -> [String] {
         if let manifestURLs, !manifestURLs.isEmpty { return manifestURLs }
-        return [
-            "https://arc.axu.dev/update/v1/\(channel).json",
-            "https://raw.githubusercontent.com/AdamEXu/arc-keepalive/pages/update/v1/\(channel).json"
-        ]
+        return UpdateEndpoints.compiledInManifestURLs(channel: channel)
+    }
+
+    static func appendingCompiledInManifestURLs(to urls: [String], channel: String) -> [String] {
+        var result: [String] = []
+        for url in urls + UpdateEndpoints.compiledInManifestURLs(channel: channel) where !result.contains(url) {
+            result.append(url)
+        }
+        return result
     }
 }
 
@@ -807,7 +812,9 @@ public final class UpdateCoordinator {
 
     private func manifestURLs(state: UpdateState) -> [String] {
         if let override = options.manifestURLs, !override.isEmpty { return override }
-        if let stored = state.channels[options.channel]?.manifestURLs, !stored.isEmpty { return stored }
+        if let stored = state.channels[options.channel]?.manifestURLs, !stored.isEmpty {
+            return UpdaterOptions.appendingCompiledInManifestURLs(to: stored, channel: options.channel)
+        }
         return options.resolvedManifestURLs()
     }
 

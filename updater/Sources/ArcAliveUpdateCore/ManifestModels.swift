@@ -180,7 +180,7 @@ public struct RuntimeDescriptor: Equatable, Sendable {
 }
 
 public struct ReleaseDescriptor: Equatable, Sendable {
-    public static let defaultNotesURL = URL(string: "https://arc.axu.dev/release-notes/")!
+    public static let defaultNotesURL = UpdateEndpoints.defaultReleaseNotesURL
 
     public let id: String
     public let engineSerial: UInt64
