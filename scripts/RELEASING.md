@@ -1,88 +1,94 @@
 # Arc Alive release runbook
 
-This runbook covers the owner-side release flow. It does not push anything. The publish step prints the GitHub Release assets and the files that a later CI job or manual pages-branch commit must contain.
+This runbook covers the owner-side release flow. The tools never push, never create a GitHub Release and never commit. Every signed file goes to `docs/` on `main`; CI verifies it and fast-forwards `pages`, which Cloudflare Pages deploys.
 
-All commands are run from the repository root. The wrappers in `scripts/` build the release configuration of `updater/Sources/arc-alive-release` and pass their arguments through.
+All commands are run from the repository root, and relative paths are resolved from there. The wrappers in `scripts/` build the release configuration of `updater/Sources/arc-alive-release` (build output goes to stderr) and pass their arguments through; stdout is one JSON object. `ROOT1_BASE64` and `ROOT2_BASE64` below are the two root public keys printed by the key ceremony. Once they are compiled into `TrustAnchors.production`, the `--root-public-key` options may be left out; if given they must match the compiled-in anchors.
 
-Important rules:
+Rules that protect every installed client:
 
-- Never write private keys inside this repository.
-- Keep both root keys offline except while signing a delegation.
-- Keep the release key on the owner Mac only.
-- Do not reuse or decrease manifest serials.
-- Do not package a helper built with test-only controls. The runtime packager runs `updater/scripts/check-release-binary.sh` and also checks that the two production root anchors are present.
-- The tool verifies every signed envelope with the same `ArcAliveUpdateCore` verifier used by clients before writing it.
+- Never write private keys inside any git repository. The tool refuses, and it never overwrites an existing key file.
+- Keep both root keys offline except while signing a delegation. Keep at least two independent backups of each root key (section 1).
+- Always pass `--existing` with the currently published envelope of the same channel. `--initial` is only for the very first manifest of a channel.
+- Always run with `--dry-run` first and read the JSON output, including `warnings`.
+- Upload the release assets before pushing the manifest that points at them.
+- Never commit to `pages` directly. Commit to `docs/` on `main` and let CI verify and publish.
+- Re-sign each channel at least every 60 days even without a release (section 8), and renew the delegation when fewer than 120 days remain (section 2).
+- Do not package a helper built with test-only controls. The runtime packager runs `updater/scripts/check-release-binary.sh`, refuses a helper that contains the test-only root anchors, and checks that both production root anchors are present.
+- The tool verifies every signed envelope with the same `ArcAliveUpdateCore` verifier used by clients before writing it, and round-trips every zip through the helper's own extraction and verification code.
 
 ## 1. One-time key ceremony
 
-Choose a private folder outside the repository. The example uses an encrypted offline volume:
+Choose an empty private folder outside every repository, ideally on an encrypted offline volume:
 
 ```sh
-scripts/key-ceremony.sh generate --output /Volumes/arc-update-owner-keys
+scripts/key-ceremony.sh generate --output /Volumes/arc-update-owner-keys/ceremony-1
 ```
 
-This writes:
+This writes `root-1.ed25519.json`, `root-2.ed25519.json` and `release.ed25519.json` with mode 600 into a mode 700 folder, and prints the public keys and a Swift snippet for `TrustAnchors.production`. Put only the two root public keys into the helper source and `SECURITY.md`.
 
-- `root-1.ed25519.json`
-- `root-2.ed25519.json`
-- `release.ed25519.json`
+Back up before anything else. Losing both copies of the root keys means the delegation can never be renewed: updates stop for every client when it expires, and only a new installer can recover them.
 
-Private key files are mode 600. The command prints the root public keys and a Swift source snippet for `TrustAnchors.production`. Put only the two root public keys into the helper source. Do not copy private key material into source control or documentation.
+1. Store each root key file in two independent places, for example the password manager and a second encrypted drive kept elsewhere, or a paper copy of the `ed25519_private` value.
+2. Restore one backup into a scratch folder and sign a throwaway delegation with it (`--version 1 --output /tmp/...`), then delete the scratch files. This proves the backup works.
+3. Store `release.ed25519.json` in the password manager too. Losing only the release key is recoverable: delegate a new one with a root key (section 2).
 
-Copy `release.ed25519.json` to the owner Mac key folder, for example:
+Copy the release key to the owner Mac key folder and remove it from the offline volume after verifying the copy:
 
 ```sh
-mkdir -p "$HOME/.arc-alive-release"
-cp /Volumes/arc-update-owner-keys/release.ed25519.json "$HOME/.arc-alive-release/release.ed25519.json"
+mkdir -m 700 -p "$HOME/.arc-alive-release"
+cp /Volumes/arc-update-owner-keys/ceremony-1/release.ed25519.json "$HOME/.arc-alive-release/"
 chmod 600 "$HOME/.arc-alive-release/release.ed25519.json"
 ```
 
-Remove the release private key from the offline root-key volume after verifying the copy. Keep both root key files offline.
+The tool refuses key files that other users can read.
 
-## 2. Create or renew the release-key delegation
+## 2. Create, renew or revoke the release-key delegation
 
-A delegation is normally valid for 18 months. It must be signed by one offline root key:
+The first delegation of the project uses `--version 1`:
 
 ```sh
 scripts/key-ceremony.sh delegation \
-  --root-key /Volumes/arc-update-owner-keys/root-1.ed25519.json \
+  --root-key /Volumes/arc-update-owner-keys/ceremony-1/root-1.ed25519.json \
   --release-key "$HOME/.arc-alive-release/release.ed25519.json" \
+  --version 1 \
   --lifetime-months 18 \
   --output "$HOME/.arc-alive-release/delegation.json"
 ```
 
-For renewal, bump the version from the previous signed delegation:
+Every later delegation bumps from the published one, so the version can never go backwards. Pass the published stable envelope; the tool reads the delegation inside it and carries earlier revocations forward:
 
 ```sh
 scripts/key-ceremony.sh delegation \
-  --root-key /Volumes/arc-update-owner-keys/root-1.ed25519.json \
+  --root-key /Volumes/arc-update-owner-keys/ceremony-1/root-1.ed25519.json \
   --release-key "$HOME/.arc-alive-release/release.ed25519.json" \
-  --bump-from "$HOME/.arc-alive-release/delegation-old.json" \
+  --bump-from docs/update/v1/stable.json \
   --lifetime-months 18 \
   --output "$HOME/.arc-alive-release/delegation.json"
 ```
 
-To revoke an old release key, pass its eight-character lowercase key ID and delegate the replacement key:
+Renewal plan: a delegation lasts 18 months. Renew when fewer than 120 days remain; the manifest commands print a warning from that point, CI fails from that point, and clients show the stale-updates notice when 30 days remain. Put a calendar reminder for 14 months after each signing.
+
+To revoke a release key (for example after a leak), delegate the replacement and name the old key ID:
 
 ```sh
 scripts/key-ceremony.sh delegation \
-  --root-key /Volumes/arc-update-owner-keys/root-1.ed25519.json \
+  --root-key /Volumes/arc-update-owner-keys/ceremony-1/root-1.ed25519.json \
   --release-key "$HOME/.arc-alive-release/release-new.ed25519.json" \
-  --bump-from "$HOME/.arc-alive-release/delegation-old.json" \
+  --bump-from docs/update/v1/stable.json \
   --revoke OLDKEYID \
   --output "$HOME/.arc-alive-release/delegation.json"
 ```
 
-Renew before expiry. Do not wait for clients to start rejecting expired delegations.
+A new delegation reaches clients only inside a signed manifest. Immediately after renewing or revoking, re-sign every channel with the new delegation and the matching release key (section 8), then commit and push. Until then clients keep using the old delegation.
 
 ## 3. Package an engine asset
 
-The input must be the final signed `ArcCore.framework`. The packager creates a deterministic zip whose only top-level entry is `ArcCore.framework`, computes the framework tree hash from the framework root, computes zip size and SHA-256, and writes manifest metadata.
+The input must be the final signed `ArcCore.framework`. The packager verifies the certificate leaf and signature, runs `check-engine.sh` against each given Arc binary, creates a deterministic zip whose only top-level entry is `ArcCore.framework`, extracts it again with the helper's own code, and checks the tree hash, unpacked size, symlinks and signature of the extracted copy before writing `engine.json`.
 
 ```sh
 scripts/make-engine-asset.sh \
   --framework /path/to/ArcCore.framework \
-  --output-dir /path/to/release-work \
+  --output-dir /path/to/release-work/engine-2026112601 \
   --serial 2026112601 \
   --name 159.0.8154.34-r2 \
   --chromium 159.0.8154.34 \
@@ -90,37 +96,26 @@ scripts/make-engine-asset.sh \
   --min-macos 12.0 \
   --runtime-min 12 \
   --shell-format 2 \
-  --arc-build 89123 --arc-build 89666 --arc-build 90280 \
-  --arc-build 90370 --arc-build 90755 --arc-build 90936 \
-  --arc-build 91305 --arc-build 91404 --arc-build 91442 --arc-build 91540 \
   --cert-sha1 0123456789abcdef0123456789abcdef01234567 \
-  --check-engine-script /path/to/check-engine.sh \
-  --arc-binary /path/to/signed/Arc
+  --check-engine-script check-engine.sh \
+  --arc-binary /path/to/archived/Arc-89123 \
+  --arc-binary /path/to/archived/Arc-91540
 ```
 
-Outputs:
+Pass every archived known Arc binary with `--arc-binary`. `--arc-build` defaults to the known build list; pass it only to change that list. `--same-profile-as` may be repeated when a previous engine uses the same profile layout. Comma-separated lists also work for `--arch`, `--shell-format`, `--arc-build` and `--same-profile-as`.
 
-- `ArcCore-<name>-<architectures>.zip` unless `--asset-name` overrides it
-- `engine.json`
+Use one output folder per engine serial and keep it: a later rollback description needs that engine's `engine.json`.
 
-`--same-profile-as` may be repeated when a previous engine uses the same profile layout. Architecture values are `arm64` and `x86_64`. Comma-separated lists also work for `--arch`, `--shell-format`, `--arc-build`, and `--same-profile-as`.
+Outputs: `ArcCore-<name>-<architectures>.zip` (unless `--asset-name` overrides it) and `engine.json`.
 
 ## 4. Package a runtime asset
 
-Build the final runtime payload first. The payload root must contain the runtime files exactly as they should appear below `Runtimes/<serial>/`, including:
-
-- `ArcKeepAlive.dylib`
-- `bin/arc-alive-update`
-- helper tools and scripts
-- default config files
-- any other runtime support files
-
-The packager inserts `runtime.json` into the payload before hashing, so use the metadata output path for the manifest input:
+Build the final runtime payload first, with a helper built in release configuration from source that contains the production anchors. The payload root holds the files exactly as they appear below `Runtimes/<serial>/`: `ArcKeepAlive.dylib`, `bin/arc-alive-update`, the helper tools and scripts, and the default config files. The packager inserts `runtime.json` before hashing.
 
 ```sh
 scripts/make-runtime.sh \
   --payload /path/to/runtime-payload \
-  --output-dir /path/to/release-work \
+  --output-dir /path/to/release-work/runtime-14 \
   --serial 14 \
   --version 1.4.0 \
   --shell-format 2 \
@@ -129,25 +124,24 @@ scripts/make-runtime.sh \
   --root-public-key ROOT2_BASE64
 ```
 
-Outputs:
+Outputs: `ArcAliveRuntime-<version>-<serial>.zip` (unless `--asset-name` overrides it) and `runtime.json`.
 
-- `ArcAliveRuntime-<version>-<serial>.zip` unless `--asset-name` overrides it
-- `runtime.json`
+## 5. Upload the assets
 
-The command refuses a helper containing `--allow-insecure-localhost`, `--test-skip-`, `--test-root-keys`, `--check-engine-script`, `--arc-binary`, or `ARC_ALIVE_UPDATE_TEST_FAST`. It also refuses a helper that does not contain both supplied production root public keys.
+Create the GitHub Releases (`engine-<serial>`, `runtime-<serial>`), upload the zips under exactly the file names the packager printed, and make the releases immutable. Download each asset from its public URL and compare its SHA-256 with the packager output. Clients see nothing yet: no manifest points at the assets.
 
-## 5. Release description file
+## 6. Release description file
 
-Create a small JSON file such as `release-description.json`:
+Write release notes as `notes/<release id>.md` (headings, paragraphs, lists, emphasis, code spans and `https` links only), then a description such as `release-work/2026.48.1/stable.json`:
 
 ```json
 {
   "channel": "stable",
   "release": {
     "id": "2026.48.1",
-    "build": 202604801,
+    "build": 2026112601,
     "title": "Arc Alive 2026.48.1",
-    "notes_html_file": "notes/2026.48.1.html",
+    "notes_html_file": "../../notes/2026.48.1.md",
     "notes_url": "https://arc.axu.dev/release-notes/2026.48.1.html",
     "engine": 2026112601,
     "runtime": 14,
@@ -156,7 +150,7 @@ Create a small JSON file such as `release-description.json`:
   },
   "engine_assets": [
     {
-      "metadata": "engine.json",
+      "metadata": "../engine-2026112601/engine.json",
       "urls": [
         "https://github.com/AdamEXu/arc-keepalive/releases/download/engine-2026112601/ArcCore-159.0.8154.34-r2-arm64.zip"
       ]
@@ -164,7 +158,7 @@ Create a small JSON file such as `release-description.json`:
   ],
   "runtime_assets": [
     {
-      "metadata": "runtime.json",
+      "metadata": "../runtime-14/runtime.json",
       "urls": [
         "https://github.com/AdamEXu/arc-keepalive/releases/download/runtime-14/ArcAliveRuntime-1.4.0-14.zip"
       ]
@@ -175,143 +169,97 @@ Create a small JSON file such as `release-description.json`:
 }
 ```
 
-`notes_html_file` may point at either a Markdown source file or an HTML fragment in the allowed subset. Relative paths are resolved relative to the description file. `rollback` is normally null. When used it has the form:
+Relative paths are resolved from the description file. `build` is `YYYYMMDDnn` and must grow with every release on the channel. `rollout_percent` is required. The tool keeps the previous engine and runtime entries from `--existing` so a rollback target stays described.
 
-```json
-{"from": 2026112602, "to": 2026112601}
-```
+## 7. Author and sign a channel manifest
 
-Both serials must have engine entries in the manifest. Rollback is an emergency engine rollback control.
-
-## 6. Author and sign a channel manifest
-
-Preview first:
+Preview, read the output, then write:
 
 ```sh
 scripts/manifest.sh update \
-  --description release-description.json \
+  --description release-work/2026.48.1/stable.json \
+  --existing docs/update/v1/stable.json \
   --delegation "$HOME/.arc-alive-release/delegation.json" \
   --release-key "$HOME/.arc-alive-release/release.ed25519.json" \
   --root-public-key ROOT1_BASE64 \
   --root-public-key ROOT2_BASE64 \
-  --output update/v1/stable.json \
+  --output docs/update/v1/stable.json \
   --dry-run
 ```
 
-Then write it:
+Run the same command without `--dry-run` to write `docs/update/v1/stable.json` and its readable sidecar `stable.payload.json`. Only the first manifest of a channel uses `--initial` in place of `--existing`.
 
-```sh
-scripts/manifest.sh update \
-  --description release-description.json \
-  --delegation "$HOME/.arc-alive-release/delegation.json" \
-  --release-key "$HOME/.arc-alive-release/release.ed25519.json" \
-  --root-public-key ROOT1_BASE64 \
-  --root-public-key ROOT2_BASE64 \
-  --output update/v1/stable.json
-```
+The tool chooses a date-based serial greater than the existing serial and refuses a serial, build, engine or runtime target that would go backwards, an `--existing` file from another channel, and a manifest that expires within 30 days. `--serial N` is available for controlled migrations only.
 
-When updating an existing channel, pass the currently published signed envelope:
+Beta first, then stable: author the beta manifest with a beta description and `--existing docs/update/v1/beta.json`. To publish the same release on stable, copy the description, set `"channel": "stable"`, and run `manifest update` with `--existing docs/update/v1/stable.json`. `promote` and `hold` never change the channel.
 
-```sh
-  --existing update/v1/stable.json
-```
+## 8. Promote, hold, roll back, re-sign
 
-The tool chooses a date-based serial greater than the existing serial. `--serial N` is available for controlled migrations, but a serial that reuses or decreases the current serial is refused. Target engine and runtime serials must not decrease. The output sidecar is `<channel>.payload.json`, the exact readable payload bytes embedded in the signed envelope.
+All of these take the published envelope of the channel as `--existing`, write a new serial, and keep the release itself. Write to a new file, review it, then move it over the published one.
 
-The lower-level commands are available when needed:
-
-- `scripts/manifest.sh propose --description FILE --output payload.json`
-- `scripts/manifest.sh sign --payload payload.json ... --output update/v1/stable.json`
-- `scripts/manifest.sh promote ...`
-- `scripts/manifest.sh hold ...`
-
-## 7. Hold or reduce a bad release
-
-To stop new rollout while preserving the release metadata, create a new manifest serial with a lower rollout and optional artifact hold:
-
-```sh
-scripts/manifest.sh hold \
-  --existing update/v1/stable.json \
-  --delegation "$HOME/.arc-alive-release/delegation.json" \
-  --release-key "$HOME/.arc-alive-release/release.ed25519.json" \
-  --root-public-key ROOT1_BASE64 \
-  --root-public-key ROOT2_BASE64 \
-  --rollout-percent 0 \
-  --hold 2026112601 \
-  --output update/v1/stable-next.json
-```
-
-Review the output, then replace `update/v1/stable.json` in the pages publish input. A hold applies to the engine or runtime artifact serial, not the manifest serial. For an emergency engine rollback, author a new description with `rollback` and both engine entries present, then sign it as a normal update. Rollback ignores rollout percentage when applicable.
-
-To increase rollout after validation, use `promote`:
+Raise the rollout after validation. `promote` sets 100 when `--rollout-percent` is left out:
 
 ```sh
 scripts/manifest.sh promote \
-  --existing update/v1/stable.json \
+  --existing docs/update/v1/stable.json \
   --delegation "$HOME/.arc-alive-release/delegation.json" \
   --release-key "$HOME/.arc-alive-release/release.ed25519.json" \
   --root-public-key ROOT1_BASE64 \
   --root-public-key ROOT2_BASE64 \
-  --rollout-percent 100 \
-  --output update/v1/stable-next.json
+  --rollout-percent 50 \
+  --output release-work/stable-next.json
 ```
 
-## 8. Release notes
+Stop a bad release: `hold` with `--rollout-percent 0` and `--hold <engine or runtime serial>` (artifact serials, not the manifest serial). A held serial is never downloaded or activated and a staged copy is discarded.
 
-Render a notes Markdown file as validated HTML. HTML input is also accepted if it already uses the allowed subset:
+Emergency engine rollback: author a new description with `"rollback": {"from": <bad engine>, "to": <previous engine>}`, list both engines in `engine_assets` (the previous engine's kept `engine.json`), and sign it with `manifest update`. Clients follow it only when `from` lists `to` in `same_profile_as`; `from` is then treated as held.
+
+Re-sign without a release, at least every 60 days and right after a delegation renewal: run `hold` with only the required options. It keeps the rollout and holds, takes a fresh serial, and embeds the delegation you pass:
 
 ```sh
-scripts/release-notes.sh \
-  --input notes/2026.48.1.md \
-  --release-id 2026.48.1 \
-  --output release-notes/2026.48.1.html
+scripts/manifest.sh hold \
+  --existing docs/update/v1/stable.json \
+  --delegation "$HOME/.arc-alive-release/delegation.json" \
+  --release-key "$HOME/.arc-alive-release/release.ed25519.json" \
+  --root-public-key ROOT1_BASE64 \
+  --root-public-key ROOT2_BASE64 \
+  --output release-work/stable-resigned.json
 ```
 
-Allowed HTML is intentionally small: headings, paragraphs, lists, links, emphasis, strong text and code. Links must use HTTPS.
+Do this for every channel (`stable` and `beta`).
 
-## 9. Publish plan
+## 9. Publish plan and commit
 
-After uploading or while preparing to upload the zips, print the full plan:
+The plan verifies the envelope with the client verifier, checks that the notes are exactly the signed `release.notes_html`, and checks every given zip against the signed size, SHA-256 and download file name. It lists any target asset you did not pass under `target_assets_not_given_must_already_exist`; those must already be uploaded.
 
 ```sh
 scripts/publish-plan.sh \
-  --envelope update/v1/stable.json \
-  --payload update/v1/stable.payload.json \
-  --notes-html notes/2026.48.1.html \
-  --asset ArcCore-159.0.8154.34-r2-arm64.zip \
-  --asset ArcAliveRuntime-1.4.0-14.zip \
+  --envelope docs/update/v1/stable.json \
+  --payload docs/update/v1/stable.payload.json \
+  --notes-html notes/2026.48.1.md \
+  --asset release-work/engine-2026112601/ArcCore-159.0.8154.34-r2-arm64.zip \
+  --asset release-work/runtime-14/ArcAliveRuntime-1.4.0-14.zip \
+  --root-public-key ROOT1_BASE64 \
+  --root-public-key ROOT2_BASE64 \
   --dry-run
 ```
 
-To stage the exact pages-branch files locally without pushing:
+Without `--dry-run` and with `--output-dir .` it stages, relative to the repository root:
 
-```sh
-scripts/publish-plan.sh \
-  --envelope update/v1/stable.json \
-  --payload update/v1/stable.payload.json \
-  --notes-html notes/2026.48.1.html \
-  --asset ArcCore-159.0.8154.34-r2-arm64.zip \
-  --asset ArcAliveRuntime-1.4.0-14.zip \
-  --output-dir /path/to/pages-checkout
-```
+- `docs/update/v1/<channel>.json`: signed canonical envelope
+- `docs/update/v1/<channel>.payload.json`: readable exact payload bytes
+- `docs/release-notes/<id>.html`: validated release notes
 
-The pages files are:
+Commit those files on `main` and push. CI verifies them and fast-forwards `pages`. After the deploy, fetch `https://arc.axu.dev/update/v1/<channel>.json` and compare it byte for byte with the committed file.
 
-- `update/v1/<channel>.json`: signed canonical envelope
-- `update/v1/<channel>.payload.json`: readable exact payload bytes
-- `release-notes/<id>.html`: validated release notes
+## 10. Weekly release checklist
 
-The JSON output also lists the GitHub Release asset names. The tool never pushes, creates a GitHub Release, or commits to the pages branch.
-
-## 10. Weekly stable release checklist
-
-1. Build and sign the engine and runtime artifacts outside the repository.
-2. Package the engine and runtime assets.
-3. Write release notes and the release description file.
-4. Dry-run `manifest update` with the existing channel envelope.
-5. Sign the update and inspect the output JSON.
-6. Dry-run the publish plan.
-7. Upload only the listed zips to the GitHub Release.
-8. Commit only the listed files to the pages branch through the normal CI or manual flow.
-9. Start at a low rollout percentage, then use `manifest promote` to increase it.
-10. If problems appear, use `manifest hold` with rollout 0, or author an emergency rollback.
+1. Build and sign the engine and runtime outside the repository.
+2. Package the engine and runtime (sections 3 and 4).
+3. Upload the zips and check their public SHA-256 (section 5).
+4. Write the notes and the beta description (section 6).
+5. Dry-run, then sign the beta manifest with `--existing docs/update/v1/beta.json` (section 7). Read `warnings`.
+6. Publish plan, commit on `main`, push, confirm the live file (section 9).
+7. Let the owner Mac and the VM update from beta.
+8. Repeat steps 4 to 6 for stable at a low rollout, then `promote` (section 8).
+9. If problems appear: `hold` with rollout 0, or an emergency rollback.

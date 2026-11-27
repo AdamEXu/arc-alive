@@ -2,6 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT/updater"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}"
-exec swift run -c release --build-path .build arc-alive-release "$@"
+SWIFT_ARGS=(-c release --package-path "$ROOT/updater" --build-path "$ROOT/updater/.build")
+swift build "${SWIFT_ARGS[@]}" --product arc-alive-release >&2
+BIN="$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)"
+exec "$BIN/arc-alive-release" "$@"
