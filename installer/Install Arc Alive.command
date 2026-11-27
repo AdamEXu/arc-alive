@@ -43,6 +43,7 @@ read_pinned_release || fail "The installer folder is damaged. Download Arc Alive
   fail "This Arc Alive package works only on Macs with Apple silicon."
 xattr -dr com.apple.quarantine "$ROOT" 2>/dev/null || true
 
+[ -n "$(canonical_store_root 2>/dev/null || true)" ] || fail "The installer folder is damaged. Download Arc Alive again."
 choose_store_root
 log "package $ROOT, pinned Arc $PIN_VERSION ($PIN_BUILD), store $STORE_ROOT, destination $DESTAPP"
 if [ "${STORE_SHARED:-1}" != 1 ]; then

@@ -219,7 +219,9 @@ public struct AssetPackager {
             throw ReleaseToolError.missingFile(options.checkReleaseBinaryScript.path)
         }
         _ = try ReleaseProcessRunner.requireSuccess(options.checkReleaseBinaryScript, arguments: [helper.path])
+        _ = try ReleaseProcessRunner.requireSuccess(options.checkReleaseBinaryScript, arguments: [dylib.path])
         try validateProductionAnchors(in: helper, rootPublicKeys: options.rootPublicKeys)
+        try validateStoreRoot(file: storeRootFile, binaries: [helper, dylib])
 
         if signatureVerification == .process {
             let machos = try ReleaseFileUtilities.regularFiles(under: payload).filter { ReleaseFileUtilities.isMachO(at: $0) }
@@ -370,6 +372,20 @@ public struct AssetPackager {
                 "cert_sha1": certificateSHA1
             ]
         ]
+    }
+
+    private func validateStoreRoot(file: URL, binaries: [URL]) throws {
+        let text = try String(contentsOf: file, encoding: .utf8)
+        let line = text.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""
+        guard line == StoreLocation.root else {
+            throw ReleaseToolError.refusal("store-root.txt says \(line) but this release tool was built for \(StoreLocation.root)")
+        }
+        let needle = Data(StoreLocation.root.utf8)
+        for binary in binaries {
+            guard try Data(contentsOf: binary).range(of: needle) != nil else {
+                throw ReleaseToolError.refusal("\(binary.lastPathComponent) was not built for store root \(StoreLocation.root)")
+            }
+        }
     }
 
     private func extractLikeHelper(_ zip: URL, into directory: URL, unpackedSize: UInt64) throws -> URL {

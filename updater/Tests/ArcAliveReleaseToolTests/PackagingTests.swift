@@ -141,6 +141,44 @@ import ArcAliveUpdateCore
     }
 }
 
+@Test func runtimePackageRejectsTestingDylibsAndAnotherStoreRoot() throws {
+    let root = try releaseTemporaryDirectory("runtime-dylib-root")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let keys = [Data(repeating: 1, count: 32).base64EncodedString(), Data(repeating: 2, count: 32).base64EncodedString()]
+    let checkScript = URL(fileURLWithPath: "/Volumes/T9/projects/arc-keepalive-updater/updater/scripts/check-release-binary.sh")
+    func package(_ payload: URL, _ name: String) throws {
+        _ = try AssetPackager(signatureVerification: .disabledForTests).packageRuntime(RuntimePackageOptions(
+            payload: payload,
+            outputDirectory: root.appendingPathComponent(name, isDirectory: true),
+            serial: 14,
+            version: "1.4.0",
+            shellFormats: [2],
+            certificateSHA1: String(repeating: "d", count: 40),
+            rootPublicKeys: keys,
+            checkReleaseBinaryScript: checkScript
+        ))
+    }
+
+    let testingDylib = try makeFakeRuntimePayload(root: root.appendingPathComponent("testing", isDirectory: true), rootKeys: keys, testingMarker: nil)
+    let dylib = testingDylib.appendingPathComponent("ArcKeepAlive.dylib")
+    try Data((try String(contentsOf: dylib, encoding: .utf8) + "ARC_ALIVE_UPDATE_TEST_ROOT_KEYS\n").utf8).write(to: dylib)
+    releaseExpectThrows(try package(testingDylib, "testing-out")) { error in
+        releaseExpectTrue(String(describing: error).contains("test-build controls"))
+    }
+
+    let otherRoot = try makeFakeRuntimePayload(root: root.appendingPathComponent("other", isDirectory: true), rootKeys: keys, testingMarker: nil)
+    try Data("/Users/Shared/Somewhere Else\n".utf8).write(to: otherRoot.appendingPathComponent("store-root.txt"))
+    releaseExpectThrows(try package(otherRoot, "other-out")) { error in
+        releaseExpectTrue(String(describing: error).contains("store-root.txt"))
+    }
+
+    let staleBinary = try makeFakeRuntimePayload(root: root.appendingPathComponent("stale", isDirectory: true), rootKeys: keys, testingMarker: nil)
+    try Data("fake dylib\n/Users/Shared/Old Root\n".utf8).write(to: staleBinary.appendingPathComponent("ArcKeepAlive.dylib"))
+    releaseExpectThrows(try package(staleBinary, "stale-out")) { error in
+        releaseExpectTrue(String(describing: error).contains("was not built for store root"))
+    }
+}
+
 @Test func runtimePackageRefusesMissingProductionAnchors() throws {
     let root = try releaseTemporaryDirectory("runtime-anchors")
     defer { try? FileManager.default.removeItem(at: root) }
@@ -181,14 +219,14 @@ func makeFakeFramework(root: URL) throws -> URL {
 func makeFakeRuntimePayload(root: URL, rootKeys: [String], testingMarker: String?) throws -> URL {
     let payload = root.appendingPathComponent("payload", isDirectory: true)
     try FileManager.default.createDirectory(at: payload.appendingPathComponent("bin"), withIntermediateDirectories: true)
-    try Data("fake dylib\n".utf8).write(to: payload.appendingPathComponent("ArcKeepAlive.dylib"))
-    var helper = "fake helper\n" + rootKeys.joined(separator: "\n") + "\n"
+    try Data("fake dylib\n\(StoreLocation.root)\n".utf8).write(to: payload.appendingPathComponent("ArcKeepAlive.dylib"))
+    var helper = "fake helper\n\(StoreLocation.root)\n" + rootKeys.joined(separator: "\n") + "\n"
     if let testingMarker {
         helper += testingMarker + "\n"
     }
     try Data(helper.utf8).write(to: payload.appendingPathComponent("bin/arc-alive-update"))
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: payload.appendingPathComponent("bin/arc-alive-update").path)
     try Data("#!/bin/sh\nexit 0\n".utf8).write(to: payload.appendingPathComponent("check-engine.sh"))
-    try Data("/Users/Shared/Arc Alive\n".utf8).write(to: payload.appendingPathComponent("store-root.txt"))
+    try Data("\(StoreLocation.root)\n".utf8).write(to: payload.appendingPathComponent("store-root.txt"))
     return payload
 }
