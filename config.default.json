@@ -8,7 +8,8 @@
   "featureFlags": {
     "overrides": {
       "arc-force-sign-out-enabled": false,
-      "arc-updates-dialog-enabled": false
+      "arc-updates-dialog-enabled": false,
+      "clear-firestore-when-remote-user-fails-to-fetch-enabled": false
     }
   },
   "services": {
