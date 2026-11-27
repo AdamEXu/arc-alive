@@ -142,7 +142,7 @@ public final class RunLock {
     }
 }
 
-private final class BlockingFileLock {
+final class BlockingFileLock {
     private let descriptor: Int32
 
     init(url: URL) throws {
@@ -262,12 +262,11 @@ public final class UpdateLifecycle {
         }
         let activeGeneration = try requiredActiveGenerationNumber()
         let active = try validateGeneration(activeGeneration, requireExternalCapability: false)
-        var userState = try UserStateStore.load(from: options.userStateFile)
+        let userState = try UserStateStore.load(from: options.userStateFile)
         if let activation = state.activation,
            activation.toGeneration == activeGeneration,
            activation.fromEngineSerial == activation.toEngineSerial {
-            userState.lastEngineSerial = active.engineSerial
-            try UserStateStore.save(userState, to: options.userStateFile)
+            try UserStateStore.update(at: options.userStateFile) { $0.lastEngineSerial = active.engineSerial }
             return LifecycleOutput(command: "backup-profile", result: "not_needed", state: state.phase, generation: activeGeneration, reason: "runtime_only")
         }
         if userState.lastEngineSerial == active.engineSerial {
@@ -309,12 +308,13 @@ public final class UpdateLifecycle {
             createdAt: options.now(),
             fingerprint: fingerprint
         )
-        userState.profileBackup = backup
-        userState.profileRestore = nil
-        if let activation = state.activation, activation.toGeneration == activeGeneration {
-            userState.lastEngineSerial = activation.fromEngineSerial
+        try UserStateStore.update(at: options.userStateFile) { userState in
+            userState.profileBackup = backup
+            userState.profileRestore = nil
+            if let activation = state.activation, activation.toGeneration == activeGeneration {
+                userState.lastEngineSerial = activation.fromEngineSerial
+            }
         }
-        try UserStateStore.save(userState, to: options.userStateFile)
         options.logger?.log("profile_backup_created", details: ["generation": String(activeGeneration), "engine": String(active.engineSerial)])
         return LifecycleOutput(command: "backup-profile", result: "created", state: state.phase, generation: activeGeneration, backupPath: finalURL.path)
     }
@@ -365,10 +365,11 @@ public final class UpdateLifecycle {
             usleep(useconds_t(max(0.01, options.pollInterval) * 1_000_000))
         }
 
-        var userState = try UserStateStore.load(from: options.userStateFile)
-        if userState.cleanExit {
-            userState.cleanExit = false
-            try UserStateStore.save(userState, to: options.userStateFile)
+        let exitedCleanly = try UserStateStore.update(at: options.userStateFile) { userState -> Bool in
+            defer { userState.cleanExit = false }
+            return userState.cleanExit
+        }
+        if exitedCleanly {
             return LifecycleOutput(command: "supervise", result: "clean_exit", state: .probation)
         }
 
@@ -480,9 +481,8 @@ public final class UpdateLifecycle {
         if (try? readRelaunchRequest(from: requestURL))??.id != request.id {
             return LifecycleOutput(command: "relaunch", result: "superseded", reason: "replaced")
         }
-        var userState = try UserStateStore.load(from: options.userStateFile)
-        userState.relaunchRequestedAt = options.now()
-        try UserStateStore.save(userState, to: options.userStateFile)
+        let requestedAt = options.now()
+        try UserStateStore.update(at: options.userStateFile) { $0.relaunchRequestedAt = requestedAt }
         try openArcApplication()
         return LifecycleOutput(command: "relaunch", result: "relaunched")
     }
@@ -556,10 +556,11 @@ public final class UpdateLifecycle {
             try injectFault(.afterRollbackRename)
         }
         quarantineFailedSerials(state: &state, activation: activation, rollback: rollback)
-        var userState = try UserStateStore.load(from: options.userStateFile)
-        userState.pendingNotice = PendingNotice(kind: "rollback", releaseID: rollback.releaseID, at: options.now())
-        userState.cleanExit = false
-        try UserStateStore.save(userState, to: options.userStateFile)
+        let notice = PendingNotice(kind: "rollback", releaseID: rollback.releaseID, at: options.now())
+        try UserStateStore.update(at: options.userStateFile) { userState in
+            userState.pendingNotice = notice
+            userState.cleanExit = false
+        }
         state.phase = .idle
         state.activation = nil
         state.rollback = nil
@@ -577,7 +578,7 @@ public final class UpdateLifecycle {
     }
 
     private func restoreOrDiscardProfileBackup(activation: ActivationState?, targetMetadata: GenerationMetadata) throws {
-        var userState = try UserStateStore.load(from: options.userStateFile)
+        let userState = try UserStateStore.load(from: options.userStateFile)
         if let backup = userState.profileBackup,
            let activation,
            backup.generation == activation.toGeneration,
@@ -589,31 +590,37 @@ public final class UpdateLifecycle {
                 let currentFingerprint = FileManager.default.fileExists(atPath: profile.path) ? try? ProfileFingerprinter.capture(profileRoot: profile) : nil
                 if currentFingerprint == backup.fingerprint {
                     try removeBackupDirectory(at: backupURL)
-                    userState.profileBackup = nil
+                    try UserStateStore.update(at: options.userStateFile) { $0.profileBackup = nil }
                 } else {
-                    try restoreProfileBackup(backup, backupURL: backupURL, userState: &userState)
+                    try restoreProfileBackup(backup, backupURL: backupURL, pendingRestore: userState.profileRestore)
                 }
             } else {
-                userState.profileBackup = nil
-                userState.profileRestore = nil
+                try UserStateStore.update(at: options.userStateFile) { userState in
+                    userState.profileBackup = nil
+                    userState.profileRestore = nil
+                }
             }
         }
-        userState.lastEngineSerial = targetMetadata.engineSerial
-        userState.cleanExit = false
-        try UserStateStore.save(userState, to: options.userStateFile)
+        try UserStateStore.update(at: options.userStateFile) { userState in
+            userState.lastEngineSerial = targetMetadata.engineSerial
+            userState.cleanExit = false
+        }
     }
 
-    private func restoreProfileBackup(_ backup: ProfileBackupState, backupURL: URL, userState: inout UserState) throws {
+    private func persistRestore(_ restore: ProfileRestoreState) throws {
+        try UserStateStore.update(at: options.userStateFile) { $0.profileRestore = restore }
+    }
+
+    private func restoreProfileBackup(_ backup: ProfileBackupState, backupURL: URL, pendingRestore: ProfileRestoreState?) throws {
         let profile = URL(fileURLWithPath: backup.profilePath, isDirectory: true).standardizedFileURL
         let parent = profile.deletingLastPathComponent()
-        var restore = userState.profileRestore ?? ProfileRestoreState(
+        var restore = pendingRestore ?? ProfileRestoreState(
             backupPath: backupURL.path,
             profilePath: profile.path,
             temporaryPath: parent.appendingPathComponent(".arc-alive-profile-restore-\(UUID().uuidString).tmp", isDirectory: true).path,
             asidePath: uniqueFailedProfileDestination(parent: parent).path
         )
-        userState.profileRestore = restore
-        try UserStateStore.save(userState, to: options.userStateFile)
+        try persistRestore(restore)
         let backupURL = URL(fileURLWithPath: restore.backupPath, isDirectory: true)
         let profileURL = URL(fileURLWithPath: restore.profilePath, isDirectory: true)
         let temporaryURL = URL(fileURLWithPath: restore.temporaryPath, isDirectory: true)
@@ -627,8 +634,7 @@ public final class UpdateLifecycle {
             }
             try copyTree(from: backupURL, to: temporaryURL)
             restore.copyComplete = true
-            userState.profileRestore = restore
-            try UserStateStore.save(userState, to: options.userStateFile)
+            try persistRestore(restore)
         }
 
         if !restore.currentMovedAside {
@@ -636,8 +642,7 @@ public final class UpdateLifecycle {
                 try FileManager.default.moveItem(at: profileURL, to: asideURL)
             }
             restore.currentMovedAside = true
-            userState.profileRestore = restore
-            try UserStateStore.save(userState, to: options.userStateFile)
+            try persistRestore(restore)
             try injectFault(.afterProfileMovedAside)
         }
 
@@ -651,21 +656,21 @@ public final class UpdateLifecycle {
                 throw UpdaterError.missingFile("restored profile copy is missing at \(temporaryURL.path)")
             }
             restore.restored = true
-            userState.profileRestore = restore
-            try UserStateStore.save(userState, to: options.userStateFile)
+            try persistRestore(restore)
         }
 
         if FileManager.default.fileExists(atPath: backupURL.path) {
             try removeBackupDirectory(at: backupURL)
         }
-        userState.profileBackup = nil
-        userState.profileRestore = nil
-        try UserStateStore.save(userState, to: options.userStateFile)
+        try UserStateStore.update(at: options.userStateFile) { userState in
+            userState.profileBackup = nil
+            userState.profileRestore = nil
+        }
         removeFailedProfileCopies(parent: parent, olderThan: options.now().addingTimeInterval(-Self.failedProfileRetention), keeping: nil)
     }
 
     private func deleteBackupAfterCommit(activation: ActivationState) throws {
-        var userState = try UserStateStore.load(from: options.userStateFile)
+        let userState = try UserStateStore.load(from: options.userStateFile)
         if let backup = userState.profileBackup,
            backup.generation == activation.toGeneration,
            backup.engineSerial == activation.toEngineSerial,
@@ -673,11 +678,12 @@ public final class UpdateLifecycle {
            FileManager.default.fileExists(atPath: backupURL.path) {
             try removeBackupDirectory(at: backupURL)
         }
-        userState.profileBackup = nil
-        userState.profileRestore = nil
-        userState.lastEngineSerial = activation.toEngineSerial
-        userState.cleanExit = false
-        try UserStateStore.save(userState, to: options.userStateFile)
+        try UserStateStore.update(at: options.userStateFile) { userState in
+            userState.profileBackup = nil
+            userState.profileRestore = nil
+            userState.lastEngineSerial = activation.toEngineSerial
+            userState.cleanExit = false
+        }
         try removeUnmanagedBackups(referencedPath: nil)
         removeFailedProfileCopies(parent: profileParentDirectory(), olderThan: nil, keeping: nil)
     }

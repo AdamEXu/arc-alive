@@ -618,6 +618,24 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     }
 
     @Test
+    func userStateUpdatesWaitForTheUserStateLock() async throws {
+        let fixture = try makeLifecycleFixture(name: "u5-user-state-lock")
+        var held: BlockingFileLock? = try BlockingFileLock(url: UserStateStore.lockFile(for: fixture.userStateFile))
+        let url = fixture.userStateFile
+        let writer = Task.detached {
+            try UserStateStore.update(at: url) { $0.cleanExit = true }
+        }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let before = try UserStateStore.load(from: url)
+        requireEqual(before.cleanExit, false)
+        held = nil
+        _ = held
+        try await writer.value
+        let after = try UserStateStore.load(from: url)
+        requireEqual(after.cleanExit, true)
+    }
+
+    @Test
     func relaunchTimesOutWithoutOpeningArc() throws {
         let fixture = try makeLifecycleFixture(name: "u5-relaunch-timeout")
         var opens = 0

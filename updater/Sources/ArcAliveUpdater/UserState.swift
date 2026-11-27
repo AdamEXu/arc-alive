@@ -249,6 +249,24 @@ public enum UserStateStore {
     public static func save(_ state: UserState, to url: URL) throws {
         try AtomicFileWriter.write(encoder().encode(state), to: url, mode: 0o600)
     }
+
+    public static func lockFile(for url: URL) -> URL {
+        url.appendingPathExtension("lock")
+    }
+
+    /// Every writer of user-state.json, the dylib included, holds an exclusive flock on
+    /// `lockFile(for:)` around its read-modify-write; otherwise concurrent writers lose fields.
+    @discardableResult
+    public static func update<T>(at url: URL, _ body: (inout UserState) throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let lock = try BlockingFileLock(url: lockFile(for: url))
+        return try withExtendedLifetime(lock) {
+            var state = try load(from: url)
+            let result = try body(&state)
+            try save(state, to: url)
+            return result
+        }
+    }
 }
 
 public enum ProfileFingerprinter {
