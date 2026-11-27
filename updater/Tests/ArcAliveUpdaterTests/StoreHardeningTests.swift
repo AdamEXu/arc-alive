@@ -216,6 +216,20 @@ private func lastResult(_ collector: EventCollector) -> [String: Any]? {
     }
 }
 
+struct ProcessRunnerTests {
+    @Test
+    func processTimeoutTerminatesAStuckChild() throws {
+        let started = Date()
+        let result = try ProcessRunner.run(
+            URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "sleep 30"],
+            timeout: 0.1
+        )
+        requireTrue(result.timedOut)
+        requireTrue(Date().timeIntervalSince(started) < 5)
+    }
+}
+
 struct ExtractionCapAndMachOTests {
     @Test
     func machODetectionCoversThinAndFat32And64BitMagics() throws {

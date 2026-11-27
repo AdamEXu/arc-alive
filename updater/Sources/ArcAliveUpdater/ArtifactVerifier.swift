@@ -28,6 +28,7 @@ public struct VerificationTools: Sendable {
 
 public enum ArtifactVerifier {
     public static let engineLoadCheckCommand = "__engine-load-check"
+    public static let engineLoadCheckTimeout: TimeInterval = 10
 
     public static func verifyExtractedEngine(root: URL, pin: AssetPin, serial: UInt64, tools: VerificationTools) throws -> URL {
         let framework = try locateEngineFramework(root: root)
@@ -59,7 +60,10 @@ public enum ArtifactVerifier {
                 throw UpdaterError.missingFile(binary.path)
             }
             let helper = tools.engineLoadCheckHelper ?? URL(fileURLWithPath: CommandLine.arguments[0])
-            let result = try ProcessRunner.run(helper, arguments: [engineLoadCheckCommand, binary.path])
+            let result = try ProcessRunner.run(helper, arguments: [engineLoadCheckCommand, binary.path], timeout: engineLoadCheckTimeout)
+            if result.timedOut {
+                throw UpdaterError.verificationFailed("engine load check timed out")
+            }
             guard result.status == 0 else {
                 let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
                 if result.terminatedBySignal {

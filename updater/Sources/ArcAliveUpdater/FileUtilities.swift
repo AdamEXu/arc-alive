@@ -252,10 +252,11 @@ public struct ProcessResult: Equatable, Sendable {
     public let stdout: String
     public let stderr: String
     public let terminatedBySignal: Bool
+    public let timedOut: Bool
 }
 
 public enum ProcessRunner {
-    public static func run(_ executable: URL, arguments: [String], environment: [String: String]? = nil) throws -> ProcessResult {
+    public static func run(_ executable: URL, arguments: [String], environment: [String: String]? = nil, timeout: TimeInterval? = nil) throws -> ProcessResult {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
@@ -275,6 +276,24 @@ public enum ProcessRunner {
         process.standardOutput = stdout
         process.standardError = stderr
         try process.run()
+        var timedOut = false
+        if let timeout {
+            let deadline = Date().addingTimeInterval(timeout)
+            while process.isRunning && Date() < deadline {
+                usleep(10_000)
+            }
+            if process.isRunning {
+                timedOut = true
+                process.terminate()
+                let terminationDeadline = Date().addingTimeInterval(1)
+                while process.isRunning && Date() < terminationDeadline {
+                    usleep(10_000)
+                }
+                if process.isRunning {
+                    kill(process.processIdentifier, SIGKILL)
+                }
+            }
+        }
         process.waitUntilExit()
         try? stdout.close()
         try? stderr.close()
@@ -284,12 +303,13 @@ public enum ProcessRunner {
             status: process.terminationStatus,
             stdout: String(decoding: outData, as: UTF8.self),
             stderr: String(decoding: errData, as: UTF8.self),
-            terminatedBySignal: process.terminationReason == .uncaughtSignal
+            terminatedBySignal: process.terminationReason == .uncaughtSignal,
+            timedOut: timedOut
         )
     }
 
-    public static func requireSuccess(_ executable: URL, arguments: [String], environment: [String: String]? = nil) throws -> ProcessResult {
-        let result = try run(executable, arguments: arguments, environment: environment)
+    public static func requireSuccess(_ executable: URL, arguments: [String], environment: [String: String]? = nil, timeout: TimeInterval? = nil) throws -> ProcessResult {
+        let result = try run(executable, arguments: arguments, environment: environment, timeout: timeout)
         guard result.status == 0 else {
             throw UpdaterError.processFailed(path: executable.path, status: result.status, stderr: result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
         }
