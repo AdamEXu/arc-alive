@@ -973,10 +973,12 @@ public final class UpdateLifecycle {
         if let engineSerial, !state.quarantinedEngineSerials.contains(engineSerial) {
             state.quarantinedEngineSerials.append(engineSerial)
             state.quarantinedEngineSerials.sort()
+            options.logger?.log("engine_quarantined", details: ["serial": String(engineSerial), "reason": rollback.reason])
         }
         if let runtimeSerial, !state.quarantinedRuntimeSerials.contains(runtimeSerial) {
             state.quarantinedRuntimeSerials.append(runtimeSerial)
             state.quarantinedRuntimeSerials.sort()
+            options.logger?.log("runtime_quarantined", details: ["serial": String(runtimeSerial), "reason": rollback.reason])
         }
     }
 

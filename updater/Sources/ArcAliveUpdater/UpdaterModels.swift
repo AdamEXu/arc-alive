@@ -316,6 +316,7 @@ public struct UpdateState: Codable, Equatable, Sendable {
     public var quarantinedRuntimeSerials: [UInt64]
     public var engineLoadCrashAttempts: [String: Int]
     public var refusedAssetHashes: [String: [String]]
+    public var sha256MismatchAttempts: [String: [String: Int]]
     public var previousGeneration: Int?
     public var activation: ActivationState?
     public var rollback: RollbackState?
@@ -338,6 +339,7 @@ public struct UpdateState: Codable, Equatable, Sendable {
         quarantinedRuntimeSerials = []
         engineLoadCrashAttempts = [:]
         refusedAssetHashes = [:]
+        sha256MismatchAttempts = [:]
         previousGeneration = nil
         activation = nil
         rollback = nil
@@ -362,6 +364,7 @@ public struct UpdateState: Codable, Equatable, Sendable {
         quarantinedRuntimeSerials = try container.decodeIfPresent([UInt64].self, forKey: .quarantinedRuntimeSerials) ?? []
         engineLoadCrashAttempts = try container.decodeIfPresent([String: Int].self, forKey: .engineLoadCrashAttempts) ?? [:]
         refusedAssetHashes = try container.decodeIfPresent([String: [String]].self, forKey: .refusedAssetHashes) ?? [:]
+        sha256MismatchAttempts = try container.decodeIfPresent([String: [String: Int]].self, forKey: .sha256MismatchAttempts) ?? [:]
         previousGeneration = try container.decodeIfPresent(Int.self, forKey: .previousGeneration)
         activation = try container.decodeIfPresent(ActivationState.self, forKey: .activation)
         rollback = try container.decodeIfPresent(RollbackState.self, forKey: .rollback)
@@ -385,6 +388,7 @@ public struct UpdateState: Codable, Equatable, Sendable {
         case quarantinedRuntimeSerials = "quarantined_runtime_serials"
         case engineLoadCrashAttempts = "engine_load_crash_attempts"
         case refusedAssetHashes = "refused_asset_hashes"
+        case sha256MismatchAttempts = "sha256_mismatch_attempts"
         case previousGeneration = "previous_generation"
         case activation
         case rollback

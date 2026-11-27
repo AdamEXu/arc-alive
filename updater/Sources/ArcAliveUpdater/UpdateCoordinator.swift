@@ -358,6 +358,7 @@ public final class UpdateCoordinator {
             if !state.quarantinedEngineSerials.contains(rollback.from.serial) {
                 state.quarantinedEngineSerials.append(rollback.from.serial)
                 state.quarantinedEngineSerials.sort()
+                options.logger?.log("engine_quarantined", details: ["serial": String(rollback.from.serial), "reason": "remote_rollback"])
             }
             let record = RollbackState(
                 id: UUID().uuidString.lowercased(),
@@ -386,13 +387,20 @@ public final class UpdateCoordinator {
                 reason: "rollback"
             )
         case .update(let candidate):
-            let refusedHashes = state.refusedAssetHashes[String(verified.manifest.serial)] ?? []
-            let engineRefused = !FileManager.default.fileExists(atPath: layout.engineDirectory(serial: candidate.engine.serial).path) && refusedHashes.contains(AssetPin(asset: candidate.engine.asset).sha256)
-            let runtimeRefused = !FileManager.default.fileExists(atPath: layout.runtimeDirectory(serial: candidate.runtime.serial).path) && refusedHashes.contains(AssetPin(asset: candidate.runtime.asset).sha256)
+            let manifestKey = String(verified.manifest.serial)
+            let refusedHashes = state.refusedAssetHashes[manifestKey] ?? []
+            let mismatchAttempts = state.sha256MismatchAttempts[manifestKey] ?? [:]
+            func assetRefused(_ pin: AssetPin) -> Bool {
+                refusedHashes.contains(pin.sha256) || (mismatchAttempts[pin.sha256] ?? 0) >= 2
+            }
+            let enginePin = AssetPin(asset: candidate.engine.asset)
+            let runtimePin = AssetPin(asset: candidate.runtime.asset)
+            let engineRefused = !FileManager.default.fileExists(atPath: layout.engineDirectory(serial: candidate.engine.serial).path) && assetRefused(enginePin)
+            let runtimeRefused = !FileManager.default.fileExists(atPath: layout.runtimeDirectory(serial: candidate.runtime.serial).path) && assetRefused(runtimePin)
             if engineRefused || runtimeRefused {
                 state.phase = state.stagedGeneration == nil ? .idle : .staged
                 state.lastResult = "no_update"
-                state.lastError = nil
+                state.lastError = "verification_refused"
                 try StateStore.saveState(state, layout: layout)
                 options.logger?.log("refused_asset_skipped", details: ["serial": String(verified.manifest.serial)])
                 return CheckOutcome(result: "no_update", state: state.phase, engineSerial: candidate.engine.serial, reason: "verification_refused")
@@ -406,6 +414,10 @@ public final class UpdateCoordinator {
                 state.lastResult = "no_update"
                 state.lastError = "quarantined"
                 try StateStore.saveState(state, layout: layout)
+                options.logger?.log("update_skipped_quarantined", details: [
+                    "engine": String(candidate.engine.serial),
+                    "runtime": String(candidate.runtime.serial)
+                ])
                 return CheckOutcome(result: "no_update", state: state.phase, engineSerial: candidate.engine.serial, reason: "quarantined")
             }
             if let stagedGeneration = state.stagedGeneration,
@@ -664,6 +676,14 @@ public final class UpdateCoordinator {
                 }
             } catch UpdaterError.cancelled {
                 throw UpdaterError.cancelled
+            } catch let error as UpdaterError {
+                if case .sha256Mismatch = error {
+                    throw AssetVerificationFailure(assetHash: asset.pin.sha256, underlying: error)
+                }
+                if isDownloadInterruption(error) {
+                    throw DownloadInterruption(underlying: error)
+                }
+                throw error
             } catch {
                 if isDownloadInterruption(error) {
                     throw DownloadInterruption(underlying: error)
@@ -971,8 +991,25 @@ public final class UpdateCoordinator {
         ])
     }
 
+    private func underlyingError(_ error: Error) -> Error {
+        var current = error
+        while true {
+            if let wrapped = current as? DownloadInterruption {
+                current = wrapped.underlying
+            } else if let wrapped = current as? TransactionFailure {
+                current = wrapped.underlying
+            } else if let wrapped = current as? DiskSpacePreflightFailure {
+                current = wrapped.underlying
+            } else if let wrapped = current as? AssetVerificationFailure {
+                current = wrapped.underlying
+            } else {
+                return current
+            }
+        }
+    }
+
     private func errorReason(_ error: Error) -> String {
-        let effectiveError = (error as? DownloadInterruption)?.underlying ?? (error as? TransactionFailure)?.underlying ?? (error as? DiskSpacePreflightFailure)?.underlying ?? error
+        let effectiveError = underlyingError(error)
         guard let updaterError = effectiveError as? UpdaterError else {
             if HTTPClient.isOutOfSpaceError(effectiveError) { return "low_disk_space" }
             if HTTPClient.isOfflineError(effectiveError) { return "offline" }
@@ -986,9 +1023,15 @@ public final class UpdateCoordinator {
         case .offline: return "offline"
         case .manifestUnavailable: return "manifest_invalid"
         case .downloadFailed, .downloadSizeMismatch, .httpStatus, .unexpectedHTTPResponse: return "download_failed"
-        case .sha256Mismatch, .treeHashMismatch, .unpackedSizeExceeded, .processFailed, .verificationFailed, .engineLoadCheckCrashed, .unsupportedAssetFormat: return "verification_failed"
+        case .sha256Mismatch: return "sha256_mismatch"
+        case .treeHashMismatch: return "tree_hash_mismatch"
+        case .unpackedSizeExceeded: return "unpacked_size_exceeded"
+        case .processFailed: return "process_failed"
+        case .verificationFailed: return "verification_failed"
+        case .engineLoadCheckCrashed: return "engine_load_check_crashed"
+        case .unsupportedAssetFormat: return "unsupported_asset_format"
         case .cancelled: return "cancelled"
-        case .insecureURL, .forbiddenHost, .invalidURL: return "download_failed"
+        case .insecureURL, .forbiddenHost, .invalidURL: return "invalid_download_url"
         case .corruptState, .missingFile, .commandUnavailable: return "error"
         }
     }
@@ -1119,14 +1162,40 @@ public final class UpdateCoordinator {
         if let refusal = effectiveError as? AssetVerificationFailure,
            let serial = state.transaction?.manifestSerial {
             var crashRefusal = false
-            if let updaterError = refusal.underlying as? UpdaterError, case .engineLoadCheckCrashed = updaterError { crashRefusal = true }
+            var sha256Mismatch = false
+            if let updaterError = refusal.underlying as? UpdaterError {
+                if case .engineLoadCheckCrashed = updaterError { crashRefusal = true }
+                if case .sha256Mismatch = updaterError { sha256Mismatch = true }
+            }
             if !crashRefusal {
                 let key = String(serial)
-                var hashes = state.refusedAssetHashes[key] ?? []
-                if !hashes.contains(refusal.assetHash) {
-                    hashes.append(refusal.assetHash)
-                    hashes.sort()
-                    state.refusedAssetHashes[key] = hashes
+                if sha256Mismatch {
+                    var attempts = state.sha256MismatchAttempts[key] ?? [:]
+                    let count = (attempts[refusal.assetHash] ?? 0) + 1
+                    attempts[refusal.assetHash] = count
+                    state.sha256MismatchAttempts[key] = attempts
+                    options.logger?.log("sha256_mismatch_refusal", details: [
+                        "serial": key,
+                        "asset": refusal.assetHash,
+                        "attempt": String(count)
+                    ])
+                    if count >= 2 {
+                        var hashes = state.refusedAssetHashes[key] ?? []
+                        if !hashes.contains(refusal.assetHash) {
+                            hashes.append(refusal.assetHash)
+                            hashes.sort()
+                            state.refusedAssetHashes[key] = hashes
+                        }
+                        options.logger?.log("asset_refused", details: ["serial": key, "asset": refusal.assetHash, "reason": "sha256_mismatch_twice"])
+                    }
+                } else {
+                    var hashes = state.refusedAssetHashes[key] ?? []
+                    if !hashes.contains(refusal.assetHash) {
+                        hashes.append(refusal.assetHash)
+                        hashes.sort()
+                        state.refusedAssetHashes[key] = hashes
+                    }
+                    options.logger?.log("asset_refused", details: ["serial": key, "asset": refusal.assetHash, "reason": errorReason(refusal.underlying)])
                 }
             }
         }

@@ -339,6 +339,22 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     }
 
     @Test
+    func rollbackLogsQuarantineDecisions() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-rollback-quarantine-log")
+        let lifecycle = try activateFixture(fixture)
+        let log = fixture.root.appendingPathComponent("update.log")
+        lifecycle.options.logger = UpdateLogger(file: log)
+        _ = try lifecycle.backupProfile()
+        try Data("migrated".utf8).write(to: fixture.profile.appendingPathComponent("Default/Web Data"), options: .atomic)
+        let output = try lifecycle.rollback()
+        requireEqual(output.result, "rolled_back")
+        let text = String(decoding: try Data(contentsOf: log), as: UTF8.self)
+        requireTrue(text.contains("engine_quarantined"))
+        requireTrue(text.contains("runtime_quarantined"))
+        requireTrue(text.contains("reason=manual"))
+    }
+
+    @Test
     func rollbackRestoresArcUserDataAfterFirstRunRewrites() throws {
         let fixture = try makeLifecycleFixture(name: "u5-rollback-user-data")
         let userData = fixture.profile.appendingPathComponent("User Data", isDirectory: true)

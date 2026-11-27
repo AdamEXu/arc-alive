@@ -589,6 +589,41 @@ final class EventCollector: @unchecked Sendable {
     }
 
     @Test
+    func sha256MismatchIsRetriedOnceThenRefusedForTheManifest() async throws {
+        let fixture = try makeEndToEndFixture(name: "sha256-two-strikes")
+        defer { fixture.server.stop() }
+        var corrupt = try Data(contentsOf: fixture.engineAsset.zipFile)
+        corrupt[corrupt.count - 1] ^= 0xff
+        try corrupt.write(to: fixture.serverRoot.appendingPathComponent("engine-corrupt-only.zip"))
+        try fixture.writeManifest(fixture.manifestData(engineURLs: [fixture.server.url("engine-corrupt-only.zip")]))
+        let manifestKey = "2026112602"
+
+        for attempt in 1...2 {
+            do {
+                _ = try await fixture.coordinator().check(manual: true)
+                Issue.record("corrupt engine should fail attempt \(attempt)")
+            } catch {
+                requireTrue(String(describing: error).contains("SHA-256 mismatch"), "unexpected error \(error)")
+            }
+            let status = try fixture.coordinator().status()
+            requireEqual(status.lastError, "sha256_mismatch")
+            let state = try StateStore.loadState(layout: StoreLayout(root: fixture.store))
+            requireEqual(state.sha256MismatchAttempts[manifestKey]?[fixture.engineAsset.sha256], attempt)
+            requireEqual(state.refusedAssetHashes[manifestKey]?.contains(fixture.engineAsset.sha256) ?? false, attempt == 2)
+        }
+
+        let outcome = try await fixture.coordinator().check(manual: true)
+        requireEqual(outcome.result, "no_update")
+        requireEqual(outcome.reason, "verification_refused")
+        let status = try fixture.coordinator().status()
+        requireEqual(status.lastError, "verification_refused")
+        requireTrue(status.transaction == nil)
+        let log = String(decoding: try Data(contentsOf: fixture.store.appendingPathComponent("test-update.log")), as: UTF8.self)
+        requireTrue(log.contains("sha256_mismatch_refusal"))
+        requireTrue(log.contains("asset_refused"))
+    }
+
+    @Test
     func alreadyStagedCheckDoesNotCreateAnotherGenerationAndCleansStaleStaging() async throws {
         let fixture = try makeEndToEndFixture(name: "already-staged")
         defer { fixture.server.stop() }
