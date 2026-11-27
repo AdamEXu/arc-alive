@@ -396,10 +396,25 @@ framework_tree_hash() {
     find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256; } | shasum -a 256 | awk '{print $1}')
 }
 
-# Finder metadata added after installation is outside the sealed bundle but
-# makes --strict fail; the deep check still validates every sealed resource.
+# Applying Arc's custom app icon adds an unsealed Icon\r file and sets only the
+# custom-icon flag in the bundle's root FinderInfo, which --strict rejects.
+# Exactly those two are tolerated: a temporary copy without them must pass.
 verify_signature() {
-  codesign --verify --deep --strict "$@" || codesign --verify --deep "$@"
+  local app="${!#}" icon info copy st=1
+  codesign --verify --deep --strict "$@" && return 0
+  icon="$app/$(printf 'Icon\r')"
+  [ -f "$icon" ] && [ ! -L "$icon" ] || return 1
+  info="$(xattr -px com.apple.FinderInfo "$app" 2>/dev/null | tr -d ' \n' || true)"
+  [ -z "$info" ] || [ "$info" = 0000000000000000040000000000000000000000000000000000000000000000 ] || return 1
+  copy="$(mktemp -d "${TMPDIR:-/tmp}/arc-alive-check.XXXXXX")" || return 1
+  if ditto "$app" "$copy/Arc.app"; then
+    rm -f "$copy/Arc.app/$(printf 'Icon\r')"
+    xattr -d com.apple.FinderInfo "$copy/Arc.app" 2>/dev/null || true
+    codesign --verify --deep --strict "${@:1:$#-1}" "$copy/Arc.app" && st=0
+  fi
+  rm -rf "$copy"
+  log "signature checked without the custom icon: status $st"
+  return "$st"
 }
 
 version_lt() {

@@ -82,9 +82,8 @@ if [ -n "$INSTALLED_BUILD" ] && [ "$INSTALLED_BUILD" -gt "$PIN_BUILD" ]; then
   fi
 fi
 
-if ! AUTH_USER_ID="$(plutil -extract session.user.id raw -expect string -o - "$PROFILE/StorableAuthState.json" 2>/dev/null)" || [ -z "$AUTH_USER_ID" ]; then
-  fail "Sign in to Arc first: open Arc, make sure you are signed in, quit Arc, then open this installer again."
-fi
+AUTH_USER_ID="$(plutil -extract session.user.id raw -expect string -o - "$PROFILE/StorableAuthState.json" 2>/dev/null)" || AUTH_USER_ID=""
+log "saved Arc session: ${AUTH_USER_ID:-none, Arc will start with a stable local user}"
 
 INSTALLED_ENGINE=""
 INSTALLED_TREE=""

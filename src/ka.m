@@ -37,6 +37,10 @@ static NSString *KAConfigPath(void) {
     return current;
 }
 
+NSString *KAConfigDir(void) {
+    return KAConfigPath().stringByDeletingLastPathComponent;
+}
+
 NSDictionary *KAConfig(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -105,9 +109,11 @@ __attribute__((constructor)) static void KAInit(void) {
         KAInstallEngineLoader();
         KAInstallCloudKit();
         KAInstallAuth();
+        KAInstallAccountControls();
         KAInstallFirestore();
         KAInstallFlags();
         KAInstallUpdates();
+        KAInstallBundleHygiene();
         KALog(@"installed (config: %@)", KAConfigPath());
     }
 }

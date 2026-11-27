@@ -1,6 +1,6 @@
 Arc Alive keeps Arc working after Arc's servers shut down.
 
-Before you start: open Arc, make sure you are signed in, then quit Arc. Do this before December 22, 2026.
+Before you start, quit Arc.
 
 1. Double-click "Install Arc Alive.command". When macOS says it cannot be opened, click Done (not Move to Trash).
 2. Open System Settings > Privacy & Security, scroll down, click Open Anyway, then click Open Anyway again. Enter your Mac password if asked.
