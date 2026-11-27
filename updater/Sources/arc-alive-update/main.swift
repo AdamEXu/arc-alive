@@ -16,13 +16,16 @@ struct CLIConfiguration {
     var json = false
     var channel = "stable"
     var manifestURLs: [String] = []
-    var allowInsecureLocalhost = false
     var logFile = UpdateLogger.defaultFile()
     var checkEngineScript: URL?
     var arcBinary: URL?
+    #if TESTING
+    var allowInsecureLocalhost = false
     var skipSignatureVerification = false
     var skipEngineCompatibility = false
     var skipDLLoadCheck = false
+    var testRootKeysFile: URL?
+    #endif
 }
 
 enum CLIOutput {
@@ -81,20 +84,26 @@ func parseArguments(_ arguments: [String]) throws -> CLIConfiguration {
             configuration.channel = try value(argument)
         case "--manifest-url":
             configuration.manifestURLs.append(try value(argument))
+        #if TESTING
         case "--allow-insecure-localhost":
             configuration.allowInsecureLocalhost = true
+        #endif
         case "--log-file":
             configuration.logFile = URL(fileURLWithPath: try value(argument))
         case "--check-engine-script":
             configuration.checkEngineScript = URL(fileURLWithPath: try value(argument))
         case "--arc-binary":
             configuration.arcBinary = URL(fileURLWithPath: try value(argument))
+        #if TESTING
         case "--test-skip-signature-verification":
             configuration.skipSignatureVerification = true
         case "--test-skip-engine-compatibility":
             configuration.skipEngineCompatibility = true
         case "--test-skip-dlopen":
             configuration.skipDLLoadCheck = true
+        case "--test-root-keys":
+            configuration.testRootKeysFile = URL(fileURLWithPath: try value(argument))
+        #endif
         case "--help", "-h":
             throw CLIError(message: usage())
         default:
@@ -105,7 +114,7 @@ func parseArguments(_ arguments: [String]) throws -> CLIConfiguration {
 }
 
 func usage() -> String {
-    """
+    var text = """
     usage: arc-alive-update <command> [options]
       check     fetch, verify, download and stage an update
       status    print machine-readable update state
@@ -118,12 +127,25 @@ func usage() -> String {
       --events                      write newline-delimited JSON progress events
       --json                        print machine-readable status
       --channel NAME                  stable or beta, default stable
-      --manifest-url URL              override manifest URL, repeatable, fallback order preserved
-      --allow-insecure-localhost      permit http URLs on localhost for tests
+      --manifest-url URL              override manifest URL, fallback order preserved
       --log-file PATH                 update log path
       --check-engine-script PATH      engine compatibility script
       --arc-binary PATH               reference Arc binary for compatibility checks
     """
+    #if TESTING
+    text += """
+
+      test build options:
+        --allow-insecure-localhost      permit http URLs on localhost for tests
+        --test-root-keys PATH           load test trust anchors from a JSON file
+        --test-skip-signature-verification
+                                        skip artifact signature verification in test builds
+        --test-skip-engine-compatibility
+                                        skip engine compatibility verification in test builds
+        --test-skip-dlopen              skip the isolated engine load check in test builds
+    """
+    #endif
+    return text
 }
 
 func defaultArcBinary() -> URL {
@@ -138,32 +160,71 @@ func defaultCheckEngineScript() -> URL? {
     return FileManager.default.isExecutableFile(atPath: script.path) ? script : nil
 }
 
+#if TESTING
+func loadTestRootKeys(from url: URL) throws -> [Ed25519PublicKey] {
+    let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
+    var encodedKeys: [String] = []
+    if let array = object as? [String] {
+        encodedKeys = array
+    } else if let dictionary = object as? [String: Any] {
+        if let array = dictionary["root_keys"] as? [String] {
+            encodedKeys = array
+        } else if let keys = dictionary["keys"] as? [String: Any] {
+            for name in keys.keys.sorted() where name.hasPrefix("root") {
+                if let entry = keys[name] as? [String: String], let publicKey = entry["public"] {
+                    encodedKeys.append(publicKey)
+                }
+            }
+        }
+    }
+    guard !encodedKeys.isEmpty else {
+        throw CLIError(message: "no test root public keys found in \(url.path)")
+    }
+    return try encodedKeys.map { try Ed25519PublicKey(base64Encoded: $0) }
+}
+#endif
+
 func makeCoordinator(_ configuration: CLIConfiguration) throws -> UpdateCoordinator {
-    if (configuration.skipSignatureVerification || configuration.skipEngineCompatibility || configuration.skipDLLoadCheck),
-       !configuration.allowInsecureLocalhost {
+    var allowInsecureLocalhost = false
+    var skipSignatureVerification = false
+    var skipEngineCompatibility = false
+    var skipDLLoadCheck = false
+    var rootKeys = TrustAnchors.production
+    #if TESTING
+    allowInsecureLocalhost = configuration.allowInsecureLocalhost
+    skipSignatureVerification = configuration.skipSignatureVerification
+    skipEngineCompatibility = configuration.skipEngineCompatibility
+    skipDLLoadCheck = configuration.skipDLLoadCheck
+    if let testRootKeysFile = configuration.testRootKeysFile {
+        rootKeys = try loadTestRootKeys(from: testRootKeysFile)
+    }
+    if (skipSignatureVerification || skipEngineCompatibility || skipDLLoadCheck), !allowInsecureLocalhost {
         throw CLIError(message: "test validation overrides require --allow-insecure-localhost")
     }
+    #endif
     var http = HTTPClientOptions(
-        allowInsecureLocalhost: configuration.allowInsecureLocalhost,
+        allowInsecureLocalhost: allowInsecureLocalhost,
         allowsExpensiveNetworkAccess: configuration.manual,
         allowsConstrainedNetworkAccess: configuration.manual
     )
+    #if TESTING
     if ProcessInfo.processInfo.environment["ARC_ALIVE_UPDATE_TEST_FAST"] == "1" {
         http.retryDelays = [0]
         http.requestTimeout = 5
         http.resourceTimeout = 30
     }
+    #endif
     let tools = VerificationTools(
         checkEngineScript: configuration.checkEngineScript ?? defaultCheckEngineScript(),
         arcBinary: configuration.arcBinary ?? defaultArcBinary(),
-        verifyCodeSignatures: !configuration.skipSignatureVerification,
-        verifyEngineCompatibility: !configuration.skipEngineCompatibility,
-        performDLCheck: !configuration.skipDLLoadCheck
+        verifyCodeSignatures: !skipSignatureVerification,
+        verifyEngineCompatibility: !skipEngineCompatibility,
+        performDLCheck: !skipDLLoadCheck
     )
     let options = UpdaterOptions(
         channel: configuration.channel,
         manifestURLs: configuration.manifestURLs.isEmpty ? nil : configuration.manifestURLs,
-        rootKeys: TrustAnchors.production,
+        rootKeys: rootKeys,
         http: http,
         verificationTools: tools,
         logger: UpdateLogger(file: configuration.logFile)
