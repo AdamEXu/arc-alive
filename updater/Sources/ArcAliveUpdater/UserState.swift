@@ -314,6 +314,12 @@ public enum ProfileFingerprinter {
                 for file in databaseFiles {
                     relativePaths.insert("\(prefix)\(name)/\(file)")
                 }
+                for directory in [name, "\(name)/Network"] {
+                    let entries = (try? FileManager.default.contentsOfDirectory(atPath: layoutURL.appendingPathComponent(directory).path)) ?? []
+                    for entry in entries {
+                        relativePaths.insert("\(prefix)\(directory)/\(entry)")
+                    }
+                }
             }
         }
         let entries = try relativePaths.map { try entry(root: root, relativePath: $0) }

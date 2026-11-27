@@ -429,6 +429,27 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     }
 
     @Test
+    func rollbackRestoresAfterAnUnlistedProfileDatabaseChanged() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-rollback-unlisted-db")
+        let defaultProfile = fixture.profile.appendingPathComponent("User Data/Default", isDirectory: true)
+        try FileManager.default.createDirectory(at: defaultProfile.appendingPathComponent("Network", isDirectory: true), withIntermediateDirectories: true)
+        let accountData = defaultProfile.appendingPathComponent("Account Web Data")
+        let trustTokens = defaultProfile.appendingPathComponent("Network/Trust Tokens")
+        try Data("account-v1".utf8).write(to: accountData)
+        try Data("tokens-v1".utf8).write(to: trustTokens)
+        let lifecycle = try activateFixture(fixture)
+        _ = try lifecycle.backupProfile()
+
+        let handle = try FileHandle(forWritingTo: accountData)
+        try handle.write(contentsOf: Data("account-v2-longer".utf8))
+        try handle.close()
+        let output = try lifecycle.rollback()
+        requireEqual(output.result, "rolled_back")
+        try requireFileString(accountData, "account-v1")
+        try requireFileString(trustTokens, "tokens-v1")
+    }
+
+    @Test
     func rollbackDoesNotRestoreWhenOnlyUnrelatedProfileFilesChanged() throws {
         let fixture = try makeLifecycleFixture(name: "u5-rollback-unrelated")
         let lifecycle = try activateFixture(fixture)
