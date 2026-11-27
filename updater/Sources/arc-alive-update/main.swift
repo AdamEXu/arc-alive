@@ -231,7 +231,7 @@ struct ArcAliveUpdateCommand {
                 configureRuntime(coordinator, configuration: configuration, cancellation: cancellation)
                 let output = try coordinator.status()
                 print(CLIOutput.encode(output))
-            case "activate", "backup-profile", "supervise", "commit", "rollback", "relaunch":
+            case "install", "activate", "backup-profile", "supervise", "commit", "rollback", "relaunch", "cleanup":
                 print(errorJSON(command: configuration.command, error: UpdaterError.commandUnavailable(configuration.command)))
                 exit(2)
             default:
