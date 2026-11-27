@@ -18,7 +18,7 @@ enum AcceptedArcShapes {
                                       "stayOnTop", "sidebarWidth", "sidebarMode", "focusedSpaceID", "itemLastActiveDates"]
 
     static var runtimeSampleDirectory: URL? {
-        let path = ProcessInfo.processInfo.environment["ARC_UUID_TEST_DIR"] ?? "/Volumes/T9/integration/dia-runtime/share/artifacts/arc-uuid-test"
+        guard let path = ProcessInfo.processInfo.environment["ARC_UUID_TEST_DIR"] else { return nil }
         let url = URL(fileURLWithPath: path)
         return FileManager.default.fileExists(atPath: url.appendingPathComponent("StorableSidebar.after-launch.json").path) ? url : nil
     }
@@ -131,7 +131,8 @@ struct ArcSidebarTests {
 
     /// Compares structure with the files Arc itself wrote in the runtime test,
     /// when that artifact is available on this machine.
-    @Test func structureMatchesRuntimeSample() throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ARC_UUID_TEST_DIR"] != nil))
+    func structureMatchesRuntimeSample() throws {
         guard let dir = AcceptedArcShapes.runtimeSampleDirectory else { return }
         let sample = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("StorableSidebar.after-launch.json"))) as! [String: Any]
         let sampleWindows = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("StorableWindows.after-launch.json"))) as! [String: Any]
