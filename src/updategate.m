@@ -1,5 +1,9 @@
 #import "ka.h"
 #include "store_root.h"
+
+#if defined(KA_UPDATE_GATE_TESTING) && !defined(KA_UPDATE_GATE_TEST_OVERRIDES)
+#define KA_UPDATE_GATE_TEST_OVERRIDES 1
+#endif
 #include <crt_externs.h>
 #include <mach-o/dyld.h>
 #include <spawn.h>
@@ -190,6 +194,8 @@ static NSString *KAUpdateBackupRoot(void) {
 static NSString *KAUpdateHelperPath(NSString *root) {
 #ifdef KA_UPDATE_GATE_TESTING
     if (gTestHelperPath) return gTestHelperPath;
+#endif
+#ifdef KA_UPDATE_GATE_TEST_OVERRIDES
     NSString *environmentPath = NSProcessInfo.processInfo.environment[@"ARC_ALIVE_UPDATE_TEST_HELPER"];
     if (environmentPath.length) return environmentPath;
 #endif
@@ -399,7 +405,7 @@ static NSArray *KAUpdateHelperArguments(NSArray *command, NSString *root) {
                                       @"--backup-root", KAUpdateBackupRoot() ]];
     NSString *executable = KAUpdateCurrentExecutablePath();
     if (executable) [arguments addObjectsFromArray:@[ @"--arc-binary", executable ]];
-#ifdef KA_UPDATE_GATE_TESTING
+#ifdef KA_UPDATE_GATE_TEST_OVERRIDES
     NSDictionary *environment = NSProcessInfo.processInfo.environment;
     NSString *rootKeys = environment[@"ARC_ALIVE_UPDATE_TEST_ROOT_KEYS"];
     if (rootKeys.length) {

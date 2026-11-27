@@ -49,7 +49,7 @@ clean:
 
 build/ArcKeepAlive-testing.dylib: $(SRC) src/ka.h build/config_default.h build/store_root.h
 	@mkdir -p build
-	clang $(ARCHS) $(CFLAGS) -DKA_UPDATE_GATE_TESTING=1 $(LDFLAGS) -o $@ $(SRC)
+	clang $(ARCHS) $(CFLAGS) -DKA_UPDATE_GATE_TEST_OVERRIDES=1 $(LDFLAGS) -o $@ $(SRC)
 
 testing-runtime: build/ArcKeepAlive-testing.dylib build/store_root.h
 	./scripts/render-store-root.sh
