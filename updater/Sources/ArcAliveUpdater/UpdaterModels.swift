@@ -241,6 +241,7 @@ public struct UpdateState: Codable, Equatable, Sendable {
     public var stagedReleaseID: String?
     public var availableUpdate: AvailableUpdate?
     public var quarantinedEngineSerials: [UInt64]
+    public var engineLoadCrashAttempts: [String: Int]
 
     public init() {
         version = 1
@@ -257,6 +258,26 @@ public struct UpdateState: Codable, Equatable, Sendable {
         stagedReleaseID = nil
         availableUpdate = nil
         quarantinedEngineSerials = []
+        engineLoadCrashAttempts = [:]
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decode(Int.self, forKey: .version)
+        phase = try container.decode(HelperPhase.self, forKey: .phase)
+        transaction = try container.decodeIfPresent(UpdateTransaction.self, forKey: .transaction)
+        channels = try container.decodeIfPresent([String: ChannelTrustState].self, forKey: .channels) ?? [:]
+        retryAttempt = try container.decodeIfPresent(Int.self, forKey: .retryAttempt) ?? 0
+        nextRetryAt = try container.decodeIfPresent(Date.self, forKey: .nextRetryAt)
+        lastCheckAt = try container.decodeIfPresent(Date.self, forKey: .lastCheckAt)
+        lastNetworkCheckAt = try container.decodeIfPresent(Date.self, forKey: .lastNetworkCheckAt)
+        lastResult = try container.decodeIfPresent(String.self, forKey: .lastResult)
+        lastError = try container.decodeIfPresent(String.self, forKey: .lastError)
+        stagedGeneration = try container.decodeIfPresent(Int.self, forKey: .stagedGeneration)
+        stagedReleaseID = try container.decodeIfPresent(String.self, forKey: .stagedReleaseID)
+        availableUpdate = try container.decodeIfPresent(AvailableUpdate.self, forKey: .availableUpdate)
+        quarantinedEngineSerials = try container.decodeIfPresent([UInt64].self, forKey: .quarantinedEngineSerials) ?? []
+        engineLoadCrashAttempts = try container.decodeIfPresent([String: Int].self, forKey: .engineLoadCrashAttempts) ?? [:]
     }
 
     enum CodingKeys: String, CodingKey {
@@ -274,6 +295,7 @@ public struct UpdateState: Codable, Equatable, Sendable {
         case stagedReleaseID = "staged_release_id"
         case availableUpdate = "available"
         case quarantinedEngineSerials = "quarantined_engine_serials"
+        case engineLoadCrashAttempts = "engine_load_crash_attempts"
     }
 }
 
@@ -337,6 +359,7 @@ public enum UpdaterError: Error, CustomStringConvertible {
     case notEnoughDiskSpace(required: UInt64, available: UInt64)
     case unsupportedAssetFormat(String)
     case verificationFailed(String)
+    case engineLoadCheckCrashed(serial: UInt64, detail: String)
     case storeNotInitialized(String)
     case manifestUnavailable(String)
     case manifestExpired(String)
@@ -370,6 +393,7 @@ public enum UpdaterError: Error, CustomStringConvertible {
         case .notEnoughDiskSpace(let required, let available): "not enough disk space: need \(required) bytes, have \(available)"
         case .unsupportedAssetFormat(let format): "unsupported asset format \(format)"
         case .verificationFailed(let detail): "verification failed: \(detail)"
+        case .engineLoadCheckCrashed(let serial, let detail): "engine load check crashed for engine \(serial): \(detail)"
         case .storeNotInitialized(let path): "store is not initialized at \(path)"
         case .manifestUnavailable(let detail): "no usable manifest: \(detail)"
         case .manifestExpired(let detail): "manifest expired: \(detail)"

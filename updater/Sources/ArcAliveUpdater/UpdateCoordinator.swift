@@ -352,6 +352,8 @@ public final class UpdateCoordinator {
                 discardPendingTransaction(state: &state)
                 state.phase = state.stagedGeneration == nil ? .idle : .staged
                 state.availableUpdate = nil
+                state.retryAttempt = 0
+                state.nextRetryAt = nil
                 state.lastResult = "no_update"
                 state.lastError = "quarantined"
                 try StateStore.saveState(state, layout: layout)
@@ -906,7 +908,7 @@ public final class UpdateCoordinator {
         case .offline: return "offline"
         case .manifestUnavailable: return "manifest_invalid"
         case .downloadFailed, .downloadSizeMismatch, .httpStatus, .unexpectedHTTPResponse: return "download_failed"
-        case .sha256Mismatch, .treeHashMismatch, .unpackedSizeExceeded, .processFailed, .verificationFailed, .unsupportedAssetFormat: return "verification_failed"
+        case .sha256Mismatch, .treeHashMismatch, .unpackedSizeExceeded, .processFailed, .verificationFailed, .engineLoadCheckCrashed, .unsupportedAssetFormat: return "verification_failed"
         case .cancelled: return "cancelled"
         case .insecureURL, .forbiddenHost, .invalidURL: return "download_failed"
         case .corruptState, .missingFile, .commandUnavailable: return "error"
@@ -1034,6 +1036,23 @@ public final class UpdateCoordinator {
 
     private func recordFailure(error: Error, state input: UpdateState) throws {
         var state = input
+        let effectiveError = (error as? DownloadInterruption)?.underlying ?? (error as? TransactionFailure)?.underlying ?? error
+        if let updaterError = effectiveError as? UpdaterError,
+           case .engineLoadCheckCrashed(let serial, let detail) = updaterError {
+            let key = String(serial)
+            let attempts = (state.engineLoadCrashAttempts[key] ?? 0) + 1
+            state.engineLoadCrashAttempts[key] = attempts
+            options.logger?.log("engine_load_check_failed", details: [
+                "serial": key,
+                "attempt": String(attempts),
+                "detail": detail
+            ])
+            if attempts >= 2 && !state.quarantinedEngineSerials.contains(serial) {
+                state.quarantinedEngineSerials.append(serial)
+                state.quarantinedEngineSerials.sort()
+                options.logger?.log("engine_quarantined", details: ["serial": key, "reason": "engine load check crashed twice"])
+            }
+        }
         state.lastCheckAt = options.now()
         state.lastResult = "error"
         state.lastError = errorReason(error)

@@ -1,5 +1,4 @@
 import Foundation
-import Darwin
 import ArcAliveUpdateCore
 
 public struct VerificationTools: Sendable {
@@ -8,23 +7,28 @@ public struct VerificationTools: Sendable {
     public var verifyCodeSignatures: Bool
     public var verifyEngineCompatibility: Bool
     public var performDLCheck: Bool
+    public var engineLoadCheckHelper: URL?
 
     public init(
         checkEngineScript: URL? = nil,
         arcBinary: URL? = nil,
         verifyCodeSignatures: Bool = true,
         verifyEngineCompatibility: Bool = true,
-        performDLCheck: Bool = true
+        performDLCheck: Bool = true,
+        engineLoadCheckHelper: URL? = nil
     ) {
         self.checkEngineScript = checkEngineScript
         self.arcBinary = arcBinary
         self.verifyCodeSignatures = verifyCodeSignatures
         self.verifyEngineCompatibility = verifyEngineCompatibility
         self.performDLCheck = performDLCheck
+        self.engineLoadCheckHelper = engineLoadCheckHelper
     }
 }
 
 public enum ArtifactVerifier {
+    public static let engineLoadCheckCommand = "__engine-load-check"
+
     public static func verifyExtractedEngine(root: URL, pin: AssetPin, serial: UInt64, tools: VerificationTools) throws -> URL {
         let framework = try locateEngineFramework(root: root)
         try verifyTree(root: framework, pin: pin, kind: .engine, serial: serial)
@@ -54,8 +58,15 @@ public enum ArtifactVerifier {
             guard FileManager.default.fileExists(atPath: binary.path) else {
                 throw UpdaterError.missingFile(binary.path)
             }
-            guard dlopen(binary.path, RTLD_NOW | RTLD_LOCAL) != nil else {
-                let message = dlerror().map { String(cString: $0) } ?? "unknown dlopen error"
+            let helper = tools.engineLoadCheckHelper ?? URL(fileURLWithPath: CommandLine.arguments[0])
+            let result = try ProcessRunner.run(helper, arguments: [engineLoadCheckCommand, binary.path])
+            guard result.status == 0 else {
+                let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                if result.terminatedBySignal {
+                    let suffix = detail.isEmpty ? "" : ": \(detail)"
+                    throw UpdaterError.engineLoadCheckCrashed(serial: serial, detail: "signal \(result.status)\(suffix)")
+                }
+                let message = detail.isEmpty ? "helper exited with status \(result.status)" : detail
                 throw UpdaterError.verificationFailed("engine load check: \(message)")
             }
         }

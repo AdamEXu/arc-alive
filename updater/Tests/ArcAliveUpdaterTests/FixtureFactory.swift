@@ -49,8 +49,8 @@ enum FixtureFactory {
         ProcessInfo.processInfo.environment["ARC_ALIVE_UPDATE_TEST_ALLOW_KEYCHAIN_SEARCH_LIST"] == "1"
     }
 
-    static func createEngineFixture(in root: URL) throws -> EngineBuildFixture {
-        let directory = root.appendingPathComponent("signed-engine", isDirectory: true)
+    static func createEngineFixture(in root: URL, crashesOnLoad: Bool = false) throws -> EngineBuildFixture {
+        let directory = root.appendingPathComponent("engine-fixture", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let framework = directory.appendingPathComponent("ArcCore.framework", isDirectory: true)
         try FileManager.default.createDirectory(at: framework.appendingPathComponent("Versions/A/Resources"), withIntermediateDirectories: true)
@@ -59,9 +59,12 @@ enum FixtureFactory {
 
         let engineSource = directory.appendingPathComponent("Engine.m")
         let arcSource = directory.appendingPathComponent("Arc.m")
+        let crashInitializer = crashesOnLoad
+            ? "#include <stdlib.h>\n__attribute__((constructor)) static void ArcAliveCrashOnLoad(void) { abort(); }\n"
+            : ""
         try """
         #import <Foundation/Foundation.h>
-        @interface ArcFakeEngine : NSObject
+        \(crashInitializer)@interface ArcFakeEngine : NSObject
         + (int)answer;
         @end
         @implementation ArcFakeEngine

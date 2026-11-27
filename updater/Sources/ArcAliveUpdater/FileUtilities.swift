@@ -174,6 +174,7 @@ public struct ProcessResult: Equatable, Sendable {
     public let status: Int32
     public let stdout: String
     public let stderr: String
+    public let terminatedBySignal: Bool
 }
 
 public enum ProcessRunner {
@@ -205,7 +206,8 @@ public enum ProcessRunner {
         return ProcessResult(
             status: process.terminationStatus,
             stdout: String(decoding: outData, as: UTF8.self),
-            stderr: String(decoding: errData, as: UTF8.self)
+            stderr: String(decoding: errData, as: UTF8.self),
+            terminatedBySignal: process.terminationReason == .uncaughtSignal
         )
     }
 

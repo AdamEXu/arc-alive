@@ -46,6 +46,10 @@ func makeTempDirectory(_ name: String) throws -> URL {
     return root
 }
 
+func testUpdaterExecutable() -> URL {
+    Bundle.module.bundleURL.deletingLastPathComponent().appendingPathComponent("arc-alive-update")
+}
+
 func runProcess(_ executable: String, _ arguments: [String], environment: [String: String]? = nil) throws -> (status: Int32, stdout: String, stderr: String) {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: executable)

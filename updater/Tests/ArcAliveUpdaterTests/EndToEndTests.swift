@@ -22,8 +22,10 @@ struct EndToEndFixture {
         expiresOffset: TimeInterval = 60 * 86400,
         issuedOffset: TimeInterval = -3600,
         engineURLs: [String]? = nil,
-        holds: [UInt64] = []
+        holds: [UInt64] = [],
+        engineAssetOverride: AssetFixture? = nil
     ) throws -> Data {
+        let engineAsset = engineAssetOverride ?? self.engineAsset
         let engineAssetJSON = ManifestFactory.asset(
             urls: engineURLs ?? [server.url(interruptBytes == 0 ? "engine.zip" : "interrupt/engine.zip")],
             size: engineAsset.size,
@@ -83,7 +85,8 @@ func makeEndToEndFixture(name: String, interruptBytes: Int = 0) throws -> EndToE
         arcBinary: engine.arcBinary,
         verifyCodeSignatures: engine.isCodeSigned,
         verifyEngineCompatibility: true,
-        performDLCheck: true
+        performDLCheck: true,
+        engineLoadCheckHelper: testUpdaterExecutable()
     )
     let fixture = EndToEndFixture(
         root: root,
@@ -200,6 +203,35 @@ final class EventCollector: @unchecked Sendable {
         requireEqual(outcome.result, "staged")
         status = try fixture.coordinator().status()
         requireEqual(status.state, "staged")
+    }
+
+    @Test
+    func crashingEngineLoadCheckIsIsolatedAndQuarantinesAfterTwoAttempts() async throws {
+        let fixture = try makeEndToEndFixture(name: "dlopen-crash")
+        defer { fixture.server.stop() }
+        let crashRoot = try makeTempDirectory("crashing-engine")
+        let crashingEngine = try FixtureFactory.createEngineFixture(in: crashRoot, crashesOnLoad: true)
+        let crashingAsset = try FixtureFactory.packageEngine(fixture: crashingEngine, into: fixture.serverRoot)
+        try fixture.writeManifest(fixture.manifestData(engineAssetOverride: crashingAsset))
+        let serialKey = String(2_026_112_601)
+
+        for attempt in 1...2 {
+            do {
+                _ = try await fixture.coordinator().check(manual: true)
+                Issue.record("crashing engine load check should fail attempt \(attempt)")
+            } catch {
+                requireTrue(String(describing: error).contains("engine load check crashed"), "unexpected error \(error)")
+            }
+            let state = try StateStore.loadState(layout: StoreLayout(root: fixture.store))
+            requireEqual(state.engineLoadCrashAttempts[serialKey], attempt)
+            requireEqual(state.retryAttempt, attempt)
+            requireEqual(state.quarantinedEngineSerials.contains(2_026_112_601), attempt == 2)
+            requireTrue(state.transaction == nil)
+        }
+
+        let outcome = try await fixture.coordinator().check(manual: true)
+        requireEqual(outcome.result, "no_update")
+        requireEqual(outcome.reason, "quarantined")
     }
 
     @Test
