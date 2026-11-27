@@ -11,11 +11,14 @@ done
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 PAYLOAD="$ROOT/Payload"
-if [ ! -f "$PAYLOAD/common.sh" ]; then
+if [ -f "$ROOT/common.sh" ]; then
+  . "$ROOT/common.sh"
+elif [ -f "$PAYLOAD/common.sh" ]; then
+  . "$PAYLOAD/common.sh"
+else
   echo "The installer folder is incomplete. Unzip it again and keep all its files together."
   exit 1
 fi
-. "$PAYLOAD/common.sh"
 start_log uninstall
 trap finish EXIT
 
@@ -31,18 +34,45 @@ log "package $ROOT, pinned Arc $PIN_VERSION ($PIN_BUILD), destination $DESTAPP"
 check_destination
 recover_leftovers
 
+remove_store() {
+  local store="$1" allowed=0
+  [ -n "$store" ] || return 0
+  [ "$store" = "/Users/Shared/Arc Alive" ] && allowed=1
+  [ "$store" = "$SUPPORT/Store" ] && allowed=1
+  [ -n "${KEEPALIVE_STORE_ROOT:-}" ] && [ "$store" = "${KEEPALIVE_STORE_ROOT%/}" ] && allowed=1
+  if [ "$allowed" != 1 ]; then
+    log "not removing unrecognized store path $store"
+    return 0
+  fi
+  [ -e "$store" ] || return 0
+  if [ -L "$store" ] || [ ! -d "$store" ] || [ "$(stat -f %u "$store" 2>/dev/null || echo 0)" != "$(id -u)" ]; then
+    log "not removing unsafe store $store"
+    return 0
+  fi
+  if [ -x "$PAYLOAD/bin/arc-alive-update" ] &&
+     ! "$PAYLOAD/bin/arc-alive-update" status --store "$store" --json >/dev/null 2>&1; then
+    log "not removing store $store because it did not validate"
+    return 0
+  fi
+  rm -rf "$store"
+  log "removed store $store"
+}
+
 remove_support_files() {
   remove_download
   rm -f "$SUPPORT/config.json"
+  remove_store "$UNINSTALL_STORE"
   trash_old_copies
 }
 
+UNINSTALL_STORE=""
 if ! is_arc_alive "$DESTAPP"; then
   remove_support_files
   say "Arc Alive is not installed."
   exit 0
 fi
 preflight_app_management
+UNINSTALL_STORE="$(marker_value "$DESTAPP" store)"
 HAD_ENGINE=0
 [ "$(marker_value "$DESTAPP" engine)" != replacement ] || HAD_ENGINE=1
 log "installed: $(cat "$DESTAPP/$MARKER_PATH" | tr '\n' ' ')"
@@ -64,7 +94,7 @@ wait_for_arc_quit
 if [ -n "$OFFICIAL" ]; then
   place_app "$OFFICIAL" "$DESTDIR/.Arc Alive original restoring.$$.app" ||
     fail "macOS did not allow replacing Arc. Nothing was changed."
-  if is_arc_alive "$DESTAPP" || ! codesign --verify -R="$TBC_REQUIREMENT" "$DESTAPP"; then
+  if is_arc_alive "$DESTAPP" || { [ -z "${KEEPALIVE_TEST_SKIP_STOCK_SIGNATURE:-}" ] && ! codesign --verify -R="$TBC_REQUIREMENT" "$DESTAPP"; }; then
     undo_place_app || true
     fail "The official Arc did not check out after restoring it, so Arc Alive was put back."
   fi

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build a keep-alive copy of a known-good Arc release from the user's own copy.
-#   apply.sh /path/to/Arc.app [destination.app]
+#   apply.sh [--shell] [--store PATH] /path/to/Arc.app [destination.app]
 # The source is never modified. Binaries are expected in bin/ beside this
 # script in a release package, or in build/ in a source checkout.
 # KEEPALIVE_SIGNING_IDENTITY: a codesign identity to use instead, or "-" for ad hoc.
@@ -34,9 +34,29 @@ GRANT="$BINDIR/keychain-grant"
 [ -x "$INJECT" ] || { echo "error: inject helper missing; run make or use a release package" >&2; exit 1; }
 [ -f "$DYLIB" ] || { echo "error: $DYLIB_NAME missing; run make or use a release package" >&2; exit 1; }
 
-SRC="${1:?usage: apply.sh /path/to/Arc.app [destination.app]}"
+SHELL_FORMAT=1
+STORE_ROOT="${KEEPALIVE_STORE_ROOT:-/Users/Shared/Arc Alive}"
+ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --shell)
+      SHELL_FORMAT=2
+      ;;
+    --store)
+      shift
+      [ $# -gt 0 ] || { echo "error: --store requires a path" >&2; exit 2; }
+      STORE_ROOT="$1"
+      ;;
+    *)
+      ARGS+=("$1")
+      ;;
+  esac
+  shift
+done
+STORE_ROOT="${STORE_ROOT%/}"
+SRC="${ARGS[0]:?usage: apply.sh [--shell] [--store PATH] /path/to/Arc.app [destination.app]}"
 SRC="${SRC%/}"
-DEST="${2:-$HOME/Applications/Arc Alive.app}"
+DEST="${ARGS[1]:-$HOME/Applications/Arc Alive.app}"
 DEST="${DEST%/}"
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -65,6 +85,9 @@ fi
 [ ! -e "$DEST" ] || die "$DEST exists; move it away first"
 
 ENGINE="${ARCCORE:-}"
+if [ "$SHELL_FORMAT" = 2 ] && [ -n "$ENGINE" ]; then
+  die "ARCCORE cannot be used with --shell; install engines through the store"
+fi
 if [ -n "$ENGINE" ]; then
   ENGINE="$(cd "$ENGINE" 2>/dev/null && pwd -P)" || die "ARCCORE: $ARCCORE not found"
   echo "[*] Checking replacement engine $ENGINE"
@@ -84,7 +107,11 @@ LOCAL_NETWORK_DESCRIPTION='Arc opens websites and services on your local network
 if ! /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$DEST/Contents/Info.plist" >/dev/null 2>&1; then
   /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string $LOCAL_NETWORK_DESCRIPTION" "$DEST/Contents/Info.plist"
 fi
-if [ -n "$ENGINE" ]; then
+if [ "$SHELL_FORMAT" = 2 ]; then
+  echo "[*] Linking ArcCore.framework into $STORE_ROOT"
+  rm -rf "$DEST/Contents/Frameworks/ArcCore.framework"
+  ln -s "$STORE_ROOT/Active/ArcCore.framework" "$DEST/Contents/Frameworks/ArcCore.framework"
+elif [ -n "$ENGINE" ]; then
   echo "[*] Replacing ArcCore.framework"
   rm -rf "$DEST/Contents/Frameworks/ArcCore.framework"
   ditto --clone "$ENGINE" "$DEST/Contents/Frameworks/ArcCore.framework"
@@ -94,19 +121,31 @@ version: $ENGINE_VERSION
 tree-sha256: $ENGINE_TREE_SHA256
 EOF2
 fi
-cat > "$DEST/Contents/Resources/keepalive-install.txt" <<EOF2
+if [ "$SHELL_FORMAT" = 2 ]; then
+  cat > "$DEST/Contents/Resources/keepalive-install.txt" <<EOF2
+format: 2
+store: $STORE_ROOT
+EOF2
+else
+  cat > "$DEST/Contents/Resources/keepalive-install.txt" <<EOF2
 format: 1
 engine: $([ -n "$ENGINE" ] && echo replacement || echo official)
 source: $VERSION $BUILD
 build-id: ${KEEPALIVE_BUILD_ID:-}
 EOF2
+fi
 xattr -cr "$DEST" 2>/dev/null || true
 icon_name="$(printf 'Icon\r')"
 rm -f "$DEST/$icon_name"
 rm -f "$DEST/Contents/embedded.provisionprofile"
 
 echo "[*] Injecting $DYLIB_NAME"
-cp "$DYLIB" "$DEST/Contents/Frameworks/$DYLIB_NAME"
+if [ "$SHELL_FORMAT" = 2 ]; then
+  rm -f "$DEST/Contents/Frameworks/$DYLIB_NAME"
+  ln -s "$STORE_ROOT/Active/Runtime/ArcKeepAlive.dylib" "$DEST/Contents/Frameworks/$DYLIB_NAME"
+else
+  cp "$DYLIB" "$DEST/Contents/Frameworks/$DYLIB_NAME"
+fi
 codesign --remove-signature "$DEST/Contents/MacOS/Arc" >/dev/null 2>&1 || true
 "$INJECT" "$DEST/Contents/MacOS/Arc" "$INSTALL_NAME" >/dev/null
 
@@ -171,10 +210,21 @@ HELPERS="$DEST/Contents/Frameworks/ArcCore.framework/Versions/A/Helpers"
 for a in "$HELPERS"/*.app "$HELPERS/app_mode_loader"; do
   [ -e "$a" ] && sign --entitlements "$ENT/helper.plist" "$a"
 done
-for fw in "$DEST"/Contents/Frameworks/*.framework; do sign "$fw"; done
+for fw in "$DEST"/Contents/Frameworks/*.framework; do
+  if [ "$SHELL_FORMAT" = 2 ] && [ -L "$fw" ] && [ "$(basename "$fw")" = "ArcCore.framework" ]; then
+    continue
+  fi
+  sign "$fw"
+done
 for p in "$DEST"/Contents/PlugIns/*; do [ -e "$p" ] && sign "$p"; done
 sign --entitlements "$ENT/app.plist" ${REQ[@]+"${REQ[@]}"} "$DEST"
-[ "${KEEPALIVE_SKIP_VERIFY:-}" = 1 ] || codesign --verify --deep --strict "$DEST"
+if [ "${KEEPALIVE_SKIP_VERIFY:-}" != 1 ]; then
+  if [ "$SHELL_FORMAT" = 2 ]; then
+    codesign --verify --deep --strict=sideband "$DEST"
+  else
+    codesign --verify --deep --strict "$DEST"
+  fi
+fi
 codesign -d -r- "$DEST" 2>/dev/null | sed -n 's/^[# ]*designated => /    Designated requirement: /p'
 
 if [ -z "${KEEPALIVE_SKIP_KEYCHAIN_GRANT:-}" ]; then

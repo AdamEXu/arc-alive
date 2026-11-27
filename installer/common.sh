@@ -73,6 +73,30 @@ lsregister() {
   [ -x "$LSREGISTER" ] && "$LSREGISTER" "$@" >/dev/null 2>&1 || true
 }
 
+
+choose_store_root() {
+  if [ -n "${KEEPALIVE_STORE_ROOT:-}" ]; then
+    STORE_ROOT="${KEEPALIVE_STORE_ROOT%/}"
+  elif [ -d "/Users/Shared" ]; then
+    STORE_ROOT="/Users/Shared/Arc Alive"
+  else
+    STORE_ROOT="$SUPPORT/Store"
+    STORE_SHARED=0
+    return 0
+  fi
+  STORE_SHARED=1
+}
+
+shell_format_of_app() {
+  local format
+  format="$(marker_value "$1" format)"
+  case "$format" in ''|*[!0-9]*) printf '1\n' ;; *) printf '%s\n' "$format" ;; esac
+}
+
+cdhash_of_app() {
+  codesign -dv --verbose=4 "$1" 2>&1 | sed -n 's/^CDHash=//p' | head -n 1
+}
+
 sha256_of() {
   local out
   if out="$(/usr/bin/openssl dgst -sha256 "$1" 2>/dev/null)" && [ -n "$out" ]; then
@@ -125,7 +149,11 @@ validate_stock_app() {
   [ -n "$expected" ] || { CHECK_REASON="Arc $CHECK_VERSION ($CHECK_BUILD) is not a known-good release"; return 1; }
   CHECK_SUM="$(sha256_of "$app/Contents/MacOS/Arc")"
   [ "$CHECK_SUM" = "$expected" ] || { CHECK_REASON="executable SHA-256 $CHECK_SUM does not match $expected"; return 1; }
-  verify_signature -R="$TBC_REQUIREMENT" "$app" || { CHECK_REASON="The Browser Company signature is not intact"; return 1; }
+  if [ -n "${KEEPALIVE_TEST_SKIP_STOCK_SIGNATURE:-}" ]; then
+    log "test mode: official signature check skipped"
+  else
+    verify_signature -R="$TBC_REQUIREMENT" "$app" || { CHECK_REASON="The Browser Company signature is not intact"; return 1; }
+  fi
   log "verified official Arc $CHECK_VERSION ($CHECK_BUILD) at $app, executable SHA-256 $CHECK_SUM"
 }
 
@@ -139,6 +167,7 @@ validate_pinned_app() {
 }
 
 wait_for_arc_quit() {
+  [ -z "${KEEPALIVE_TEST_SKIP_PROCESS_WAIT:-}" ] || return 0
   pgrep -x Arc >/dev/null 2>&1 || return 0
   say "Quit Arc to continue (Arc > Quit Arc)."
   while pgrep -x Arc >/dev/null 2>&1; do sleep 1; done
@@ -400,8 +429,9 @@ framework_tree_hash() {
 # custom-icon flag in the bundle's root FinderInfo, which --strict rejects.
 # Exactly those two are tolerated: a temporary copy without them must pass.
 verify_signature() {
-  local app="${!#}" icon info copy st=1
-  codesign --verify --deep --strict "$@" && return 0
+  local app="${!#}" icon info copy st=1 strict=--strict
+  [ "$(shell_format_of_app "$app")" != 2 ] || strict=--strict=sideband
+  codesign --verify --deep "$strict" "$@" && return 0
   icon="$app/$(printf 'Icon\r')"
   [ -f "$icon" ] && [ ! -L "$icon" ] || return 1
   info="$(xattr -px com.apple.FinderInfo "$app" 2>/dev/null | tr -d ' \n' || true)"
@@ -410,7 +440,7 @@ verify_signature() {
   if ditto "$app" "$copy/Arc.app"; then
     rm -f "$copy/Arc.app/$(printf 'Icon\r')"
     xattr -d com.apple.FinderInfo "$copy/Arc.app" 2>/dev/null || true
-    codesign --verify --deep --strict "${@:1:$#-1}" "$copy/Arc.app" && st=0
+    codesign --verify --deep "$strict" "${@:1:$#-1}" "$copy/Arc.app" && st=0
   fi
   rm -rf "$copy"
   log "signature checked without the custom icon: status $st"

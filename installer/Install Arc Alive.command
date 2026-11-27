@@ -18,11 +18,14 @@ done
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 PAYLOAD="$ROOT/Payload"
-if [ ! -f "$PAYLOAD/common.sh" ]; then
+if [ -f "$ROOT/common.sh" ]; then
+  . "$ROOT/common.sh"
+elif [ -f "$PAYLOAD/common.sh" ]; then
+  . "$PAYLOAD/common.sh"
+else
   echo "The installer folder is incomplete. Unzip it again and keep all its files together."
   exit 1
 fi
-. "$PAYLOAD/common.sh"
 start_log install
 trap finish EXIT
 
@@ -31,19 +34,18 @@ say "Arc Alive installer"
 for required in \
   "$PAYLOAD/apply.sh" "$PAYLOAD/check-engine.sh" "$PAYLOAD/signing-identity.sh" \
   "$PAYLOAD/config.default.json" "$PAYLOAD/known-releases.txt" "$PAYLOAD/pinned-release.txt" \
-  "$PAYLOAD/ArcKeepAlive.dylib" \
-  "$PAYLOAD/bin/inject" "$PAYLOAD/bin/macho-scan" "$PAYLOAD/bin/keychain-grant" "$PAYLOAD/bin/app-swap"; do
+  "$PAYLOAD/ArcKeepAlive.dylib" "$ROOT/seed-manifest.json" \
+  "$PAYLOAD/bin/arc-alive-update" "$PAYLOAD/bin/inject" "$PAYLOAD/bin/macho-scan" "$PAYLOAD/bin/keychain-grant" "$PAYLOAD/bin/app-swap"; do
   [ -e "$required" ] || fail "The installer folder is incomplete. Unzip it again and keep all its files together."
 done
 read_pinned_release || fail "The installer folder is damaged. Download Arc Alive again."
 xattr -dr com.apple.quarantine "$ROOT" 2>/dev/null || true
 
-ENGINE=""
-[ -d "$ROOT/Engine/ArcCore.framework" ] && ENGINE="$ROOT/Engine/ArcCore.framework"
-if [ -n "$ENGINE" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" != 1 ]; then
-  fail "This Arc Alive package works only on Macs with Apple silicon."
+choose_store_root
+log "package $ROOT, pinned Arc $PIN_VERSION ($PIN_BUILD), store $STORE_ROOT, destination $DESTAPP"
+if [ "${STORE_SHARED:-1}" != 1 ]; then
+  say "/Users/Shared is missing, so this Arc will work only for this Mac account."
 fi
-log "package $ROOT, pinned Arc $PIN_VERSION ($PIN_BUILD), engine ${ENGINE:-official}, destination $DESTAPP"
 
 check_destination
 preflight_app_management
@@ -85,30 +87,10 @@ fi
 AUTH_USER_ID="$(plutil -extract session.user.id raw -expect string -o - "$PROFILE/StorableAuthState.json" 2>/dev/null)" || AUTH_USER_ID=""
 log "saved Arc session: ${AUTH_USER_ID:-none, Arc will start with a stable local user}"
 
-INSTALLED_ENGINE=""
-INSTALLED_TREE=""
-if [ "$MODE" = update ]; then
-  INSTALLED_ENGINE="$(engine_version_of_app "$DESTAPP")"
-  INSTALLED_TREE="$(engine_tree_of_app "$DESTAPP")"
-fi
-NEW_ENGINE=""
-NEW_TREE=""
-if [ -n "$ENGINE" ]; then
-  NEW_ENGINE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ENGINE/Versions/A/Resources/Info.plist" 2>/dev/null || true)"
-  NEW_TREE="$(cat "$ROOT/Engine/tree-sha256.txt" 2>/dev/null || true)"
-  [ -n "$NEW_TREE" ] || NEW_TREE="$(framework_tree_hash "$ENGINE")"
-fi
-log "installed engine ${INSTALLED_ENGINE:-none} ${INSTALLED_TREE:-official}, package engine ${NEW_ENGINE:-official} ${NEW_TREE}"
-engine_downgrade() {
-  fail "Arc Alive is installed with a newer engine than this installer has. Get the latest Arc Alive installer."
-}
-if [ -n "$INSTALLED_TREE" ] && [ -z "$ENGINE" ]; then engine_downgrade; fi
-if [ -n "$INSTALLED_ENGINE" ] && [ -n "$NEW_ENGINE" ] && version_lt "$NEW_ENGINE" "$INSTALLED_ENGINE"; then engine_downgrade; fi
-
 build_id() {
   printf 'apply %s\ninject %s\ndylib %s\nengine %s\nsource %s %s\n' \
     "$(sha256_of "$PAYLOAD/apply.sh")" "$(sha256_of "$PAYLOAD/bin/inject")" \
-    "$(sha256_of "$PAYLOAD/ArcKeepAlive.dylib")" "${NEW_TREE:-official}" "$1" "$2" |
+    "$(sha256_of "$PAYLOAD/ArcKeepAlive.dylib")" "store" "$1" "$2" |
     /usr/bin/openssl dgst -sha256 | awk '{print $NF}'
 }
 
@@ -128,15 +110,21 @@ grant_keychain() {
   esac
 }
 
-if [ "$MODE" = update ] && [ "$(marker_value "$DESTAPP" build-id)" = "$(build_id "$PIN_VERSION" "$PIN_BUILD")" ] &&
-   codesign --verify "$DESTAPP"; then
-  log "installed copy is this build"
-  grant_keychain
-  remove_download
-  trash_old_copies
-  say "Arc Alive is already installed. Open Arc as usual."
-  exit 0
-fi
+install_store() {
+  local args=(install --store "$STORE_ROOT" --runtime "$PAYLOAD" --seed-manifest "$ROOT/seed-manifest.json" --arc-build "$1" \
+    --check-engine-script "$PAYLOAD/check-engine.sh" --arc-binary "$2" --log-file "$LOG")
+  if [ -n "${KEEPALIVE_UPDATE_TEST_ROOT_KEYS:-}" ]; then
+    args+=(--allow-insecure-localhost --test-root-keys "$KEEPALIVE_UPDATE_TEST_ROOT_KEYS")
+  fi
+  if [ -n "${KEEPALIVE_UPDATE_TEST_SKIP_SIGNATURE:-}" ]; then
+    args+=(--test-skip-signature-verification)
+  fi
+  if [ -n "${KEEPALIVE_UPDATE_TEST_SKIP_ENGINE_CHECKS:-}" ]; then
+    args+=(--test-skip-engine-compatibility --test-skip-dlopen)
+  fi
+  log "seeding store with arc-alive-update ${args[*]}"
+  "$PAYLOAD/bin/arc-alive-update" "${args[@]}"
+}
 
 NEED_MB=3000
 [ -f "$PIN_ZIP_CACHE" ] || NEED_MB=$((NEED_MB + ${PIN_ZIP_SIZE:-500000000} / 1048576))
@@ -147,6 +135,20 @@ log "free ${FREE_MB} MB, need ${NEED_MB} MB"
 
 say ""
 ask_to_continue "Press Return to install, or close this window to cancel."
+
+if [ "$MODE" = update ] && [ "$(shell_format_of_app "$DESTAPP")" = 2 ] &&
+   [ "$(marker_value "$DESTAPP" store)" = "$STORE_ROOT" ]; then
+  install_store "$INSTALLED_BUILD" "$DESTAPP/Contents/MacOS/Arc" ||
+    fail "The Arc Alive update store could not be prepared. Arc was not changed."
+  if verify_signature "$DESTAPP"; then
+    log "installed shell is already present"
+    grant_keychain
+    remove_download
+    trash_old_copies
+    say "Arc Alive is already installed. Open Arc as usual."
+    exit 0
+  fi
+fi
 
 SOURCE=""
 LEGACY_ORIGINAL="$SUPPORT/Arc-original.app"
@@ -178,33 +180,43 @@ SOURCE_VERSION="$(app_value "$SOURCE" CFBundleShortVersionString)"
 SOURCE_BUILD="$(app_value "$SOURCE" CFBundleVersion)"
 log "source $SOURCE, Arc $SOURCE_VERSION ($SOURCE_BUILD)"
 
-if [ -z "$ENGINE" ] && [ -n "$INSTALLED_ENGINE" ]; then
-  SOURCE_ENGINE="$(engine_version_of_app "$SOURCE")"
-  if [ -n "$SOURCE_ENGINE" ] && version_lt "$SOURCE_ENGINE" "$INSTALLED_ENGINE"; then engine_downgrade; fi
-fi
+install_store "$SOURCE_BUILD" "$SOURCE/Contents/MacOS/Arc" ||
+  fail "The Arc Alive update store could not be prepared. Arc was not changed."
 
 ensure_work
 BUILD_ID="$(build_id "$SOURCE_VERSION" "$SOURCE_BUILD")"
 log "building $WORK/Arc.app, build id $BUILD_ID"
-ARCCORE="$ENGINE" ARCCORE_TREE_SHA256="$NEW_TREE" KEEPALIVE_SOURCE_VERIFIED=1 KEEPALIVE_SKIP_KEYCHAIN_GRANT=1 \
+KEEPALIVE_SOURCE_VERIFIED=1 KEEPALIVE_SKIP_KEYCHAIN_GRANT=1 \
   KEEPALIVE_SKIP_VERIFY=1 KEEPALIVE_BUILD_ID="$BUILD_ID" KEEPALIVE_PASSWORD_PROMPT="$SIGN_PROMPT" \
-  "$PAYLOAD/apply.sh" "$SOURCE" "$WORK/Arc.app" ||
+  "$PAYLOAD/apply.sh" --shell --store "$STORE_ROOT" "$SOURCE" "$WORK/Arc.app" ||
   fail "Arc could not be patched. Arc was not changed."
 
-wait_for_arc_quit
+NEW_CDHASH="$(cdhash_of_app "$WORK/Arc.app")"
+OLD_CDHASH=""
+[ ! -e "$DESTAPP" ] || OLD_CDHASH="$(cdhash_of_app "$DESTAPP")"
+log "shell cdhash new ${NEW_CDHASH:-none}, installed ${OLD_CDHASH:-none}"
+if [ "$MODE" = update ] && [ "$(shell_format_of_app "$DESTAPP")" = 2 ] &&
+   [ "$(marker_value "$DESTAPP" store)" = "$STORE_ROOT" ] && [ -n "$NEW_CDHASH" ] &&
+   [ "$NEW_CDHASH" = "$OLD_CDHASH" ] && verify_signature "$DESTAPP"; then
+  log "installed shell is unchanged"
+  rm -rf "$WORK/Arc.app"
+else
+  wait_for_arc_quit
 
-rm -rf "$BACKUP_ROOT"
+  rm -rf "$BACKUP_ROOT"
 
-place_app "$WORK/Arc.app" "$DESTDIR/.Arc Alive new.$$.app" ||
-  fail "macOS did not allow replacing Arc. Arc was not changed."
-if [ "$(marker_value "$DESTAPP" build-id)" != "$BUILD_ID" ] || ! verify_signature "$DESTAPP"; then
-  undo_place_app || true
-  fail "The patched Arc did not check out after installing, so the previous Arc was put back."
+  place_app "$WORK/Arc.app" "$DESTDIR/.Arc Alive new.$$.app" ||
+    fail "macOS did not allow replacing Arc. Arc was not changed."
+  if [ "$(marker_value "$DESTAPP" format)" != 2 ] ||
+     [ "$(marker_value "$DESTAPP" store)" != "$STORE_ROOT" ] || ! verify_signature "$DESTAPP"; then
+    undo_place_app || true
+    fail "The patched Arc did not check out after installing, so the previous Arc was put back."
+  fi
+  if [ -n "$SWAPPED_OUT" ]; then
+    trash_app "$SWAPPED_OUT" "Arc (replaced)" || rm -rf "$SWAPPED_OUT"
+  fi
+  lsregister -f "$DESTAPP"
 fi
-if [ -n "$SWAPPED_OUT" ]; then
-  trash_app "$SWAPPED_OUT" "Arc (replaced)" || rm -rf "$SWAPPED_OUT"
-fi
-lsregister -f "$DESTAPP"
 
 grant_keychain
 remove_download

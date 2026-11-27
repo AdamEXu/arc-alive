@@ -1,0 +1,271 @@
+#!/bin/bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TMPBASE="${TMPDIR:-/tmp}/arc-alive-shell-test.$$"
+trap 'st=$?; if [ "$st" = 0 ]; then rm -rf "$TMPBASE"; else echo "test files kept at $TMPBASE" >&2; fi' EXIT
+mkdir -p "$TMPBASE"
+
+sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
+tree_hash() {
+  (cd "$1" && { find . -type l -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' l; do echo "link $l -> $(readlink "$l")"; done
+    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256; } | shasum -a 256 | awk '{print $1}')
+}
+dir_size() { find "$1" -type f -print0 | xargs -0 stat -f %z 2>/dev/null | awk '{s += $1} END {print s + 0}'; }
+cdhash() { codesign -dv --verbose=4 "$1" 2>&1 | sed -n 's/^CDHash=//p' | head -n 1; }
+
+make -C "$ROOT" >/dev/null
+DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" swift build \
+  --package-path "$ROOT/updater" --build-path "$ROOT/updater/.build" \
+  -Xswiftc -DTESTING \
+  -Xswiftc -F -Xswiftc /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
+  -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays \
+  -Xlinker -F -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
+  -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks >/dev/null
+
+WORK="$TMPBASE/work"
+PKG="$TMPBASE/Arc Alive Installer"
+PAYLOAD="$PKG/Payload"
+APPS="$TMPBASE/Applications"
+FAKEHOME="$TMPBASE/home"
+STORE="$TMPBASE/store"
+DEST="$APPS/Arc.app"
+mkdir -p "$WORK" "$PAYLOAD/bin" "$APPS" "$FAKEHOME"
+
+VERSION=1.174.3
+BUILD=91540
+OFFICIAL="$WORK/official/Arc.app"
+mkdir -p "$OFFICIAL/Contents/MacOS" "$OFFICIAL/Contents/Frameworks/ArcCore.framework/Versions/A/Resources" "$OFFICIAL/Contents/Resources"
+cat > "$WORK/ArcMain.c" <<'EOF'
+int main(void) { return 0; }
+EOF
+clang -Wl,-headerpad_max_install_names -o "$OFFICIAL/Contents/MacOS/Arc" "$WORK/ArcMain.c"
+cat > "$WORK/CoreMain.c" <<'EOF'
+int ArcFakeCoreAnswer(void) { return 42; }
+EOF
+clang -dynamiclib -o "$OFFICIAL/Contents/Frameworks/ArcCore.framework/Versions/A/ArcCore" "$WORK/CoreMain.c"
+ln -s A "$OFFICIAL/Contents/Frameworks/ArcCore.framework/Versions/Current"
+ln -s Versions/Current/ArcCore "$OFFICIAL/Contents/Frameworks/ArcCore.framework/ArcCore"
+ln -s Versions/Current/Resources "$OFFICIAL/Contents/Frameworks/ArcCore.framework/Resources"
+cat > "$OFFICIAL/Contents/Frameworks/ArcCore.framework/Versions/A/Resources/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>company.thebrowser.browser.framework</string>
+<key>CFBundleExecutable</key><string>ArcCore</string>
+<key>CFBundleShortVersionString</key><string>159.0.8154.34</string>
+<key>ArcAliveExternalFramework</key><true/>
+</dict></plist>
+EOF
+cat > "$OFFICIAL/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>company.thebrowser.Browser</string>
+<key>CFBundleExecutable</key><string>Arc</string>
+<key>CFBundleShortVersionString</key><string>$VERSION</string>
+<key>CFBundleVersion</key><string>$BUILD</string>
+</dict></plist>
+EOF
+chmod +x "$OFFICIAL/Contents/MacOS/Arc"
+EXEC_SHA="$(sha256 "$OFFICIAL/Contents/MacOS/Arc")"
+PINZIP="$WORK/Arc.zip"
+(cd "$(dirname "$OFFICIAL")" && ditto -c -k --keepParent Arc.app "$PINZIP")
+ZIP_SHA="$(sha256 "$PINZIP")"
+ZIP_SIZE="$(stat -f %z "$PINZIP")"
+
+cp "$ROOT/installer/Install Arc Alive.command" "$ROOT/installer/Uninstall Arc Alive.command" "$PKG/"
+cp "$ROOT/installer/common.sh" "$PKG/"
+cp "$ROOT/apply.sh" "$ROOT/check-engine.sh" "$ROOT/signing-identity.sh" "$ROOT/config.default.json" "$ROOT/pinned-release.txt" "$PAYLOAD/"
+cp "$ROOT/build/ArcKeepAlive.dylib" "$PAYLOAD/"
+cp "$ROOT/build/inject" "$ROOT/build/macho-scan" "$ROOT/build/keychain-grant" "$ROOT/build/app-swap" "$PAYLOAD/bin/"
+cp "$ROOT/updater/.build/debug/arc-alive-update" "$PAYLOAD/bin/"
+chmod +x "$PKG/"*.command "$PAYLOAD/apply.sh" "$PAYLOAD/check-engine.sh" "$PAYLOAD/signing-identity.sh" "$PAYLOAD/bin/"*
+printf '%s\n%s\n' "$VERSION $BUILD $EXEC_SHA" > "$PAYLOAD/known-releases.txt"
+cat > "$PAYLOAD/pinned-release.txt" <<EOF
+version $VERSION
+build $BUILD
+zip-sha256 $ZIP_SHA
+executable-sha256 $EXEC_SHA
+url file://$PINZIP
+zip-size $ZIP_SIZE
+EOF
+cat > "$PAYLOAD/runtime.json" <<'EOF'
+{"serial":14,"version":"1.4.0"}
+EOF
+
+ENGINE_PAYLOAD="$WORK/engine/ArcCore.framework"
+mkdir -p "$ENGINE_PAYLOAD/Versions/A/Resources"
+cp "$OFFICIAL/Contents/Frameworks/ArcCore.framework/Versions/A/Resources/Info.plist" "$ENGINE_PAYLOAD/Versions/A/Resources/Info.plist"
+cp "$OFFICIAL/Contents/Frameworks/ArcCore.framework/Versions/A/ArcCore" "$ENGINE_PAYLOAD/Versions/A/ArcCore"
+ln -s A "$ENGINE_PAYLOAD/Versions/Current"
+ln -s Versions/Current/ArcCore "$ENGINE_PAYLOAD/ArcCore"
+ln -s Versions/Current/Resources "$ENGINE_PAYLOAD/Resources"
+ENGINE_ZIP="$WORK/engine.zip"
+(cd "$WORK/engine" && ditto -c -k ArcCore.framework "$ENGINE_ZIP")
+ENGINE_SIZE="$(stat -f %z "$ENGINE_ZIP")"
+ENGINE_SHA="$(sha256 "$ENGINE_ZIP")"
+ENGINE_TREE="$(tree_hash "$ENGINE_PAYLOAD")"
+ENGINE_UNPACKED="$(dir_size "$ENGINE_PAYLOAD")"
+RUNTIME_TREE="$(tree_hash "$PAYLOAD")"
+RUNTIME_UNPACKED="$(dir_size "$PAYLOAD")"
+
+cp "$ROOT/updater/Tests/ArcAliveUpdaterTests/Fixtures/test-only-ed25519-keys.json" "$WORK/test-keys.json"
+python3 - "$WORK/test-keys.json" "$PKG/seed-manifest.json" "$ENGINE_ZIP" "$ENGINE_SIZE" "$ENGINE_SHA" "$ENGINE_UNPACKED" "$ENGINE_TREE" "$RUNTIME_UNPACKED" "$RUNTIME_TREE" <<'PY'
+import base64, hashlib, json, pathlib, sys
+from datetime import datetime, timedelta, timezone
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+keys_file, output, engine_zip, engine_size, engine_sha, engine_unpacked, engine_tree, runtime_unpacked, runtime_tree = sys.argv[1:]
+keys = json.load(open(keys_file))["keys"]
+def raw(name):
+    return base64.b64decode(keys[name]["private"])
+def public(name):
+    return base64.b64decode(keys[name]["public"])
+def canon(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+def stamp(delta):
+    return (datetime.now(timezone.utc) + delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+release_private = Ed25519PrivateKey.from_private_bytes(raw("release"))
+root_private = Ed25519PrivateKey.from_private_bytes(raw("root1"))
+release_public = public("release")
+keyid = hashlib.sha256(release_public).digest()[:4].hex()
+delegation = {
+    "version": 1,
+    "issued": stamp(timedelta(hours=-1)),
+    "expires": stamp(timedelta(days=90)),
+    "release_keys": [{"keyid": keyid, "ed25519": keys["release"]["public"]}],
+    "revoked": []
+}
+asset = {
+    "urls": [pathlib.Path(engine_zip).absolute().as_uri()],
+    "format": "zip",
+    "size": int(engine_size),
+    "sha256": engine_sha,
+    "unpacked_size": int(engine_unpacked) + 1024,
+    "tree_sha256": engine_tree,
+    "signer": {"kind": "self-signed", "cert_sha1": "0" * 40}
+}
+runtime_asset = dict(asset)
+runtime_asset.update({
+    "urls": ["https://example.invalid/runtime.zip"],
+    "size": 1,
+    "sha256": "0" * 64,
+    "unpacked_size": int(runtime_unpacked) + 1024,
+    "tree_sha256": runtime_tree
+})
+manifest = {
+    "schema": 1,
+    "channel": "stable",
+    "serial": 2026112602,
+    "issued": stamp(timedelta(hours=-1)),
+    "expires": stamp(timedelta(days=60)),
+    "manifest_urls": ["https://example.invalid/stable.json"],
+    "info_url": "https://example.invalid/info",
+    "installer_url": "https://example.invalid/installer",
+    "release": {
+        "id": "test-2026112602",
+        "build": 2026112601,
+        "title": "Arc Alive test",
+        "notes_html": "<p>Test notes</p>",
+        "notes_url": "https://example.invalid/notes",
+        "engine": 2026112601,
+        "runtime": 14,
+        "rollout_percent": 100,
+        "critical": False
+    },
+    "engines": [{
+        "serial": 2026112601,
+        "name": "159.0.8154.34-r2",
+        "chromium": "159.0.8154.34",
+        "arch": ["arm64"] if pathlib.Path('/opt/homebrew').exists() else ["x86_64"],
+        "min_macos": "12.0",
+        "requires": {"runtime_min": 1, "shell_formats": [2], "arc_builds": [91540]},
+        "same_profile_as": [1000],
+        "asset": asset
+    }],
+    "runtimes": [{
+        "serial": 14,
+        "version": "1.4.0",
+        "requires": {"shell_formats": [2]},
+        "asset": runtime_asset
+    }],
+    "holds": [],
+    "rollback": None
+}
+delegation_data = canon(delegation)
+payload_data = canon(manifest)
+envelope = {
+    "arc_alive_update": 1,
+    "delegation": {
+        "payload": base64.b64encode(delegation_data).decode(),
+        "sig": base64.b64encode(root_private.sign(delegation_data)).decode()
+    },
+    "payload": base64.b64encode(payload_data).decode(),
+    "signatures": [{"keyid": keyid, "sig": base64.b64encode(release_private.sign(payload_data)).decode()}]
+}
+pathlib.Path(output).write_bytes(canon(envelope))
+PY
+
+export HOME="$FAKEHOME"
+export TMPDIR="$TMPBASE/tmp"
+mkdir -p "$TMPDIR"
+export ARC_ALIVE_DEST="$DEST"
+export KEEPALIVE_STORE_ROOT="$STORE"
+export KEEPALIVE_SIGNING_IDENTITY=-
+export KEEPALIVE_SKIP_KEYCHAIN_GRANT=1
+export KEEPALIVE_SKIP_LSREGISTER=1
+export KEEPALIVE_DOWNLOAD_URL="file://$PINZIP"
+export KEEPALIVE_TEST_SKIP_STOCK_SIGNATURE=1
+export KEEPALIVE_TEST_SKIP_PROCESS_WAIT=1
+export KEEPALIVE_UPDATE_TEST_ROOT_KEYS="$WORK/test-keys.json"
+export KEEPALIVE_UPDATE_TEST_SKIP_SIGNATURE=1
+export KEEPALIVE_UPDATE_TEST_SKIP_ENGINE_CHECKS=1
+
+printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/install.out" 2>&1
+[ -d "$DEST/Contents" ] || { cat "$WORK/install.out"; echo "missing installed shell" >&2; exit 1; }
+[ "$(sed -n 's/^format: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = 2 ]
+[ "$(sed -n 's/^store: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = "$STORE" ]
+[ "$(readlink "$DEST/Contents/Frameworks/ArcCore.framework")" = "$STORE/Active/ArcCore.framework" ]
+[ "$(readlink "$DEST/Contents/Frameworks/ArcKeepAlive.dylib")" = "$STORE/Active/Runtime/ArcKeepAlive.dylib" ]
+codesign --verify --deep --strict=sideband "$DEST"
+FIRST_CDHASH="$(cdhash "$DEST")"
+[ -n "$FIRST_CDHASH" ]
+
+mkdir -p "$STORE/Engines.noindex/2026112603"
+ditto "$STORE/Engines.noindex/2026112601/ArcCore.framework" "$STORE/Engines.noindex/2026112603/ArcCore.framework"
+cp "$STORE/Engines.noindex/2026112601/engine.json" "$STORE/Engines.noindex/2026112603/engine.json"
+mkdir -p "$STORE/Generations/2"
+ln -s ../../Engines.noindex/2026112603/ArcCore.framework "$STORE/Generations/2/ArcCore.framework"
+ln -s ../../Runtimes/14 "$STORE/Generations/2/Runtime"
+cp "$STORE/Generations/1/generation.json" "$STORE/Generations/1/release-notes.html" "$STORE/Generations/2/"
+ln -s Generations/2 "$STORE/.Active.test"
+mv "$STORE/.Active.test" "$STORE/Active"
+SECOND_CDHASH="$(cdhash "$DEST")"
+[ "$FIRST_CDHASH" = "$SECOND_CDHASH" ] || { echo "shell cdhash changed across engine swap" >&2; exit 1; }
+
+printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/rerun.out" 2>&1
+RERUN_CDHASH="$(cdhash "$DEST")"
+[ "$FIRST_CDHASH" = "$RERUN_CDHASH" ] || { echo "installer rerun changed the shell cdhash" >&2; exit 1; }
+
+mv "$DEST" "$WORK/shell-copy.app"
+KEEPALIVE_SOURCE_VERIFIED=1 KEEPALIVE_SKIP_KEYCHAIN_GRANT=1 KEEPALIVE_SKIP_VERIFY=1 \
+  "$PAYLOAD/apply.sh" "$OFFICIAL" "$DEST" >/dev/null
+[ "$(sed -n 's/^format: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = 1 ]
+printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/migrate.out" 2>&1
+[ "$(sed -n 's/^format: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = 2 ]
+codesign --verify --deep --strict=sideband "$DEST"
+[ "$(cdhash "$DEST")" = "$FIRST_CDHASH" ]
+
+printf '\n' | "$PKG/Uninstall Arc Alive.command" >"$WORK/uninstall.out" 2>&1
+[ ! -e "$STORE" ] || { echo "store was not removed" >&2; exit 1; }
+[ ! -e "$DEST/Contents/Resources/keepalive-install.txt" ] || { echo "official Arc was not restored" >&2; exit 1; }
+
+echo "shell format sandbox test passed"
+echo "install output:"
+cat "$WORK/install.out"
+echo "rerun output:"
+cat "$WORK/rerun.out"
+echo "migration output:"
+cat "$WORK/migrate.out"
+echo "uninstall output:"
+cat "$WORK/uninstall.out"
+echo "shell cdhash: $FIRST_CDHASH"
