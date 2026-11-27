@@ -250,6 +250,69 @@ import Testing
     }
 
     @Test
+    func testUnknownEntryValuesAreToleratedAsUnsupportedValues() throws {
+        let keys = try TestKeys.load()
+        var engine = TestVectors.engine(architectures: ["arm64", "riscv64"])
+        var asset = try requireUnwrapped(engine["asset"] as? [String: Any])
+        var signer = try requireUnwrapped(asset["signer"] as? [String: Any])
+        asset["format"] = "zip+zstd"
+        signer["kind"] = "developer-id"
+        asset["signer"] = signer
+        engine["asset"] = asset
+        let manifest = TestVectors.manifestPayload(engines: [engine])
+        let envelope = try TestVectors.signedEnvelope(keys: keys, manifestPayload: manifest)
+
+        let verified = try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
+            envelopeData: envelope,
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
+        )
+        let decoded = try requireUnwrapped(verified.manifest.engines.first)
+        expectEqual(decoded.architectures, [.arm64, .unknown("riscv64")])
+        expectEqual(decoded.asset.format, .unknown("zip+zstd"))
+        expectEqual(decoded.asset.signer.kind, .unknown("developer-id"))
+        expectEqual(decoded.isSupported, false)
+    }
+
+    @Test
+    func testNonStringEntryValuesRemainInvalid() throws {
+        let keys = try TestKeys.load()
+        var engine = TestVectors.engine()
+        var asset = try requireUnwrapped(engine["asset"] as? [String: Any])
+        asset["format"] = 7
+        engine["asset"] = asset
+        let manifest = TestVectors.manifestPayload(engines: [engine])
+        let envelope = try TestVectors.signedEnvelope(keys: keys, manifestPayload: manifest)
+
+        expectThrowsError(try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
+            envelopeData: envelope,
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
+        )) { error in
+            guard case .malformedManifest = error as? ManifestVerificationError else {
+                return recordFailure("expected malformed manifest, got \(error)")
+            }
+        }
+    }
+
+    @Test
+    func testEmptyEntryValuesRemainInvalid() throws {
+        let keys = try TestKeys.load()
+        var engine = TestVectors.engine(architectures: [""])
+        var asset = try requireUnwrapped(engine["asset"] as? [String: Any])
+        asset["format"] = ""
+        engine["asset"] = asset
+        let manifest = TestVectors.manifestPayload(engines: [engine])
+        let envelope = try TestVectors.signedEnvelope(keys: keys, manifestPayload: manifest)
+
+        assertVerificationError(
+            .invalidManifest(field: "engines.arch", reason: "must list nonempty architecture names"),
+            try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
+                envelopeData: envelope,
+                context: VerificationContext(now: TestVectors.now(), channel: "stable")
+            )
+        )
+    }
+
+    @Test
     func testDelegationExpiryIsExposedForLapseWarnings() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys)

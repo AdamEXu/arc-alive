@@ -64,6 +64,7 @@ public enum NoUpdateReason: Equatable, CustomStringConvertible, Sendable {
     case chromiumDowngrade(installed: String, candidate: String)
     case runtimeDowngrade(installed: UInt64, candidate: UInt64)
     case alreadyCurrent
+    case unsupportedEntry
     case unsupportedArchitecture(required: [String], actual: String)
     case macOSVersionTooOld(required: String, actual: String)
     case unsupportedShellFormat(required: [Int], actual: Int)
@@ -80,6 +81,7 @@ public enum NoUpdateReason: Equatable, CustomStringConvertible, Sendable {
         case .chromiumDowngrade(let installed, let candidate): "Chromium downgrade from \(installed) to \(candidate)"
         case .runtimeDowngrade(let installed, let candidate): "runtime downgrade from \(installed) to \(candidate)"
         case .alreadyCurrent: "already current"
+        case .unsupportedEntry: "manifest entry uses values this client does not support"
         case .unsupportedArchitecture(let required, let actual): "architecture \(actual) not in \(required)"
         case .macOSVersionTooOld(let required, let actual): "macOS \(actual) is below \(required)"
         case .unsupportedShellFormat(let required, let actual): "shell format \(actual) not in \(required)"
@@ -114,8 +116,14 @@ public enum UpdateEvaluator {
            context.onDiskEngineSerials.contains(rollback.to),
            let fromEngine = manifest.engine(serial: rollback.from),
            let toEngine = manifest.engine(serial: rollback.to),
+           fromEngine.isSupported,
+           toEngine.isSupported,
            fromEngine.sameProfileAs.contains(rollback.to) {
             return .rollback(RollbackCandidate(from: fromEngine, to: toEngine))
+        }
+
+        guard engine.isSupported, runtime.isSupported else {
+            return .noUpdate(.unsupportedEntry)
         }
 
         if manifest.holds.contains(engine.serial) {
@@ -149,8 +157,8 @@ public enum UpdateEvaluator {
             }
         }
 
-        guard engine.architectures.contains(context.architecture) else {
-            return .noUpdate(.unsupportedArchitecture(required: engine.architectures, actual: context.architecture))
+        guard engine.architectures.contains(where: { $0.rawValue == context.architecture }) else {
+            return .noUpdate(.unsupportedArchitecture(required: engine.architectures.map(\.rawValue), actual: context.architecture))
         }
         guard let macOrder = NumericVersion.compare(context.macOSVersion, engine.minimumMacOS) else {
             return .noUpdate(.unparseableInstalledVersion(context.macOSVersion))

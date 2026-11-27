@@ -295,8 +295,8 @@ public struct ManifestVerifier: Sendable {
         guard NumericVersion.components(raw.chromium)?.count == 4 else {
             throw ManifestVerificationError.invalidManifest(field: "engines.chromium", reason: "must be four numeric components")
         }
-        guard !raw.arch.isEmpty, raw.arch.allSatisfy({ $0 == "arm64" || $0 == "x86_64" }) else {
-            throw ManifestVerificationError.invalidManifest(field: "engines.arch", reason: "must list arm64 or x86_64")
+        guard !raw.arch.isEmpty, raw.arch.allSatisfy({ !$0.rawValue.isEmpty }) else {
+            throw ManifestVerificationError.invalidManifest(field: "engines.arch", reason: "must list nonempty architecture names")
         }
         guard NumericVersion.components(raw.minMacOS) != nil else {
             throw ManifestVerificationError.invalidManifest(field: "engines.min_macos", reason: "must be numeric dotted version")
@@ -346,6 +346,12 @@ public struct ManifestVerifier: Sendable {
 
     private func validateAsset(_ raw: RawAsset, field: String) throws -> AssetDescriptor {
         try validateNonempty(raw.urls, field: "\(field).urls")
+        guard !raw.format.rawValue.isEmpty else {
+            throw ManifestVerificationError.invalidManifest(field: "\(field).format", reason: "must not be empty")
+        }
+        guard !raw.signer.kind.rawValue.isEmpty else {
+            throw ManifestVerificationError.invalidManifest(field: "\(field).signer.kind", reason: "must not be empty")
+        }
         guard raw.size > 0 else {
             throw ManifestVerificationError.invalidManifest(field: "\(field).size", reason: "must be positive")
         }
@@ -557,7 +563,7 @@ private struct RawEngine: Decodable {
     let serial: UInt64
     let name: String
     let chromium: String
-    let arch: [String]
+    let arch: [CPUArchitecture]
     let minMacOS: String
     let requires: RawEngineRequirements
     let sameProfileAs: [UInt64]

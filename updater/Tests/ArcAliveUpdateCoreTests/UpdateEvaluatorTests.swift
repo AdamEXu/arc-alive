@@ -220,6 +220,69 @@ import Testing
         expectEqual(decision, .noUpdate(.held(serial: 2_026_112_601)))
     }
 
+    @Test
+    func testUnknownTargetAssetFormatAndSignerKindYieldUnsupportedEntry() throws {
+        var engine = TestVectors.engine()
+        var asset = try requireUnwrapped(engine["asset"] as? [String: Any])
+        var signer = try requireUnwrapped(asset["signer"] as? [String: Any])
+        asset["format"] = "tar+zstd"
+        signer["kind"] = "developer-id"
+        asset["signer"] = signer
+        engine["asset"] = asset
+
+        let decision = try evaluate(manifest: TestVectors.manifestPayload(engines: [engine]))
+        expectEqual(decision, .noUpdate(.unsupportedEntry))
+    }
+
+    @Test
+    func testUnknownTargetArchitectureYieldsUnsupportedEntry() throws {
+        let engine = TestVectors.engine(architectures: ["arm64", "riscv64"])
+        let decision = try evaluate(manifest: TestVectors.manifestPayload(engines: [engine]))
+        expectEqual(decision, .noUpdate(.unsupportedEntry))
+    }
+
+    @Test
+    func testUnknownRuntimeAssetFormatYieldsUnsupportedEntry() throws {
+        var runtime = TestVectors.runtime()
+        var asset = try requireUnwrapped(runtime["asset"] as? [String: Any])
+        asset["format"] = "tar"
+        runtime["asset"] = asset
+
+        let decision = try evaluate(manifest: TestVectors.manifestPayload(runtimes: [runtime]))
+        expectEqual(decision, .noUpdate(.unsupportedEntry))
+    }
+
+    @Test
+    func testUnsupportedUnrelatedEntryDoesNotBlockSupportedRelease() throws {
+        let current = TestVectors.engine()
+        let unsupportedPrevious = TestVectors.engine(serial: TestVectors.previousEngineSerial, architectures: ["riscv64"])
+        let manifest = TestVectors.manifestPayload(engines: [current, unsupportedPrevious])
+
+        let decision = try evaluate(manifest: manifest)
+        guard case .update = decision else {
+            return recordFailure("expected update with unrelated unsupported entry, got \(decision)")
+        }
+    }
+
+    @Test
+    func testUnsupportedRollbackTargetIsSkipped() throws {
+        let current = TestVectors.engine(serial: TestVectors.engineSerial, sameProfileAs: [TestVectors.previousEngineSerial])
+        let previous = TestVectors.engine(serial: TestVectors.previousEngineSerial, architectures: ["riscv64"])
+        let manifest = TestVectors.manifestPayload(
+            engines: [current, previous],
+            rollback: ["from": TestVectors.engineSerial, "to": TestVectors.previousEngineSerial]
+        )
+        let context = clientContext(
+            installedEngineSerial: TestVectors.engineSerial,
+            onDiskEngineSerials: [TestVectors.previousEngineSerial]
+        )
+
+        let decision = try evaluate(manifest: manifest, context: context)
+        guard case .update = decision else {
+            return recordFailure("expected normal update after unsupported rollback target, got \(decision)")
+        }
+    }
+
     private func evaluate(
         manifest: [String: Any],
         context: ClientContext? = nil

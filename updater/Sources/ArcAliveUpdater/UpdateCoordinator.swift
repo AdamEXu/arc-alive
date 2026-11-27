@@ -911,6 +911,7 @@ public final class UpdateCoordinator {
         case .alreadyCurrent, .channelMismatch: return "already_current"
         case .held: return "held"
         case .outsideRollout: return "outside_rollout"
+        case .unsupportedEntry: return "unsupported_entry"
         case .unsupportedArchitecture: return "architecture"
         case .macOSVersionTooOld: return "macos_too_old"
         case .unsupportedShellFormat: return "shell_format"
@@ -997,7 +998,7 @@ public final class UpdateCoordinator {
                 "serial": engine.serial,
                 "name": engine.name,
                 "chromium": engine.chromium,
-                "arch": engine.architectures,
+                "arch": engine.architectures.map(\.rawValue),
                 "min_macos": engine.minimumMacOS,
                 "same_profile_as": engine.sameProfileAs
             ]
