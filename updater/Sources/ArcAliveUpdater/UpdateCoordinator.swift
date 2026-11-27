@@ -1169,6 +1169,9 @@ public final class UpdateCoordinator {
             }
             if !crashRefusal {
                 let key = String(serial)
+                let isOlder: (String) -> Bool = { UInt64($0).map { $0 < serial } ?? true }
+                state.refusedAssetHashes = state.refusedAssetHashes.filter { !isOlder($0.key) }
+                state.sha256MismatchAttempts = state.sha256MismatchAttempts.filter { !isOlder($0.key) }
                 if sha256Mismatch {
                     var attempts = state.sha256MismatchAttempts[key] ?? [:]
                     let count = (attempts[refusal.assetHash] ?? 0) + 1

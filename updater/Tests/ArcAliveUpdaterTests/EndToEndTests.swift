@@ -597,6 +597,10 @@ final class EventCollector: @unchecked Sendable {
         try corrupt.write(to: fixture.serverRoot.appendingPathComponent("engine-corrupt-only.zip"))
         try fixture.writeManifest(fixture.manifestData(engineURLs: [fixture.server.url("engine-corrupt-only.zip")]))
         let manifestKey = "2026112602"
+        var seeded = try StateStore.loadState(layout: StoreLayout(root: fixture.store))
+        seeded.refusedAssetHashes = ["2026112501": ["old"], manifestKey: []]
+        seeded.sha256MismatchAttempts = ["2026112501": ["old": 1]]
+        try StateStore.saveState(seeded, layout: StoreLayout(root: fixture.store))
 
         for attempt in 1...2 {
             do {
@@ -610,6 +614,8 @@ final class EventCollector: @unchecked Sendable {
             let state = try StateStore.loadState(layout: StoreLayout(root: fixture.store))
             requireEqual(state.sha256MismatchAttempts[manifestKey]?[fixture.engineAsset.sha256], attempt)
             requireEqual(state.refusedAssetHashes[manifestKey]?.contains(fixture.engineAsset.sha256) ?? false, attempt == 2)
+            requireEqual(state.refusedAssetHashes["2026112501"], nil)
+            requireEqual(state.sha256MismatchAttempts["2026112501"], nil)
         }
 
         let outcome = try await fixture.coordinator().check(manual: true)
