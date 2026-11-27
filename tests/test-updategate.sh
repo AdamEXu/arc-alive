@@ -230,6 +230,33 @@ assert "." not in activation["at"], activation
 assert "clean_exit" not in state, state
 PY
 
+relaunch_user_state() {
+  python3 - "$1" "$2" <<'PY'
+import datetime, json, sys
+at = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=int(sys.argv[2]))).strftime("%Y-%m-%dT%H:%M:%SZ")
+json.dump({"version": 1, "last_engine_serial": 1000, "announced": {}, "relaunch_requested_at": at}, open(sys.argv[1], "w"))
+PY
+}
+
+for case in nothing-activated:idle:5 activated:staged:5 old-request:idle:900; do
+  name="${case%%:*}"; rest="${case#*:}"; phase="${rest%%:*}"; age="${rest#*:}"
+  S="$TMPBASE/relaunch-$name"; mkdir -p "$S"
+  make_store "$S/store" "$(id -u)" "$phase"
+  relaunch_user_state "$S/user-state.json" "$age"
+  run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+  python3 - "$S" "$name" <<'PY'
+import json, pathlib, sys
+root, name = pathlib.Path(sys.argv[1]), sys.argv[2]
+document = json.loads((root / "report.json").read_text())
+expected = ["softwareUpdaterWillRelaunchApp"] if name == "nothing-activated" else []
+assert document["cleared_relaunch_keys"] == expected, (name, document)
+PY
+done
+python3 - "$TMPBASE/no-update" <<'PY'
+import json, pathlib, sys
+assert json.loads((pathlib.Path(sys.argv[1]) / "report.json").read_text())["cleared_relaunch_keys"] == []
+PY
+
 S="$TMPBASE/backup-failure"; mkdir -p "$S"
 make_store "$S/store" "$(id -u)" staged
 echo backup-busy > "$S/store/fake-mode"

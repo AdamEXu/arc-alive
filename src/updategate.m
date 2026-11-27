@@ -883,6 +883,21 @@ static BOOL KARecentRollbackNotice(void) {
     return age >= 0 && age <= 600;
 }
 
+// Arc writes softwareUpdaterWillRelaunchApp before Install and Relaunch. A
+// relaunch that activated nothing (deferred, discarded, failed) would show
+// "Arc Updated!" next to the install-failed toast the stand-in raises for the
+// same request.
+static BOOL KARecentRelaunchActivatedNothing(NSDictionary *activationOutput) {
+    if ([activationOutput[@"result"] isEqualToString:@"activated"]) return NO;
+    NSDictionary *userState = KAReadJSONFile(KAUpdateUserStateFile());
+    NSDate *requested = KAUpdateDate(userState[@"relaunch_requested_at"]);
+    NSTimeInterval age = requested ? [[NSDate date] timeIntervalSinceDate:requested] : -DBL_MAX;
+    if (age < -60 || age > 600) return NO;
+    NSDictionary *activation = [userState[@"last_activation"] isKindOfClass:[NSDictionary class]] ? userState[@"last_activation"] : nil;
+    NSDate *activated = KAUpdateDate(activation[@"at"]);
+    return !activated || [activated compare:requested] == NSOrderedAscending;
+}
+
 static BOOL KABackupResultUsable(NSDictionary *output) {
     NSString *result = output[@"result"];
     return [result isEqualToString:@"created"] || [result isEqualToString:@"present"] || [result isEqualToString:@"not_needed"];
@@ -990,7 +1005,7 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
         KAGateNoticeAndQuit(@"A profile restore after an update rollback did not finish. Arc cannot start safely until the restore is completed.");
     }
 
-    if (owner && (rollbackSeen || KARecentRollbackNotice())) KAClearArcRelaunchKeys();
+    if (owner && (rollbackSeen || KARecentRollbackNotice() || (!skipSteps && KARecentRelaunchActivatedNothing(activationOutput)))) KAClearArcRelaunchKeys();
     if (owner) KARecordLastActivation(root, activationOutput);
     KAUpdateGatePrepareForReexec();
     KAInstallLifecycle(root, owner);
