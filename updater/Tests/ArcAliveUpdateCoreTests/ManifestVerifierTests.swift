@@ -313,6 +313,66 @@ import Testing
     }
 
     @Test
+    func testReleaseDisplayFieldsUseDocumentedDefaultsWhenAbsent() throws {
+        let keys = try TestKeys.load()
+        let envelope = try TestVectors.signedEnvelope(keys: keys)
+        let verified = try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
+            envelopeData: envelope,
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
+        )
+
+        expectEqual(verified.manifest.release.build, TestVectors.engineSerial)
+        expectEqual(verified.manifest.release.title, "Arc Alive \(TestVectors.releaseID)")
+        expectEqual(verified.manifest.release.notesHTML, nil)
+        expectEqual(verified.manifest.release.notesURL, ReleaseDescriptor.defaultNotesURL)
+    }
+
+    @Test
+    func testReleaseDisplayFieldsAreExposedAsTypedValues() throws {
+        let keys = try TestKeys.load()
+        let html = "<h2>Chromium</h2><ul><li><a href=\"https://example.com/notes\">Details</a></li></ul>"
+        let manifest = try manifestWithReleaseFields(TestVectors.manifestPayload(), [
+            "build": UInt64(2_026_112_699),
+            "title": "Custom title",
+            "notes_html": html,
+            "notes_url": "https://example.com/release-notes/2026.48.1/"
+        ])
+        let envelope = try TestVectors.signedEnvelope(keys: keys, manifestPayload: manifest)
+        let verified = try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
+            envelopeData: envelope,
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
+        )
+
+        expectEqual(verified.manifest.release.build, 2_026_112_699)
+        expectEqual(verified.manifest.release.title, "Custom title")
+        expectEqual(verified.manifest.release.notesHTML?.html, html)
+        expectEqual(verified.manifest.release.notesURL.absoluteString, "https://example.com/release-notes/2026.48.1/")
+    }
+
+    @Test
+    func testInvalidReleaseDisplayFieldsAreRejected() throws {
+        let keys = try TestKeys.load()
+        let cases: [(String, [String: Any], String)] = [
+            ("release.build", ["build": UInt64(0)], "must be positive"),
+            ("release.title", ["title": ""], "must not be empty"),
+            ("release.notes_html", ["notes_html": "<script>alert(1)</script>"], "disallowed element <script>"),
+            ("release.notes_html", ["notes_html": String(repeating: "a", count: 32 * 1024 + 1)], "exceeds 32 KB size limit (32769 bytes)"),
+            ("release.notes_url", ["notes_url": "http://example.com/notes"], "must be a valid https URL")
+        ]
+        for (field, fields, reason) in cases {
+            let manifest = try manifestWithReleaseFields(TestVectors.manifestPayload(), fields)
+            let envelope = try TestVectors.signedEnvelope(keys: keys, manifestPayload: manifest)
+            assertVerificationError(
+                .invalidManifest(field: field, reason: reason),
+                try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
+                    envelopeData: envelope,
+                    context: VerificationContext(now: TestVectors.now(), channel: "stable")
+                )
+            )
+        }
+    }
+
+    @Test
     func testDelegationExpiryIsExposedForLapseWarnings() throws {
         let keys = try TestKeys.load()
         let envelope = try TestVectors.signedEnvelope(keys: keys)

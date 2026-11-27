@@ -80,3 +80,13 @@ func requireUnwrapped<T>(
 func recordFailure(_ message: String = "", file: StaticString = #filePath, line: UInt = #line) {
     Issue.record("\(message) file \(file) line \(line)")
 }
+
+func manifestWithReleaseFields(_ manifest: [String: Any], _ fields: [String: Any]) throws -> [String: Any] {
+    var copy = manifest
+    var release = try requireUnwrapped(copy["release"] as? [String: Any])
+    for (key, value) in fields {
+        release[key] = value
+    }
+    copy["release"] = release
+    return copy
+}

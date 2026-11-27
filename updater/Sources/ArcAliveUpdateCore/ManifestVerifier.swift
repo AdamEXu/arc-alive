@@ -233,6 +233,7 @@ public struct ManifestVerifier: Sendable {
         guard raw.release.rolloutPercent >= 0 && raw.release.rolloutPercent <= 100 else {
             throw ManifestVerificationError.invalidManifest(field: "release.rollout_percent", reason: "must be between 0 and 100")
         }
+        let releaseDisplay = try validateReleaseDisplay(raw.release)
 
         let engines = try raw.engines.map { try validateEngine($0) }
         let runtimes = try raw.runtimes.map { try validateRuntime($0) }
@@ -276,12 +277,56 @@ public struct ManifestVerifier: Sendable {
                 engineSerial: raw.release.engine,
                 runtimeSerial: raw.release.runtime,
                 rolloutPercent: raw.release.rolloutPercent,
-                critical: raw.release.critical
+                critical: raw.release.critical,
+                build: releaseDisplay.build,
+                title: releaseDisplay.title,
+                notesHTML: releaseDisplay.notesHTML,
+                notesURL: releaseDisplay.notesURL
             ),
             engines: engines,
             runtimes: runtimes,
             holds: raw.holds,
             rollback: rollback
+        )
+    }
+
+    private func validateReleaseDisplay(_ raw: RawRelease) throws -> (build: UInt64, title: String, notesHTML: ReleaseNotesHTML?, notesURL: URL) {
+        if let build = raw.build, build == 0 {
+            throw ManifestVerificationError.invalidManifest(field: "release.build", reason: "must be positive")
+        }
+        if let title = raw.title, title.isEmpty {
+            throw ManifestVerificationError.invalidManifest(field: "release.title", reason: "must not be empty")
+        }
+
+        var notesHTML: ReleaseNotesHTML?
+        if let rawNotesHTML = raw.notesHTML {
+            do {
+                notesHTML = try ReleaseNotesHTML(validating: rawNotesHTML)
+            } catch {
+                throw ManifestVerificationError.invalidManifest(field: "release.notes_html", reason: String(describing: error))
+            }
+        }
+
+        let notesURL: URL
+        if let rawNotesURL = raw.notesURL {
+            guard !rawNotesURL.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7f }),
+                  let components = URLComponents(string: rawNotesURL),
+                  components.scheme?.lowercased() == "https",
+                  let host = components.host,
+                  !host.isEmpty,
+                  let url = components.url else {
+                throw ManifestVerificationError.invalidManifest(field: "release.notes_url", reason: "must be a valid https URL")
+            }
+            notesURL = url
+        } else {
+            notesURL = ReleaseDescriptor.defaultNotesURL
+        }
+
+        return (
+            build: raw.build ?? raw.engine,
+            title: raw.title ?? "Arc Alive \(raw.id)",
+            notesHTML: notesHTML,
+            notesURL: notesURL
         )
     }
 
@@ -545,6 +590,10 @@ private struct RawManifest: Decodable {
 
 private struct RawRelease: Decodable {
     let id: String
+    let build: UInt64?
+    let title: String?
+    let notesHTML: String?
+    let notesURL: String?
     let engine: UInt64
     let runtime: UInt64
     let rolloutPercent: Int
@@ -552,6 +601,10 @@ private struct RawRelease: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case id
+        case build
+        case title
+        case notesHTML = "notes_html"
+        case notesURL = "notes_url"
         case engine
         case runtime
         case rolloutPercent = "rollout_percent"

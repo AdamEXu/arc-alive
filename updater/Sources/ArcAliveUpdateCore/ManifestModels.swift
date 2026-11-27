@@ -180,11 +180,17 @@ public struct RuntimeDescriptor: Equatable, Sendable {
 }
 
 public struct ReleaseDescriptor: Equatable, Sendable {
+    public static let defaultNotesURL = URL(string: "https://arc.axu.dev/release-notes/")!
+
     public let id: String
     public let engineSerial: UInt64
     public let runtimeSerial: UInt64
     public let rolloutPercent: Int
     public let critical: Bool
+    public let build: UInt64
+    public let title: String
+    public let notesHTML: ReleaseNotesHTML?
+    public let notesURL: URL
 }
 
 public struct RollbackDirective: Equatable, Sendable {
