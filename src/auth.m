@@ -142,15 +142,18 @@ static BOOL KAPersistLocalUser(void) {
     return YES;
 }
 
-static BOOL KALoadOrCreateLocalUser(void) {
-    if (KAReadLocalUser(YES)) return KAPersistLocalUser();
+static void KALoadOrCreateLocalUser(void) {
+    if (KAReadLocalUser(YES)) {
+        KAPersistLocalUser();
+        return;
+    }
 
     gUser.uid = KARandomUID();
     gUser.name = @"Arc User";
     gUser.email = @"arc-user@keepalive.invalid";
     gUser.avatar = [NSURL URLWithString:KAPlaceholderAvatar()];
     gUser.created = [NSDate date];
-    return KAPersistLocalUser();
+    KAPersistLocalUser();
 }
 
 static BOOL KAHasStoredSession(NSString *path) {
@@ -220,11 +223,15 @@ static BOOL KALoadStoredUser(void);
 static BOOL KAEnsureLocalSession(void) {
     NSString *path = KAAuthStatePath();
     if (KAHasStoredSession(path)) {
-        if (!KACompleteExistingSession(path) || !KALoadStoredUser()) return NO;
-        return KAPersistLocalUser();
+        BOOL repaired = KACompleteExistingSession(path);
+        // Arc discards a session it cannot decode, so the uid must reach
+        // local-user.json even when the repair could not be written.
+        if (!KALoadStoredUser()) return NO;
+        KAPersistLocalUser();
+        return repaired;
     }
     KALog(@"auth: no usable session in %@; local bypass is needed", path);
-    if (!KALoadOrCreateLocalUser()) return NO;
+    KALoadOrCreateLocalUser();
 
     NSDictionary *sessionUser = @{
         @"id" : gUser.uid,
