@@ -283,23 +283,59 @@ public enum ArcAliveReleaseToolCLI {
     }
 
     static func runPublish(arguments: [String]) throws -> String {
-        guard arguments.first == "plan" else {
-            throw ReleaseToolError.usage("usage: arc-alive-release publish plan --envelope FILE --notes-html FILE --asset ZIP ... [--output-dir DIR] [--dry-run]")
+        guard let command = arguments.first else {
+            throw ReleaseToolError.usage("usage: arc-alive-release publish plan|verify-envelope ...")
         }
-        let options = try CLIParser.parse(Array(arguments.dropFirst()), valueOptions: ["envelope", "payload", "notes-html", "asset", "output-dir", "root-public-key"], flagOptions: ["dry-run"])
-        try CLIParser.requireNoPositional(options)
-        let assets = options.allValues("asset").map { URL(fileURLWithPath: $0) }
-        guard !assets.isEmpty else { throw ReleaseToolError.usage("publish plan requires at least one --asset") }
-        let result = try PublishPlanning.plan(
-            envelope: try options.requiredURL("envelope"),
-            payload: options.url("payload"),
-            notesHTML: try options.requiredURL("notes-html"),
-            assets: assets,
-            rootPublicKeys: options.allValues("root-public-key"),
-            outputDirectory: options.url("output-dir"),
-            dryRun: options.flags.contains("dry-run")
-        )
-        return try PublishPlanning.output(result)
+        let rest = Array(arguments.dropFirst())
+        switch command {
+        case "plan":
+            let options = try CLIParser.parse(rest, valueOptions: ["envelope", "payload", "notes-html", "asset", "output-dir", "root-public-key"], flagOptions: ["dry-run"])
+            try CLIParser.requireNoPositional(options)
+            let assets = options.allValues("asset").map { URL(fileURLWithPath: $0) }
+            guard !assets.isEmpty else { throw ReleaseToolError.usage("publish plan requires at least one --asset") }
+            let result = try PublishPlanning.plan(
+                envelope: try options.requiredURL("envelope"),
+                payload: options.url("payload"),
+                notesHTML: try options.requiredURL("notes-html"),
+                assets: assets,
+                rootPublicKeys: options.allValues("root-public-key"),
+                outputDirectory: options.url("output-dir"),
+                dryRun: options.flags.contains("dry-run")
+            )
+            return try PublishPlanning.output(result)
+        case "verify-envelope":
+            let options = try CLIParser.parse(rest, valueOptions: ["envelope", "channel", "root-public-key", "at"])
+            try CLIParser.requireNoPositional(options)
+            let providedRoots = options.allValues("root-public-key")
+            if providedRoots.isEmpty && TrustAnchors.production.isEmpty {
+                throw ReleaseToolError.refusal("production trust anchors are empty in TrustAnchors.production; fill in the two root public keys before publishing signed manifests")
+            }
+            let envelopeURL = try options.requiredURL("envelope")
+            let envelopeData = try Data(contentsOf: envelopeURL)
+            let channel = try options.required("channel")
+            let verified = try ManifestVerifier(rootKeys: RootKeyResolution.resolve(providedRoots)).verify(
+                envelopeData: envelopeData,
+                context: VerificationContext(now: try optionalDate(options, "at") ?? Date(), channel: channel)
+            )
+            let payloadObject = try ReleaseJSON.object(from: verified.payloadData, label: "verified manifest payload")
+            return try ReleaseJSON.outputObject([
+                "ok": true,
+                "channel": verified.manifest.channel,
+                "serial": verified.manifest.serial,
+                "release_id": verified.manifest.release.id,
+                "signer_keyid": verified.signerKeyID,
+                "payload": payloadObject,
+                "delegation": [
+                    "version": verified.delegation.version,
+                    "issued": RFC3339.format(verified.delegation.issued),
+                    "expires": RFC3339.format(verified.delegation.expires),
+                    "release_key_ids": verified.delegation.releaseKeys.map(\.keyID),
+                    "revoked": verified.delegation.revokedKeyIDs.sorted()
+                ]
+            ])
+        default:
+            throw ReleaseToolError.usage("unknown publish command \(command)")
+        }
     }
 
     static func optionalUInt64(_ options: CLIOptions, _ name: String) throws -> UInt64? {
@@ -364,6 +400,7 @@ public enum ArcAliveReleaseToolCLI {
           manifest promote|hold --existing FILE --delegation FILE --release-key FILE --root-public-key B64 --root-public-key B64 --output FILE [--rollout-percent N] [--hold SERIAL] [--dry-run]
           notes render --input FILE --release-id ID --output FILE [--dry-run]
           publish plan --envelope FILE --notes-html FILE --asset ZIP [--asset ZIP] --root-public-key B64 --root-public-key B64 [--output-dir REPO] [--dry-run]
+          publish verify-envelope --envelope FILE --channel CHANNEL [--root-public-key B64] [--at RFC3339]
         """
     }
 }
