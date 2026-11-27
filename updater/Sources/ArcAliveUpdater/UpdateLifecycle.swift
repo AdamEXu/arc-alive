@@ -925,7 +925,7 @@ public final class UpdateLifecycle {
 
     private func copyTree(from source: URL, to destination: URL) throws {
         try FileUtilities.removeItemIfExists(at: destination)
-        let flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_CLONE | COPYFILE_EXCL | COPYFILE_NOFOLLOW_DST)
+        let flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_CLONE | COPYFILE_EXCL | COPYFILE_NOFOLLOW)
         if copyfile(source.path, destination.path, nil, flags) != 0 {
             let number = errno
             try? FileManager.default.removeItem(at: destination)
