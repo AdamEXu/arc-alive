@@ -33,6 +33,7 @@ static NSString *gTestStoreRoot;
 static NSString *gTestUserStateFile;
 static BOOL gTestExecDisabled = YES;
 static NSMutableArray *gTestNotices;
+static NSMutableArray *gTestClearedRelaunchKeys;
 
 void KAUpdateGateTestSetStoreRoot(NSString *root) {
     gTestStoreRoot = [root copy];
@@ -50,6 +51,10 @@ NSArray *KAUpdateGateTestNotices(void) {
     return [gTestNotices copy];
 }
 
+NSArray *KAUpdateGateTestClearedRelaunchKeys(void) {
+    return [gTestClearedRelaunchKeys copy];
+}
+
 void KAUpdateGateTestSetTiming(double overdue, double commit, double commitRetry, double backupRetry, double checkInterval) {
     KAUpdateOverdueDelay = overdue;
     KAUpdateCommitDelay = commit;
@@ -63,6 +68,7 @@ void KAUpdateGateTestReset(void) {
     gTestUserStateFile = nil;
     gTestExecDisabled = YES;
     gTestNotices = nil;
+    gTestClearedRelaunchKeys = nil;
 }
 #endif
 
@@ -567,6 +573,22 @@ static BOOL KABackupResultUsable(NSDictionary *output) {
     return [result isEqualToString:@"created"] || [result isEqualToString:@"present"] || [result isEqualToString:@"not_needed"];
 }
 
+static void KAClearArcRelaunchKeys(void) {
+    NSArray *keys = @[ @"softwareUpdaterWillRelaunchApp", @"automaticUpdateWillRelaunchApp" ];
+#ifdef KA_UPDATE_GATE_TESTING
+    if (!gTestClearedRelaunchKeys) gTestClearedRelaunchKeys = [NSMutableArray array];
+    [gTestClearedRelaunchKeys addObjectsFromArray:keys];
+    return;
+#else
+    NSString *suite = [NSBundle mainBundle].bundleIdentifier;
+    if (!suite.length) return;
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    for (NSString *key in keys) {
+        [defaults removeObjectForKey:key];
+    }
+#endif
+}
+
 static void KAReexecCurrentImage(void) {
 #ifdef KA_UPDATE_GATE_TESTING
     if (gTestExecDisabled) return;
@@ -581,6 +603,7 @@ static void KAReexecCurrentImage(void) {
     setenv(kGateReexec.UTF8String, "1", 1);
     execv(path, argv);
     KALog(@"update gate: re-exec failed (%d)", errno);
+    KAGateNoticeAndQuit(@"Arc Alive activated an update but could not restart Arc on the updated engine.");
 }
 
 static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
@@ -596,6 +619,7 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
     int startingGeneration = KAActiveGenerationNumber(root);
     NSDictionary *activationOutput = nil;
     BOOL rollbackAfterBackupFailure = NO;
+    BOOL rollbackSeen = NO;
     report[@"owner"] = @(owner);
     report[@"reexec_skip"] = @(skipSteps);
     gGateStoreRoot = [root copy];
@@ -610,6 +634,7 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
             int activateRC = KARunHelper(root, @[ @"activate" ], &activationOutput);
             report[@"activate_rc"] = @(activateRC);
             if (activationOutput) report[@"activate_result"] = activationOutput[@"result"];
+            rollbackSeen = [activationOutput[@"result"] isEqualToString:@"rolled_back"];
 
             unsigned long long activeSerial = KAActiveEngineSerial(root);
             NSNumber *lastSerial = KAReadJSONFile(KAUpdateUserStateFile())[@"last_engine_serial"];
@@ -628,6 +653,7 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
                         KAGateNoticeAndQuit(@"Arc Alive could not protect your profile before starting an updated engine, and the update could not be rolled back.");
                     }
                     rollbackAfterBackupFailure = YES;
+                    rollbackSeen = YES;
                 }
             }
         }
@@ -644,6 +670,7 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
         KAGateNoticeAndQuit(@"A profile restore after an update rollback did not finish. Arc cannot start safely until the restore is completed.");
     }
 
+    if (owner && rollbackSeen) KAClearArcRelaunchKeys();
     if (owner) KARecordLastActivation(root, activationOutput);
     KAUpdateGatePrepareForReexec();
     KAInstallLifecycle(root, owner);
