@@ -291,6 +291,14 @@ grep -q "^Details: ~/Library/Logs/Arc Alive/install-" "$WORK/dia-fail.out" || { 
 grep -qF "arc-alive-import exit status 4" "$(ls -t "$FAKEHOME/Library/Logs/Arc Alive/"install-*.log | head -n 1)" || { echo "importer status not logged" >&2; exit 1; }
 rm -rf "$FAKEHOME/Library/Application Support/Dia" "$FAKEHOME/import-status"
 
+SUPPORT_TEST="$FAKEHOME/Library/Application Support/Arc Alive"
+rm -f "$FAKEHOME/import-calls.txt"
+printf '{\n  "state" : "placing",\n  "aside" : null\n}\n' > "$SUPPORT_TEST/import-pending.json"
+printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/recover.out" 2>&1
+grep -q "^recover --log-file " "$FAKEHOME/import-calls.txt" || { cat "$WORK/recover.out"; echo "interrupted import not recovered" >&2; exit 1; }
+grep -qF "over from Dia?" "$WORK/recover.out" && { echo "Dia question asked without Dia" >&2; exit 1; }
+rm -f "$FAKEHOME/import-calls.txt" "$SUPPORT_TEST/import-pending.json"
+
 mv "$DEST" "$WORK/shell-copy.app"
 KEEPALIVE_SOURCE_VERIFIED=1 KEEPALIVE_SKIP_KEYCHAIN_GRANT=1 KEEPALIVE_SKIP_VERIFY=1 \
   "$PAYLOAD/apply.sh" "$OFFICIAL" "$DEST" >/dev/null
@@ -313,10 +321,17 @@ codesign --verify --deep --strict=sideband "$DEST"
 
 [ "$(tree_hash "$STORE_ENGINE")" = "$ENGINE_TREE" ] || { echo "migrating changed the stored engine" >&2; exit 1; }
 
-SUPPORT_TEST="$FAKEHOME/Library/Application Support/Arc Alive"
 mkdir -p "$SUPPORT_TEST/Profile Backups"
 printf 'uid\n' > "$SUPPORT_TEST/local-user.json"
+IMPORT_ASIDE="$SUPPORT_TEST/Arc profile before import 2026-11-27-120000"
+mkdir -p "$IMPORT_ASIDE/User Data"
+printf '{\n  "state" : "imported",\n  "aside" : "%s"\n}\n' "$IMPORT_ASIDE" > "$SUPPORT_TEST/import-pending.json"
 printf '\n' | "$PKG/Uninstall Arc Alive.command" >"$WORK/uninstall.out" 2>&1
+grep -qF "Your Arc data from before the import is still in ~/Library/Application Support/Arc Alive/Arc profile before import 2026-11-27-120000." "$WORK/uninstall.out" ||
+  { cat "$WORK/uninstall.out"; echo "kept import profile not reported" >&2; exit 1; }
+[ -d "$IMPORT_ASIDE/User Data" ] || { echo "uninstaller removed the profile kept by an import" >&2; exit 1; }
+[ ! -e "$FAKEHOME/import-calls.txt" ] || { echo "uninstaller ran the importer for a finished import" >&2; exit 1; }
+rm -rf "$IMPORT_ASIDE" "$SUPPORT_TEST/import-pending.json"
 [ ! -e "$STORE" ] || { echo "store was not removed" >&2; exit 1; }
 [ ! -e "$DEST/Contents/Resources/keepalive-install.txt" ] || { echo "official Arc was not restored" >&2; exit 1; }
 [ -f "$SUPPORT_TEST/local-user.json" ] || { echo "local-user.json was not kept" >&2; exit 1; }
