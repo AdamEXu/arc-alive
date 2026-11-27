@@ -309,8 +309,8 @@ static NSDictionary *KASchemaFingerprint(id value) {
 
 static NSString *const KAUserStateInstallFailedScope = @"install_failed";
 
-// Before the helper's shape was enforced, the stand-in wrote
-// {"rollback:<at>": true}; such entries move to the install_failed list.
+// Older stand-ins wrote {"rollback:<at>": true}; such entries move to the
+// install_failed list.
 static NSDictionary *KASchemaAnnounced(id value, BOOL *repaired) {
     if (!value || value == [NSNull null]) return @{};
     if (![value isKindOfClass:[NSDictionary class]]) {
@@ -1060,8 +1060,7 @@ static BOOL KARecentRollbackNotice(void) {
 
 // Arc writes softwareUpdaterWillRelaunchApp before Install and Relaunch. A
 // relaunch that activated nothing (deferred, discarded, failed) would show
-// "Arc Updated!" next to the install-failed toast the stand-in raises for the
-// same request.
+// "Arc Updated!" for an update that was not installed.
 static BOOL KARecentRelaunchActivatedNothing(NSDictionary *activationOutput) {
     if ([activationOutput[@"result"] isEqualToString:@"activated"]) return NO;
     NSDictionary *userState = KAUpdateReadUserState();

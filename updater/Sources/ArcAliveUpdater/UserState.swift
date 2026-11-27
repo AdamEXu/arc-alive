@@ -190,8 +190,8 @@ public struct UserState: Codable, Equatable, Sendable {
 
     public static let installFailedScope = "install_failed"
 
-    // The stand-in before U14 wrote `{"rollback:<at>": true}`; any value that is not a list of strings is
-    // repaired here (the dylib's sanitizer in updategate.m applies the same rule) instead of failing every command.
+    // Older stand-ins wrote `{"rollback:<at>": true}`; any value that is not a list of strings is repaired
+    // here (the dylib's sanitizer in updategate.m applies the same rule) instead of failing every command.
     private static func decodeAnnounced(_ container: KeyedDecodingContainer<CodingKeys>) -> [String: [String]] {
         if let value = try? container.decodeIfPresent([String: [String]].self, forKey: .announced) {
             return value ?? [:]

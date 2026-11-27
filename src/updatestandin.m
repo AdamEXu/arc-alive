@@ -458,9 +458,9 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     [self publishState];
 }
 
-// Stock Sparkle keeps canCheckForUpdates NO from an automatic check until the
-// relaunch when that check staged an update (S6); Arc then answers "Update
-// Available..." with its own "Restart required." dialog instead of a check.
+// Stock Sparkle keeps canCheckForUpdates NO from the automatic check that
+// staged an update until the relaunch; Arc then answers "Update Available..."
+// with its own "Restart required." dialog instead of a check.
 - (void)publishState {
     id updater = self.updater;
     BOOL canCheck = self.onScreen || (!self.working && !self.holdsStagedUpdate);
@@ -728,7 +728,7 @@ typedef NS_ENUM(NSInteger, KARunKind) {
             return YES;
         }];
         // A launch-time updater:didAbortWithError: (4005) shows nothing in Arc
-        // 1.174.3 (U14), and no stock trace shows which callback raises Arc's
+        // 1.174.3, and no stock trace shows which callback raises Arc's
         // install-failed toast, so the failed update is only logged.
         KALog(@"update ui: install failure %@ not shown (Arc has no verified launch-time notice)", failure);
     }
