@@ -69,7 +69,7 @@ public final class DiaReader: SourceReader {
         guard FileManager.default.fileExists(atPath: root.path) else {
             throw ImportError.sourceMissing("no Dia data at \(root.path)")
         }
-        let app = options.appPath ?? Self.locateApp(home: options.home)
+        let app = options.appPath.map { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil } ?? Self.locateApp(home: options.home)
         let version = app.flatMap { Bundle(url: $0)?.infoDictionary?["CFBundleShortVersionString"] as? String }
         let engine = (try? String(contentsOf: root.appendingPathComponent("Last Version"), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
         log.log("Dia \(version ?? "unknown version") at \(app?.path ?? "no app found"), engine \(engine ?? "unknown"), data \(root.path)")
