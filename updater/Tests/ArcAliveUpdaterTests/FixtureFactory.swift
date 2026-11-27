@@ -25,7 +25,8 @@ final class KeychainSerialization {
     private let descriptor: Int32
 
     init() throws {
-        let base = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.temporaryDirectory
+        // The user keychain search list is global, so every test run must share one lock whatever its TMPDIR.
+        let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches", isDirectory: true)
         let path = base.appendingPathComponent("arc-alive-u4-keychain.lock").path
         descriptor = open(path, O_RDWR | O_CREAT, 0o600)
         guard descriptor >= 0 else { throw TestFailure(description: "cannot open keychain lock") }
