@@ -406,7 +406,10 @@ static NSTimeInterval KAHelperTimeout(NSString *command) {
 }
 
 static void KAWatchDetachedChild(pid_t pid) {
-    if (!gReapers) gReapers = [NSMutableSet set];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        gReapers = [NSMutableSet set];
+    });
     dispatch_source_t reaper = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, pid, DISPATCH_PROC_EXIT, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
     if (!reaper) return;
     __weak dispatch_source_t weakReaper = reaper;
@@ -455,7 +458,8 @@ static int KAWaitForHelper(pid_t pid, int outputFD, NSTimeInterval timeout, NSMu
             usleep(50000);
         }
         pid_t waited = waitpid(pid, &status, WNOHANG);
-        if (waited == pid || (waited < 0 && errno == ECHILD)) exited = YES;
+        if (waited < 0 && errno == ECHILD) return KAHelperSignaled;
+        if (waited == pid) exited = YES;
         if (exited) break;
         KAGateProgressTick();
         if (CFAbsoluteTimeGetCurrent() >= deadline) {
