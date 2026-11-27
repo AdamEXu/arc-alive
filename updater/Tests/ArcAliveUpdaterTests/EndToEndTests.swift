@@ -458,7 +458,7 @@ final class EventCollector: @unchecked Sendable {
         try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
 
         let second = try await fixture.coordinator().check(manual: true)
-        requireEqual(second.result, "already_staged")
+        requireEqual(second.result, "staged")
         requireEqual(second.generation, 2)
         requireTrue(!FileManager.default.fileExists(atPath: layout.generationDirectory(3).path))
         requireTrue(!FileManager.default.fileExists(atPath: stale.path))

@@ -230,7 +230,6 @@ public struct UpdateState: Codable, Equatable, Sendable {
     public var lastCheckAt: Date?
     public var lastNetworkCheckAt: Date?
     public var lastResult: String?
-    public var lastReason: String?
     public var lastError: String?
     public var stagedGeneration: Int?
     public var stagedReleaseID: String?
@@ -247,7 +246,6 @@ public struct UpdateState: Codable, Equatable, Sendable {
         lastCheckAt = nil
         lastNetworkCheckAt = nil
         lastResult = nil
-        lastReason = nil
         lastError = nil
         stagedGeneration = nil
         stagedReleaseID = nil
@@ -265,7 +263,6 @@ public struct UpdateState: Codable, Equatable, Sendable {
         case lastCheckAt = "last_check_at"
         case lastNetworkCheckAt = "last_network_check_at"
         case lastResult = "last_result"
-        case lastReason = "last_reason"
         case lastError = "last_error"
         case stagedGeneration = "staged_generation"
         case stagedReleaseID = "staged_release_id"

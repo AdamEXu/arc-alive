@@ -112,7 +112,6 @@ public struct StatusOutput: Codable, Equatable, Sendable {
     public var lastCheckAt: Date?
     public var lastNetworkCheckAt: Date?
     public var lastResult: String?
-    public var lastReason: String?
     public var lastError: String?
     public var retryAttempt: Int
     public var nextRetryAt: Date?
@@ -131,7 +130,6 @@ public struct StatusOutput: Codable, Equatable, Sendable {
         case lastCheckAt = "last_check_at"
         case lastNetworkCheckAt = "last_network_check_at"
         case lastResult = "last_result"
-        case lastReason = "last_reason"
         case lastError = "last_error"
         case retryAttempt = "retry_attempt"
         case nextRetryAt = "next_retry_at"
@@ -197,7 +195,6 @@ public final class UpdateCoordinator {
             lastCheckAt: state.lastCheckAt,
             lastNetworkCheckAt: state.lastNetworkCheckAt,
             lastResult: state.lastResult,
-            lastReason: state.lastReason,
             lastError: state.lastError,
             retryAttempt: state.retryAttempt,
             nextRetryAt: state.nextRetryAt,
@@ -216,7 +213,7 @@ public final class UpdateCoordinator {
         }
 
         if !manual, let nextRetryAt = state.nextRetryAt, nextRetryAt > options.now() {
-            return CheckOutcome(result: "backoff", state: state.phase, generation: state.stagedGeneration, reason: "retry not due")
+            return CheckOutcome(result: "backoff", state: state.phase, generation: state.stagedGeneration)
         }
 
         if state.phase != .staged {
@@ -224,7 +221,6 @@ public final class UpdateCoordinator {
         }
         state.transaction = nil
         state.lastCheckAt = options.now()
-        state.lastReason = nil
         state.lastError = nil
         try StateStore.saveState(state, layout: layout)
         options.logger?.log("check_started", details: ["kind": manual ? "manual" : "automatic", "channel": options.channel])
@@ -304,8 +300,7 @@ public final class UpdateCoordinator {
             state.retryAttempt = 0
             state.nextRetryAt = nil
             state.lastResult = "no_update"
-            state.lastReason = noUpdateReasonCode(reason)
-            state.lastError = nil
+            state.lastError = noUpdateReasonCode(reason)
             try StateStore.saveState(state, layout: layout)
             let reasonCode = noUpdateReasonCode(reason)
             options.logger?.log("no_update", details: ["reason": reasonCode])
@@ -314,8 +309,7 @@ public final class UpdateCoordinator {
             state.phase = state.stagedGeneration == nil ? .idle : .staged
             state.retryAttempt = 0
             state.nextRetryAt = nil
-            state.lastResult = "rollback_available"
-            state.lastReason = "rollback_available"
+            state.lastResult = "available"
             state.lastError = nil
             try StateStore.saveState(state, layout: layout)
             return CheckOutcome(
@@ -330,8 +324,7 @@ public final class UpdateCoordinator {
                 state.transaction = nil
                 state.availableUpdate = nil
                 state.lastResult = "no_update"
-                state.lastReason = "quarantined"
-                state.lastError = nil
+                state.lastError = "quarantined"
                 try StateStore.saveState(state, layout: layout)
                 return CheckOutcome(result: "no_update", state: state.phase, engineSerial: candidate.engine.serial, reason: "quarantined")
             }
@@ -341,14 +334,13 @@ public final class UpdateCoordinator {
                staged.runtimeSerial >= candidate.runtime.serial {
                 state.phase = .staged
                 state.availableUpdate = nil
-                state.lastResult = "already_staged"
-                state.lastReason = "already_staged"
+                state.lastResult = "staged"
                 state.lastError = nil
                 state.retryAttempt = 0
                 state.nextRetryAt = nil
                 try StateStore.saveState(state, layout: layout)
                 return CheckOutcome(
-                    result: "already_staged",
+                    result: "staged",
                     state: .staged,
                     releaseID: state.stagedReleaseID,
                     engineSerial: staged.engineSerial,
@@ -376,7 +368,6 @@ public final class UpdateCoordinator {
                 state.retryAttempt = 0
                 state.nextRetryAt = nil
                 state.lastResult = "available"
-                state.lastReason = nil
                 state.lastError = nil
                 try StateStore.saveState(state, layout: layout)
                 return CheckOutcome(
@@ -691,7 +682,6 @@ public final class UpdateCoordinator {
         state.retryAttempt = 0
         state.nextRetryAt = nil
         state.lastResult = "staged"
-        state.lastReason = nil
         state.lastError = nil
         try StateStore.saveState(state, layout: layout)
         eventEmitter?.emit("staged", fields: ["generation": transaction.generation])
@@ -763,9 +753,9 @@ public final class UpdateCoordinator {
     private func emitTerminalResult(for outcome: CheckOutcome) {
         let eventOutcome: String
         switch outcome.result {
-        case "staged", "already_staged": eventOutcome = "staged"
+        case "staged": eventOutcome = "staged"
         case "available", "update_available", "rollback_available": eventOutcome = "available"
-        case "cancelled": eventOutcome = "cancelled"
+        case "cancelled": eventOutcome = "error"
         case "no_update", "backoff", "recovered_empty_transaction": eventOutcome = "no_update"
         default: eventOutcome = outcome.ok ? outcome.result : "error"
         }
@@ -909,9 +899,8 @@ public final class UpdateCoordinator {
 
     private func recordCancellation(state: inout UpdateState) throws {
         state.lastCheckAt = options.now()
-        state.lastResult = "cancelled"
-        state.lastReason = "cancelled"
-        state.lastError = nil
+        state.lastResult = "error"
+        state.lastError = "cancelled"
         state.phase = .idle
         try StateStore.saveState(state, layout: layout)
         options.logger?.log("check_cancelled", details: [:])
@@ -920,9 +909,8 @@ public final class UpdateCoordinator {
     private func recordFailure(error: Error, state input: UpdateState) throws {
         var state = input
         state.lastCheckAt = options.now()
-        state.lastError = String(describing: error)
         state.lastResult = "error"
-        state.lastReason = errorReason(error)
+        state.lastError = errorReason(error)
         let delay: TimeInterval
         if options.backoffDelays.isEmpty {
             delay = 0
@@ -932,9 +920,8 @@ public final class UpdateCoordinator {
         state.retryAttempt += 1
         state.nextRetryAt = options.now().addingTimeInterval(delay)
 
-        if let interruption = error as? DownloadInterruption, state.transaction != nil {
+        if error is DownloadInterruption, state.transaction != nil {
             state.phase = .downloading
-            state.lastError = String(describing: interruption.underlying)
         } else {
             if let transaction = state.transaction {
                 let transactionDirectory = URL(fileURLWithPath: transaction.manifestEnvelopeFile).deletingLastPathComponent()
