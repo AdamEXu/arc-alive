@@ -189,5 +189,6 @@ func makeFakeRuntimePayload(root: URL, rootKeys: [String], testingMarker: String
     try Data(helper.utf8).write(to: payload.appendingPathComponent("bin/arc-alive-update"))
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: payload.appendingPathComponent("bin/arc-alive-update").path)
     try Data("#!/bin/sh\nexit 0\n".utf8).write(to: payload.appendingPathComponent("check-engine.sh"))
+    try Data("/Users/Shared/Arc Alive\n".utf8).write(to: payload.appendingPathComponent("store-root.txt"))
     return payload
 }

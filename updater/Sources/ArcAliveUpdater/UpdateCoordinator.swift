@@ -1118,12 +1118,16 @@ public final class UpdateCoordinator {
         let effectiveError = (error as? DownloadInterruption)?.underlying ?? (error as? TransactionFailure)?.underlying ?? error
         if let refusal = effectiveError as? AssetVerificationFailure,
            let serial = state.transaction?.manifestSerial {
-            let key = String(serial)
-            var hashes = state.refusedAssetHashes[key] ?? []
-            if !hashes.contains(refusal.assetHash) {
-                hashes.append(refusal.assetHash)
-                hashes.sort()
-                state.refusedAssetHashes[key] = hashes
+            var crashRefusal = false
+            if let updaterError = refusal.underlying as? UpdaterError, case .engineLoadCheckCrashed = updaterError { crashRefusal = true }
+            if !crashRefusal {
+                let key = String(serial)
+                var hashes = state.refusedAssetHashes[key] ?? []
+                if !hashes.contains(refusal.assetHash) {
+                    hashes.append(refusal.assetHash)
+                    hashes.sort()
+                    state.refusedAssetHashes[key] = hashes
+                }
             }
         }
         let verificationError = (effectiveError as? AssetVerificationFailure)?.underlying ?? effectiveError

@@ -337,7 +337,7 @@ final class EventCollector: @unchecked Sendable {
             _ = try await fixture.coordinator().check(manual: true)
             Issue.record("an engine over its unpacked size cap should fail")
         } catch {
-            requireTrue(String(describing: error).contains("unpacked size cap exceeded"), "unexpected error \(error)")
+            requireTrue(String(describing: error).contains("unpacked size mismatch"), "unexpected error \(error)")
         }
         let layout = StoreLayout(root: fixture.store)
         requireTrue(!FileManager.default.fileExists(atPath: layout.engineDirectory(serial: 2_026_112_601).path))

@@ -729,7 +729,12 @@ public final class UpdateLifecycle {
         state.lastResult = "rollback"
         state.lastError = nil
         try StateStore.saveState(state, layout: layout)
-        _ = try pruneStoreLocked(state: state)
+        if let activation, activation.fromEngineSerial != targetMetadata.engineSerial {
+            try removeStoreDirectory(layout.engineDirectory(serial: activation.fromEngineSerial), parent: layout.enginesDirectory)
+        }
+        if let activation, activation.fromRuntimeSerial != targetMetadata.runtimeSerial {
+            try removeStoreDirectory(layout.runtimeDirectory(serial: activation.fromRuntimeSerial), parent: layout.runtimesDirectory)
+        }
         try removeUnmanagedBackups(referencedPath: nil)
         options.logger?.log("rollback_completed", details: ["from": String(rollback.fromGeneration), "to": String(rollback.toGeneration), "reason": rollback.reason])
     }
