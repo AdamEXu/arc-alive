@@ -135,6 +135,46 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     }
 
     @Test
+    func activationIsDeferredWhenAFullCopyBackupWouldNotFit() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-activate-low-space")
+        try stageGenerationTwo(fixture: fixture)
+        let lifecycle = UpdateLifecycle(storeRoot: fixture.store, options: LifecycleOptions(
+            profileDirectory: fixture.profile,
+            userStateFile: fixture.userStateFile,
+            backupRoot: fixture.backupRoot,
+            cloneSupported: { _ in false },
+            availableCapacity: { _ in 1024 }
+        ))
+        let output = try lifecycle.activate()
+        requireEqual(output.result, "deferred")
+        requireEqual(output.reason, "low_disk_space")
+        try requireActive(fixture.layout, "Generations/1")
+        let state = try StateStore.loadState(layout: fixture.layout)
+        requireEqual(state.phase, .staged)
+        requireEqual(state.lastError, "low_disk_space")
+        let userState = try UserStateStore.load(from: fixture.userStateFile)
+        requireEqual(userState.pendingNotice?.kind, "low_disk_space")
+    }
+
+    @Test
+    func backupOutsideProbationIsNotTakenAndRecordsTheEngine() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-backup-idle")
+        for phase in [HelperPhase.idle, .staged, .downloading] {
+            var state = UpdateState()
+            state.phase = phase
+            if phase == .staged { state.stagedGeneration = 2 }
+            try StateStore.saveState(state, layout: fixture.layout)
+            try? FileManager.default.removeItem(at: fixture.userStateFile)
+            let output = try fixture.lifecycle().backupProfile()
+            requireEqual(output.result, "not_needed")
+            requireEqual(output.reason, "not_in_probation")
+            let userState = try UserStateStore.load(from: fixture.userStateFile)
+            requireEqual(userState.lastEngineSerial, 1000)
+        }
+        requireTrue(!FileManager.default.fileExists(atPath: fixture.backupRoot.path))
+    }
+
+    @Test
     func activationRefusesGenerationWithoutExternalFrameworkCapability() throws {
         let fixture = try makeLifecycleFixture(name: "u5-capability", targetCapable: false)
         try stageGenerationTwo(fixture: fixture)
@@ -225,7 +265,8 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         let backup = try lifecycle.backupProfile()
         requireEqual(backup.result, "not_needed")
         requireEqual(backup.reason, "runtime_only")
-        requireTrue(!FileManager.default.fileExists(atPath: fixture.backupRoot.path))
+        let backups = (try? FileManager.default.contentsOfDirectory(atPath: fixture.backupRoot.path)) ?? []
+        requireEqual(backups, [])
     }
 
     @Test

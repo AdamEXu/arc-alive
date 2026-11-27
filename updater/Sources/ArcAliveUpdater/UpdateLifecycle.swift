@@ -13,6 +13,8 @@ public struct LifecycleOptions {
     public var pollInterval: TimeInterval
     public var openArc: (() throws -> Void)?
     public var processExists: ((Int32) -> Bool)?
+    public var cloneSupported: ((URL) -> Bool)?
+    public var availableCapacity: ((URL) -> UInt64)?
 
     public init(
         logger: UpdateLogger? = nil,
@@ -25,7 +27,9 @@ public struct LifecycleOptions {
         relaunchTimeout: TimeInterval = 600,
         pollInterval: TimeInterval = 0.25,
         openArc: (() throws -> Void)? = nil,
-        processExists: ((Int32) -> Bool)? = nil
+        processExists: ((Int32) -> Bool)? = nil,
+        cloneSupported: ((URL) -> Bool)? = nil,
+        availableCapacity: ((URL) -> UInt64)? = nil
     ) {
         self.logger = logger
         self.now = now
@@ -38,6 +42,8 @@ public struct LifecycleOptions {
         self.pollInterval = pollInterval
         self.openArc = openArc
         self.processExists = processExists
+        self.cloneSupported = cloneSupported
+        self.availableCapacity = availableCapacity
     }
 }
 
@@ -209,6 +215,20 @@ public final class UpdateLifecycle {
         }
         let target = try validateGeneration(stagedGeneration, requireExternalCapability: true)
         let current = try validateGeneration(activeGeneration, requireExternalCapability: false)
+        if target.engineSerial != current.engineSerial {
+            do {
+                try preflightProfileBackup()
+            } catch UpdaterError.notEnoughDiskSpace(let required, let available) {
+                state.lastError = "low_disk_space"
+                try StateStore.saveState(state, layout: layout)
+                let notice = PendingNotice(kind: "low_disk_space", releaseID: state.stagedReleaseID ?? target.releaseID, at: options.now())
+                try UserStateStore.update(at: options.userStateFile) { userState in
+                    if userState.pendingNotice == nil { userState.pendingNotice = notice }
+                }
+                options.logger?.log("activation_deferred", details: ["reason": "low disk space", "required": String(required), "available": String(available)])
+                return LifecycleOutput(command: "activate", result: "deferred", state: state.phase, generation: stagedGeneration, reason: "low_disk_space")
+            }
+        }
         let runLock: RunLock
         do {
             runLock = try RunLock(layout: layout, mode: .exclusive)
@@ -257,7 +277,7 @@ public final class UpdateLifecycle {
         defer { _ = updateLock }
         var state = try StateStore.loadState(layout: layout)
         try recoverActivating(state: &state)
-        guard state.phase == .probation || state.phase == .idle else {
+        guard state.phase != .rollingBack else {
             throw UpdaterError.invalidStore("profile backup is not allowed while state is \(state.phase.rawValue)")
         }
         let activeGeneration = try requiredActiveGenerationNumber()
@@ -278,6 +298,12 @@ public final class UpdateLifecycle {
            managedBackupURL(path: existing.path) != nil,
            FileManager.default.fileExists(atPath: existing.path) {
             return LifecycleOutput(command: "backup-profile", result: "present", state: state.phase, generation: activeGeneration, backupPath: existing.path)
+        }
+        guard state.phase == .probation, state.activation?.toGeneration == activeGeneration else {
+            // Only a probation rollback can restore a backup, and a commit deletes it. Outside probation
+            // a backup would have no consumer and would linger.
+            try UserStateStore.update(at: options.userStateFile) { $0.lastEngineSerial = active.engineSerial }
+            return LifecycleOutput(command: "backup-profile", result: "not_needed", state: state.phase, generation: activeGeneration, reason: "not_in_probation")
         }
 
         let runLock = try RunLock(layout: layout, mode: .exclusive)
@@ -928,11 +954,18 @@ public final class UpdateLifecycle {
         chmod(root.path, 0o700)
     }
 
+    private func preflightProfileBackup() throws {
+        guard let profile = try? resolvedProfileDirectory() else { return }
+        try prepareBackupRoot()
+        try preflightProfileCopy(profile: profile)
+    }
+
     private func preflightProfileCopy(profile: URL) throws {
-        guard !volumeSupportsClone(profile: profile) else { return }
+        let clones = options.cloneSupported?(profile) ?? volumeSupportsClone(profile: profile)
+        guard !clones else { return }
         let size = try FileUtilities.directorySize(at: profile)
         let required = size + 64 * 1024 * 1024
-        let available = FileUtilities.volumeAvailableCapacity(at: options.backupRoot)
+        let available = options.availableCapacity?(options.backupRoot) ?? FileUtilities.volumeAvailableCapacity(at: options.backupRoot)
         guard available >= required else {
             throw UpdaterError.notEnoughDiskSpace(required: required, available: available)
         }
