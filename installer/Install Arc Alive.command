@@ -133,18 +133,26 @@ validate_stock_app() {
     return 0
   fi
 
-  # Arc can add an unsealed Icon\r file when it applies its custom app icon.
-  # Only that exact file is tolerated, and only by checking a temporary copy.
-  local icon_name check_tmp
+  # Applying Arc's custom app icon adds an unsealed Icon\r file and sets only
+  # the custom-icon flag in the bundle folder's FinderInfo; that xattr is what
+  # --strict rejects. Exactly those two are tolerated, on a temporary copy.
+  local icon_name check_tmp root_info custom_icon_only
   icon_name="$(printf 'Icon\r')"
-  if [ -e "$app/$icon_name" ]; then
+  custom_icon_only="0000000000000000040000000000000000000000000000000000000000000000"
+  root_info="$(xattr -px com.apple.FinderInfo "$app" 2>/dev/null | tr -d ' \n' || true)"
+  if [ -f "$app/$icon_name" ] && [ ! -L "$app/$icon_name" ] && { [ -z "$root_info" ] || [ "$root_info" = "$custom_icon_only" ]; }; then
     check_tmp="$(mktemp -d "${TMPDIR:-/tmp}/arc-alive-stock-check.XXXXXX")" || { CHECK_REASON="there was not enough temporary space to verify its signature"; return 1; }
     if ditto "$app" "$check_tmp/Arc.app" >/dev/null 2>&1; then
       rm -f "$check_tmp/Arc.app/$icon_name"
+      [ -z "$root_info" ] || xattr -d com.apple.FinderInfo "$check_tmp/Arc.app" 2>/dev/null || true
       if codesign --verify --deep --strict -R="$requirement" "$check_tmp/Arc.app" >/dev/null 2>&1; then
         rm -rf "$check_tmp"
         return 0
       fi
+    else
+      rm -rf "$check_tmp"
+      CHECK_REASON="a temporary copy for checking its signature could not be made"
+      return 1
     fi
     rm -rf "$check_tmp"
   fi
