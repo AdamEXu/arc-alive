@@ -372,6 +372,7 @@ typedef NS_ENUM(NSInteger, KARunKind) {
 @property(nonatomic) BOOL stagedInRun;
 @property(nonatomic, strong) id stagedItem;
 @property(nonatomic) BOOL immediateBlockOffered;
+@property(nonatomic) BOOL holdsStagedUpdate;
 @property(nonatomic) BOOL installRequested;
 @property(nonatomic) NSUInteger scheduleToken;
 @property(nonatomic) NSUInteger followToken;
@@ -452,9 +453,17 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     [self publishState];
 }
 
+- (void)setHoldsStagedUpdate:(BOOL)holds {
+    _holdsStagedUpdate = holds;
+    [self publishState];
+}
+
+// Stock Sparkle keeps canCheckForUpdates NO from an automatic check until the
+// relaunch when that check staged an update (S6); Arc then answers "Update
+// Available..." with its own "Restart required." dialog instead of a check.
 - (void)publishState {
     id updater = self.updater;
-    BOOL canCheck = !self.working;
+    BOOL canCheck = self.onScreen || (!self.working && !self.holdsStagedUpdate);
     BOOL inProgress = self.onScreen || self.working;
     if (canCheck != _publishedCanCheck) {
         [updater willChangeValueForKey:@"canCheckForUpdates"];
@@ -1177,10 +1186,11 @@ typedef NS_ENUM(NSInteger, KARunKind) {
 - (void)automaticResult:(NSString *)outcome reason:(NSString *)reason message:(NSString *)message {
     if (self.phase != KAPhaseAutomatic) return;
     BOOL information = self.runKind == KARunInformation;
+    NSDictionary *staged = [self stagedRelease];
+    self.holdsStagedUpdate = self.holdsStagedUpdate ? staged != nil : [outcome isEqualToString:@"staged"] && staged;
     self.phase = KAPhaseIdle;
     [self scheduleAutomaticCheckAfter:self.updateCheckInterval];
     if ([outcome isEqualToString:@"staged"]) {
-        NSDictionary *staged = [self stagedRelease];
         if (!staged) return;
         if (self.stagedInRun || !self.immediateBlockOffered) [self offerStagedRelease:staged announceFound:!self.announcedFound];
         return;
@@ -1229,6 +1239,7 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     else [self deliverPreparingStart];
     self.immediateBlockOffered = YES;
     [self offerImmediateInstall:self.stagedItem];
+    self.holdsStagedUpdate = YES;
 }
 
 - (void)startFollowing {
@@ -1254,9 +1265,10 @@ typedef NS_ENUM(NSInteger, KARunKind) {
         [self scheduleFollowPoll:token];
         return;
     }
+    NSDictionary *staged = [self stagedRelease];
+    self.holdsStagedUpdate = staged != nil;
     self.phase = KAPhaseIdle;
     [self refreshLastCheckDate];
-    NSDictionary *staged = [self stagedRelease];
     if (staged) [self offerStagedRelease:staged announceFound:YES];
     [self scheduleAutomaticCheckAfter:[self delayUntilNextCheck]];
 }

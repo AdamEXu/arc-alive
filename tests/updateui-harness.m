@@ -696,8 +696,7 @@ static void TestAutomaticBannerRestart(void) {
     ExpectLog(@[
         @"D mayPerformUpdateCheck 1", @"KVO canCheckForUpdates 0", @"HELPER check --kind automatic --channel stable --events", @"D didFindValidUpdate 2026.48.1",
         @"D willDownloadUpdate 2026.48.1 GET https://github.com/AdamEXu/arc-alive/releases/download/engine-2/ArcCore.zip UA=sparkle",
-        @"D didDownloadUpdate 2026.48.1", @"D willExtractUpdate 2026.48.1", @"D didExtractUpdate 2026.48.1", @"KVO canCheckForUpdates 1",
-        @"D willInstallUpdateOnQuit 2026.48.1"
+        @"D didDownloadUpdate 2026.48.1", @"D willExtractUpdate 2026.48.1", @"D didExtractUpdate 2026.48.1", @"D willInstallUpdateOnQuit 2026.48.1"
     ]);
     [gLog removeAllObjects];
     void (^block)(void) = rig.manager.immediateBlock;
@@ -771,7 +770,35 @@ static void TestStagedAtLaunch(void) {
     NSError *error = nil;
     ((BOOL(*)(id, SEL, NSError **))objc_msgSend)(rig.updater, NSSelectorFromString(@"startUpdater:"), &error);
     Spin(0.1);
-    ExpectLog(@[ @"D didFindValidUpdate 2026.48.1", @"D willInstallUpdateOnQuit 2026.48.1" ]);
+    ExpectLog(@[ @"D didFindValidUpdate 2026.48.1", @"D willInstallUpdateOnQuit 2026.48.1", @"KVO canCheckForUpdates 0" ]);
+}
+
+static BOOL CanCheck(Rig rig) {
+    return ((BOOL(*)(id, SEL))objc_msgSend)(rig.updater, NSSelectorFromString(@"canCheckForUpdates"));
+}
+
+static void TestCanCheckWhileStaged(void) {
+    Begin(@"G6 canCheckForUpdates stays NO while an update is staged");
+    Rig rig = MakeRig(@"g6");
+    StageGeneration(rig.host.root, nil);
+    [rig.host.scripts addObject:StagingSteps(rig.host.root)];
+    [rig.host.scripts addObject:@[ Event(@"checking", nil), Result(@"staged", nil) ]];
+    [rig.host.scripts addObject:@[ Event(@"checking", nil), Result(@"no_update", @"already_current") ]];
+    Start(rig);
+    Call(rig.updater, @"checkForUpdatesInBackground");
+    Spin(0.15);
+    Check(!CanCheck(rig), @"NO after staging");
+    [gLog removeAllObjects];
+    Call(rig.updater, @"checkForUpdatesInBackground");
+    Spin(0.1);
+    Check(!CanCheck(rig), @"NO after a later check finds the same staged update");
+    Check(![gLog containsObject:@"KVO canCheckForUpdates 1"], @"no YES notification while staged");
+    WriteJSON(@{ @"version" : @1, @"phase" : @"idle", @"last_check_at" : @"2026-11-27T10:00:00Z" }, [rig.host.root stringByAppendingPathComponent:@"state.json"]);
+    [gLog removeAllObjects];
+    Call(rig.updater, @"checkForUpdatesInBackground");
+    Spin(0.1);
+    Check(CanCheck(rig), @"YES once nothing is staged any more");
+    Check([gLog containsObject:@"KVO canCheckForUpdates 1"], @"YES notified");
 }
 
 static void TestInstallFailureRecordedSilently(void) {
@@ -1119,6 +1146,7 @@ int main(int argc, char **argv) {
         TestAutomaticNoUpdate();
         TestInstallOnQuitAndRelaunchShowNothing();
         TestStagedAtLaunch();
+        TestCanCheckWhileStaged();
         TestInstallFailureRecordedSilently();
         TestManualErrors();
         TestManualDownloadErrors();
