@@ -374,6 +374,31 @@ struct ArcWriterTests {
         #expect(result.record.spaceIDs.count == 1)
     }
 
+    @Test func recoveryKeepsAProfileArcMadeAfterAKilledImport() throws {
+        let f = try Fixture()
+        let fm = FileManager.default
+        let aside = f.paths.support.appendingPathComponent(ImportRecord.asidePrefix + "2026-01-01-000000")
+        try fm.moveItem(at: f.paths.profile, to: aside)
+        try fm.createDirectory(at: f.paths.profile.appendingPathComponent("User Data/Default"), withIntermediateDirectories: true)
+        try Data("new history".utf8).write(to: f.paths.profile.appendingPathComponent("User Data/Default/History"))
+        try ImportRecord(source: "dia", state: .placing, aside: aside.path, profile: f.paths.profile.path, spaceIDs: ["IMPORTED-SPACE"], importedAt: "x")
+            .save(to: f.paths.record)
+        #expect(try f.writer().recoverInterrupted())
+        #expect(fm.fileExists(atPath: f.paths.profile.appendingPathComponent("User Data/Default/Cookies").path))
+        let kept = try fm.contentsOfDirectory(atPath: f.paths.support.path).filter { $0.hasPrefix("Arc profile replaced by restore ") }
+        #expect(kept.count == 1)
+        #expect(try String(contentsOf: f.paths.support.appendingPathComponent(kept[0]).appendingPathComponent("User Data/Default/History"), encoding: .utf8) == "new history")
+    }
+
+    @Test func recoveryWithoutAsideKeepsAProfileThatIsNotTheImport() throws {
+        let f = try Fixture()
+        try ImportRecord(source: "dia", state: .placing, aside: nil, profile: f.paths.profile.path, spaceIDs: ["IMPORTED-SPACE"], importedAt: "x")
+            .save(to: f.paths.record)
+        #expect(try f.writer().recoverInterrupted())
+        #expect(FileManager.default.fileExists(atPath: f.paths.profile.appendingPathComponent("User Data/Default/Cookies").path))
+        #expect(!FileManager.default.fileExists(atPath: f.paths.record.path))
+    }
+
     @Test func freshArcProfileHasNoAside() throws {
         let f = try Fixture()
         try FileManager.default.removeItem(at: f.paths.profile)

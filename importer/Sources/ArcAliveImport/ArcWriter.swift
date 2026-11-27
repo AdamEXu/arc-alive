@@ -131,7 +131,7 @@ public final class ArcWriter {
                 log.log("an earlier import was not opened yet; replacing it and keeping the original Arc profile aside")
             }
         } else if fm.fileExists(atPath: paths.profile.path) {
-            let aside = uniqueAsidePath()
+            let aside = uniquePath()
             record.aside = aside.path
             try record.save(to: paths.record)
             try move(paths.profile, to: aside)
@@ -203,22 +203,34 @@ public final class ArcWriter {
 
     private func putBack(_ record: ImportRecord) throws {
         let fm = FileManager.default
-        if let aside = record.aside, fm.fileExists(atPath: aside) {
-            if fm.fileExists(atPath: paths.profile.path) {
+        let aside = record.aside.flatMap { fm.fileExists(atPath: $0) ? URL(fileURLWithPath: $0) : nil }
+        if fm.fileExists(atPath: paths.profile.path), aside != nil || (record.aside == nil && record.state == .placing) {
+            if holdsImport(record) {
                 let failed = paths.support.appendingPathComponent("import-failed.\(UUID().uuidString)")
                 try move(paths.profile, to: failed)
                 try? fm.removeItem(at: failed)
+                log.log("removed the imported Arc profile")
+            } else if aside != nil {
+                // Arc was opened after a killed import and made a new profile; it is the user's.
+                let kept = uniquePath(prefix: "Arc profile replaced by restore ")
+                try move(paths.profile, to: kept)
+                log.log("kept the Arc profile made since the import at \(kept.path)")
             }
-            try move(URL(fileURLWithPath: aside), to: paths.profile)
-            log.log("restored the Arc profile from \(aside)")
-        } else if record.aside == nil, record.state == .placing, fm.fileExists(atPath: paths.profile.path) {
-            try? fm.removeItem(at: paths.profile)
-            log.log("removed the partly imported Arc profile")
+        }
+        if let aside {
+            try move(aside, to: paths.profile)
+            log.log("restored the Arc profile from \(aside.path)")
         }
         if record.keychainReplaced == true {
             log.log("\"Arc Safe Storage\" may hold the \(record.source) key, so logins and cookies saved in the restored profile may not decrypt")
         }
         try? fm.removeItem(at: paths.record)
+    }
+
+    private func holdsImport(_ record: ImportRecord) -> Bool {
+        guard !record.spaceIDs.isEmpty,
+              let sidebar = try? String(contentsOf: paths.profile.appendingPathComponent("StorableSidebar.json"), encoding: .utf8) else { return false }
+        return record.spaceIDs.contains { sidebar.contains($0) }
     }
 
     private func copyChromiumProfile(_ chromium: ChromiumProfileData, to destination: URL) throws {
@@ -261,11 +273,11 @@ public final class ArcWriter {
         return nil
     }
 
-    private func uniqueAsidePath() -> URL {
+    private func uniquePath(prefix: String = ImportRecord.asidePrefix) -> URL {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd-HHmmss"
-        let base = ImportRecord.asidePrefix + formatter.string(from: now())
+        let base = prefix + formatter.string(from: now())
         var candidate = paths.support.appendingPathComponent(base)
         var n = 2
         while FileManager.default.fileExists(atPath: candidate.path) {
