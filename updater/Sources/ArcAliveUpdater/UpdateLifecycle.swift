@@ -261,6 +261,13 @@ public final class UpdateLifecycle {
         let activeGeneration = try requiredActiveGenerationNumber()
         let active = try validateGeneration(activeGeneration, requireExternalCapability: false)
         var userState = try UserStateStore.load(from: options.userStateFile)
+        if let activation = state.activation,
+           activation.toGeneration == activeGeneration,
+           activation.fromEngineSerial == activation.toEngineSerial {
+            userState.lastEngineSerial = active.engineSerial
+            try UserStateStore.save(userState, to: options.userStateFile)
+            return LifecycleOutput(command: "backup-profile", result: "not_needed", state: state.phase, generation: activeGeneration, reason: "runtime_only")
+        }
         if userState.lastEngineSerial == active.engineSerial {
             return LifecycleOutput(command: "backup-profile", result: "not_needed", state: state.phase, generation: activeGeneration, reason: "engine_already_ran")
         }

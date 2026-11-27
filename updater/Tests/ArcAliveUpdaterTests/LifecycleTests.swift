@@ -200,6 +200,27 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         requireEqual(state.previousGeneration, 1)
     }
 
+
+    @Test
+    func runtimeOnlyActivationNeedsNoProfileBackup() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-runtime-only")
+        try stageGenerationTwo(fixture: fixture)
+        let lifecycle = fixture.lifecycle()
+        let output = try lifecycle.activate()
+        requireEqual(output.result, "activated")
+        var state = try StateStore.loadState(layout: fixture.layout)
+        if var activation = state.activation {
+            activation.fromEngineSerial = activation.toEngineSerial
+            activation.fromRuntimeSerial = 13
+            state.activation = activation
+        }
+        try StateStore.saveState(state, layout: fixture.layout)
+        let backup = try lifecycle.backupProfile()
+        requireEqual(backup.result, "not_needed")
+        requireEqual(backup.reason, "runtime_only")
+        requireTrue(!FileManager.default.fileExists(atPath: fixture.backupRoot.path))
+    }
+
     @Test
     func rollbackRestoresOnlyAfterMigrationSensitiveProfileChange() throws {
         let fixture = try makeLifecycleFixture(name: "u5-rollback-restore")
