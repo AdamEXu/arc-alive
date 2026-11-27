@@ -74,17 +74,26 @@ lsregister() {
 }
 
 
+canonical_store_root() {
+  local file="$PAYLOAD/store-root.txt"
+  [ -f "$file" ] || return 1
+  sed -n '1p' "$file"
+}
+
 choose_store_root() {
+  local canonical=""
+  canonical="$(canonical_store_root || true)"
+  canonical="${canonical%/}"
   if [ -n "${KEEPALIVE_STORE_ROOT:-}" ]; then
     STORE_ROOT="${KEEPALIVE_STORE_ROOT%/}"
-  elif [ -d "/Users/Shared" ]; then
-    STORE_ROOT="/Users/Shared/Arc Alive"
+    STORE_SHARED=1
+  elif [ -n "$canonical" ] && [ -d "$(dirname "$canonical")" ]; then
+    STORE_ROOT="$canonical"
+    STORE_SHARED=1
   else
     STORE_ROOT="$SUPPORT/Store"
     STORE_SHARED=0
-    return 0
   fi
-  STORE_SHARED=1
 }
 
 shell_format_of_app() {

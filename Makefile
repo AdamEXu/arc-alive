@@ -11,7 +11,7 @@ GRANT    := build/keychain-grant
 
 all: $(DYLIB) $(GRANT) $(TOOLS)
 
-$(DYLIB): $(SRC) src/ka.h build/config_default.h
+$(DYLIB): $(SRC) src/ka.h build/config_default.h build/store_root.h
 	@mkdir -p build
 	clang $(ARCHS) $(CFLAGS) $(LDFLAGS) -o $@ $(SRC)
 
@@ -30,6 +30,9 @@ build/macho-scan: tools/macho-scan.c
 build/app-swap: tools/app-swap.c
 	@mkdir -p build
 	clang $(ARCHS) $(BINCFLAGS) -o $@ $<
+
+build/store_root.h: store-root.txt scripts/render-store-root.sh
+	./scripts/render-store-root.sh
 
 build/config_default.h: config.default.json
 	@mkdir -p build

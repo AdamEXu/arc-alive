@@ -10,7 +10,7 @@ struct CLIError: Error, CustomStringConvertible {
 
 struct CLIConfiguration {
     var command: String = ""
-    var store = URL(fileURLWithPath: "/Users/Shared/Arc Alive")
+    var store = URL(fileURLWithPath: StoreLocation.root)
     var manual = false
     var noStage = false
     var events = false
@@ -183,7 +183,7 @@ func usage() -> String {
       status          print machine-readable update state
 
     options:
-      --store PATH                    store root, default /Users/Shared/Arc Alive
+      --store PATH                    store root, default \(StoreLocation.root)
       --runtime PATH                  runtime payload for install
       --seed-manifest PATH            signed seed manifest for install
       --arc-build BUILD               Arc build for install
@@ -221,9 +221,17 @@ func usage() -> String {
     return text
 }
 
-func defaultArcBinary() -> URL {
-    FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/Arc Alive/Arc-original.app/Contents/MacOS/Arc")
+func defaultArcBinary(store: URL, arcApplication: URL) -> URL {
+    let executable = arcApplication.appendingPathComponent("Contents/MacOS/Arc")
+    let marker = arcApplication.appendingPathComponent("Contents/Resources/keepalive-install.txt")
+    guard let text = try? String(contentsOf: marker, encoding: .utf8) else { return executable }
+    var values: [String: String] = [:]
+    for line in text.split(separator: "\n") {
+        let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        if parts.count == 2 { values[parts[0]] = parts[1] }
+    }
+    guard values["format"] == "2", values["store"] == store.path else { return executable }
+    return executable
 }
 
 func defaultCheckEngineScript() -> URL? {
@@ -288,7 +296,7 @@ func makeVerificationParts(_ configuration: CLIConfiguration) throws -> (rootKey
     }
     #endif
     let checkEngineScript = configuration.checkEngineScript ?? defaultCheckEngineScript()
-    let arcBinary = configuration.arcBinary ?? defaultArcBinary()
+    let arcBinary = configuration.arcBinary ?? defaultArcBinary(store: configuration.store, arcApplication: configuration.arcApplication)
     let tools = VerificationTools(
         checkEngineScript: checkEngineScript,
         arcBinary: arcBinary,

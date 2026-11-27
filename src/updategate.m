@@ -1,4 +1,5 @@
 #import "ka.h"
+#include "store_root.h"
 #include <crt_externs.h>
 #include <mach-o/dyld.h>
 #include <spawn.h>
@@ -12,7 +13,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-static NSString *const KAUpdateStoreRoot = @"/Users/Shared/Arc Alive";
+static NSString *const KAUpdateStoreRoot = ARC_ALIVE_STORE_ROOT;
 static NSString *const kGateStepsDone = @"ARC_ALIVE_UPDATE_GATE_STEPS_DONE";
 static NSString *const kRunLockFD = @"ARC_ALIVE_UPDATE_RUN_LOCK_FD";
 static NSTimeInterval KAUpdateCheckInterval = 8 * 60 * 60;
@@ -371,12 +372,23 @@ static BOOL KAUpdateStoreOwnedByUser(NSString *root) {
     return [owner respondsToSelector:@selector(unsignedIntValue)] && owner.unsignedIntValue == getuid();
 }
 
+static NSString *KAUpdateCurrentExecutablePath(void) {
+    char path[PATH_MAX];
+    uint32_t size = sizeof(path);
+    if (_NSGetExecutablePath(path, &size) != 0) return nil;
+    char resolved[PATH_MAX];
+    if (realpath(path, resolved)) return @(resolved);
+    return @(path);
+}
+
 static NSArray *KAUpdateHelperArguments(NSArray *command, NSString *root) {
     NSMutableArray *arguments = [command mutableCopy];
     [arguments addObjectsFromArray:@[ @"--store", root,
                                       @"--user-state", KAUpdateUserStateFile(),
                                       @"--profile", KAUpdateProfileDirectory(),
                                       @"--backup-root", KAUpdateBackupRoot() ]];
+    NSString *executable = KAUpdateCurrentExecutablePath();
+    if (executable) [arguments addObjectsFromArray:@[ @"--arc-binary", executable ]];
     return arguments;
 }
 

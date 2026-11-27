@@ -37,7 +37,7 @@ recover_leftovers
 remove_store() {
   local store="$1" allowed=0
   [ -n "$store" ] || return 0
-  [ "$store" = "/Users/Shared/Arc Alive" ] && allowed=1
+  [ "$store" = "$(canonical_store_root 2>/dev/null || true)" ] && [ -n "$store" ] && allowed=1
   [ "$store" = "$SUPPORT/Store" ] && allowed=1
   [ -n "${KEEPALIVE_STORE_ROOT:-}" ] && [ "$store" = "${KEEPALIVE_STORE_ROOT%/}" ] && allowed=1
   if [ "$allowed" != 1 ]; then

@@ -35,7 +35,7 @@ GRANT="$BINDIR/keychain-grant"
 [ -f "$DYLIB" ] || { echo "error: $DYLIB_NAME missing; run make or use a release package" >&2; exit 1; }
 
 SHELL_FORMAT=1
-STORE_ROOT="${KEEPALIVE_STORE_ROOT:-/Users/Shared/Arc Alive}"
+STORE_ROOT="${KEEPALIVE_STORE_ROOT:-}"
 ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -54,6 +54,12 @@ while [ $# -gt 0 ]; do
   shift
 done
 STORE_ROOT="${STORE_ROOT%/}"
+if [ -z "$STORE_ROOT" ]; then
+  STORE_ROOT_FILE="$(cd "$(dirname "$0")" && pwd)/store-root.txt"
+  [ -f "$STORE_ROOT_FILE" ] || { echo "error: store-root.txt missing beside apply.sh" >&2; exit 1; }
+  STORE_ROOT="$(sed -n '1p' "$STORE_ROOT_FILE")"
+  STORE_ROOT="${STORE_ROOT%/}"
+fi
 SRC="${ARGS[0]:?usage: apply.sh [--shell] [--store PATH] /path/to/Arc.app [destination.app]}"
 SRC="${SRC%/}"
 DEST="${ARGS[1]:-$HOME/Applications/Arc Alive.app}"

@@ -211,6 +211,10 @@ public struct AssetPackager {
         guard FileManager.default.fileExists(atPath: helper.path) else {
             throw ReleaseToolError.missingFile(helper.path)
         }
+        let storeRootFile = payload.appendingPathComponent("store-root.txt")
+        guard FileManager.default.fileExists(atPath: storeRootFile.path) else {
+            throw ReleaseToolError.missingFile(storeRootFile.path)
+        }
         guard FileManager.default.isExecutableFile(atPath: options.checkReleaseBinaryScript.path) else {
             throw ReleaseToolError.missingFile(options.checkReleaseBinaryScript.path)
         }

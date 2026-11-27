@@ -74,7 +74,7 @@ ZIP_SIZE="$(stat -f %z "$PINZIP")"
 
 cp "$ROOT/installer/Install Arc Alive.command" "$ROOT/installer/Uninstall Arc Alive.command" "$PKG/"
 cp "$ROOT/installer/common.sh" "$PKG/"
-cp "$ROOT/apply.sh" "$ROOT/check-engine.sh" "$ROOT/signing-identity.sh" "$ROOT/config.default.json" "$ROOT/pinned-release.txt" "$PAYLOAD/"
+cp "$ROOT/apply.sh" "$ROOT/store-root.txt" "$ROOT/check-engine.sh" "$ROOT/signing-identity.sh" "$ROOT/config.default.json" "$ROOT/pinned-release.txt" "$PAYLOAD/"
 cp "$ROOT/build/ArcKeepAlive.dylib" "$PAYLOAD/"
 cp "$ROOT/build/inject" "$ROOT/build/macho-scan" "$ROOT/build/keychain-grant" "$ROOT/build/app-swap" "$PAYLOAD/bin/"
 cp "$ROOT/updater/.build/debug/arc-alive-update" "$PAYLOAD/bin/"
