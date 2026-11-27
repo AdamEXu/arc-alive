@@ -716,6 +716,9 @@ public final class UpdateLifecycle {
             keepGenerations.insert(rollback.fromGeneration)
             keepGenerations.insert(rollback.toGeneration)
         }
+        if let transaction = state.transaction {
+            keepGenerations.insert(transaction.generation)
+        }
 
         var removedGenerations: [Int] = []
         let generationNames = (try? FileManager.default.contentsOfDirectory(atPath: layout.generationsDirectory.path)) ?? []
@@ -728,6 +731,10 @@ public final class UpdateLifecycle {
 
         var referencedEngines = Set<UInt64>()
         var referencedRuntimes = Set<UInt64>()
+        if let transaction = state.transaction {
+            referencedEngines.insert(transaction.targetEngineSerial)
+            referencedRuntimes.insert(transaction.targetRuntimeSerial)
+        }
         var scanComplete = true
         let remainingNames = (try? FileManager.default.contentsOfDirectory(atPath: layout.generationsDirectory.path)) ?? []
         for name in remainingNames where Int(name) != nil {

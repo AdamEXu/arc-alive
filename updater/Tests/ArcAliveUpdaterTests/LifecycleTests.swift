@@ -480,6 +480,35 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     }
 
     @Test
+    func cleanupKeepsContentOfAnInterruptedStagingTransaction() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-cleanup-transaction")
+        let layout = fixture.layout
+        let engine = layout.engineDirectory(serial: 1002)
+        let runtime = layout.runtimeDirectory(serial: 15)
+        try FileManager.default.createDirectory(at: engine.appendingPathComponent("ArcCore.framework"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
+        var state = UpdateState()
+        state.phase = .verifying
+        state.transaction = UpdateTransaction(
+            id: "txn",
+            releaseID: "next",
+            manifestSerial: 9,
+            targetEngineSerial: 1002,
+            targetRuntimeSerial: 15,
+            generation: 3,
+            manifestEnvelopeFile: layout.stagingDirectory.appendingPathComponent("txn/manifest.json").path,
+            assets: [],
+            createdAt: Date(),
+            updatedAt: Date()
+        )
+        try StateStore.saveState(state, layout: layout)
+        let output = try fixture.lifecycle().cleanup()
+        requireEqual(output.result, "cleaned")
+        requireTrue(FileManager.default.fileExists(atPath: engine.path))
+        requireTrue(FileManager.default.fileExists(atPath: runtime.path))
+    }
+
+    @Test
     func cleanupRefusesSymlinkedGenerationWithoutTouchingTarget() throws {
         let fixture = try makeLifecycleFixture(name: "u5-cleanup-symlink")
         let victim = fixture.root.appendingPathComponent("victim", isDirectory: true)
