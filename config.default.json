@@ -38,7 +38,7 @@
     "enabled": true,
     "channel": "stable",
     "manifestURLs": [],
-    "ui": "arc",
+    "ui": "minimal",
     "nativeUI": {
       "arcBuilds": [91540],
       "featureFlags": {

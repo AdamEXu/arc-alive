@@ -29,6 +29,7 @@ root, base = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 history = json.loads((root / "config.history.json").read_text())
 oldest = history[0]
 minimal = next(h for h in history if h.get("updates", {}).get("ui") == "minimal")
+arc = next(h for h in history if h.get("updates", {}).get("ui") == "arc")
 current = json.loads((root / "config.default.json").read_text())
 
 edited = copy.deepcopy(oldest)
@@ -39,7 +40,8 @@ edited["mine"] = {"note": "kept"}
 cases = {
     "edited-oldest": edited,
     "untouched-minimal": minimal,
-    "chose-minimal": dict(copy.deepcopy(current), updates=dict(current["updates"], ui="minimal")),
+    "untouched-arc": arc,
+    "chose-arc": {"version": 2, "updates": {"ui": "arc"}},
     "sparse-v2": {"version": 2, "updates": {"ui": "minimal"}, "extraArguments": ["--disable-software-updater"]},
     "sparse-v1": {"version": 1, "updates": {"channel": "beta"}},
 }
@@ -50,7 +52,7 @@ for name, document in cases.items():
 PY
 
 cp "$TMPBASE/target.json" "$TMPBASE/target.orig"
-for name in edited-oldest untouched-minimal chose-minimal sparse-v2 sparse-v1 linked; do
+for name in edited-oldest untouched-minimal untouched-arc chose-arc sparse-v2 sparse-v1 linked; do
   cp -P "$TMPBASE/$name.json" "$TMPBASE/$name.orig" 2>/dev/null || true
   run "$TMPBASE/$name.json" > "$TMPBASE/$name.first"
   cp "$TMPBASE/$name.json" "$TMPBASE/$name.after-first" 2>/dev/null || true
@@ -61,6 +63,7 @@ python3 - "$ROOT" "$TMPBASE" <<'PY'
 import json, pathlib, sys
 root, base = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 current = json.loads((root / "config.default.json").read_text())
+default_ui = current["updates"]["ui"]
 
 def report(name, run="first"):
     return json.loads((base / f"{name}.{run}").read_text())
@@ -69,7 +72,7 @@ def file(name):
     return json.loads((base / f"{name}.json").read_text())
 
 r = report("edited-oldest")
-assert r["updates.ui"] == "arc", r
+assert r["updates.ui"] == default_ui, r
 assert r["services.sentry.redirect"] == "https://sentry.example.test/1", r
 assert r["services.firestore.hosts"] == current["services"]["firestore"]["hosts"], r
 assert r["featureFlags.overrides"]["custom-flag"] is True and r["featureFlags.overrides"]["clear-firestore-when-remote-user-fails-to-fetch-enabled"] is False, r
@@ -85,22 +88,22 @@ assert file("edited-oldest") == {
 }, file("edited-oldest")
 assert (base / "edited-oldest.json.before-sparse").read_bytes() == (base / "edited-oldest.orig").read_bytes()
 
-assert report("untouched-minimal")["updates.ui"] == "arc"
-assert file("untouched-minimal") == {"version": 2}, file("untouched-minimal")
-assert report("chose-minimal")["updates.ui"] == "minimal"
-assert file("chose-minimal") == {"version": 2, "updates": {"ui": "minimal"}}, file("chose-minimal")
+for name in ("untouched-minimal", "untouched-arc"):
+    assert report(name)["updates.ui"] == default_ui, name
+    assert file(name) == {"version": 2}, file(name)
+assert report("chose-arc")["updates.ui"] == "arc"
 
-for name in ("sparse-v2", "sparse-v1"):
+for name in ("sparse-v2", "sparse-v1", "chose-arc"):
     assert (base / f"{name}.json").read_bytes() == (base / f"{name}.orig").read_bytes(), name
     assert not (base / f"{name}.json.before-sparse").exists(), name
 assert report("sparse-v2")["updates.ui"] == "minimal"
-assert report("sparse-v1")["updates.channel"] == "beta" and report("sparse-v1")["updates.ui"] == "arc"
+assert report("sparse-v1")["updates.channel"] == "beta" and report("sparse-v1")["updates.ui"] == default_ui
 
 assert (base / "linked.json").is_symlink() and not (base / "linked.json.before-sparse").exists()
 assert (base / "target.json").read_bytes() == (base / "target.orig").read_bytes()
-assert report("linked")["updates.ui"] == "arc"
+assert report("linked")["updates.ui"] == default_ui
 
-for name in ("edited-oldest", "untouched-minimal", "chose-minimal", "sparse-v2", "sparse-v1", "linked"):
+for name in ("edited-oldest", "untouched-minimal", "untouched-arc", "chose-arc", "sparse-v2", "sparse-v1", "linked"):
     assert report(name, "first") == report(name, "second"), name
     if name != "linked":
         assert (base / f"{name}.json").read_bytes() == (base / f"{name}.after-first").read_bytes(), name
