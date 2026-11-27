@@ -1,0 +1,303 @@
+#!/bin/bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TMPBASE="${TMPDIR:-/tmp}/arc-alive-updategate-test.$$"
+trap 'st=$?; if [ "$st" = 0 ]; then rm -rf "$TMPBASE"; else echo "test files kept at $TMPBASE" >&2; fi' EXIT
+mkdir -p "$TMPBASE"
+
+clang -fobjc-arc -fmodules -O2 -Wall -mmacosx-version-min=13.0 \
+  -o "$TMPBASE/updategate-harness" "$ROOT/tests/updategate-harness.m" -framework Foundation
+
+FAKE_HELPER="$TMPBASE/fake-arc-alive-update"
+cat > "$FAKE_HELPER" <<'EOF'
+#!/bin/bash
+set -u
+command_name="${1:-}"
+shift 2>/dev/null || true
+all_args="$*"
+store=""
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = "--store" ]; then store="$arg"; fi
+  previous="$arg"
+done
+if [ -z "$store" ]; then exit 2; fi
+{
+  printf '%s' "$command_name"
+  for arg in $all_args; do printf '\t%s' "$arg"; done
+  printf '\n'
+} >> "$store/helper-log"
+mode="$(cat "$store/fake-mode" 2>/dev/null || echo normal)"
+state_file="$store/state.json"
+write_probation() {
+  cat > "$state_file" <<'JSON'
+{"version":1,"phase":"probation","activation":{"id":"activation-test","from_generation":1,"to_generation":2,"from_engine_serial":1000,"to_engine_serial":2000,"from_runtime_serial":1,"to_runtime_serial":2,"release_id":"test-release-2","started_at":"2026-11-26T00:00:00Z","activated_at":"2026-11-26T00:00:01Z","launch_crashes":0}}
+JSON
+}
+write_idle() {
+  printf '%s\n' '{"version":1,"phase":"idle"}' > "$state_file"
+}
+switch_active() {
+  ln -s "Generations/$1" "$store/.Active.test"
+  rm "$store/Active"
+  mv "$store/.Active.test" "$store/Active"
+}
+case "$command_name" in
+  activate)
+    phase="$(sed -n 's/.*"phase":"\([^"]*\)".*/\1/p' "$state_file" | head -n 1)"
+    if [ "$phase" = "staged" ]; then
+      switch_active 2
+      write_probation
+      printf '%s\n' '{"schema":1,"command":"activate","ok":true,"result":"activated","state":"probation","generation":2,"from_generation":1,"to_generation":2,"release_id":"test-release-2"}'
+    elif [ "$phase" = "probation" ]; then
+      printf '%s\n' '{"schema":1,"command":"activate","ok":true,"result":"activated","state":"probation","generation":2,"from_generation":1,"to_generation":2,"release_id":"test-release-2","reason":"recovered"}'
+    else
+      printf '%s\n' '{"schema":1,"command":"activate","ok":true,"result":"no_staged_update","state":"idle"}'
+    fi
+    ;;
+  backup-profile)
+    if [ "$mode" = "backup-busy" ]; then
+      printf '%s\n' '{"schema":1,"command":"backup-profile","ok":false,"error":"another update process is running"}'
+      exit 3
+    fi
+    if [ "$mode" = "backup-fail" ]; then
+      printf '%s\n' '{"schema":1,"command":"backup-profile","ok":false,"error":"backup failed"}'
+      exit 1
+    fi
+    printf '%s\n' '{"schema":1,"command":"backup-profile","ok":true,"result":"created","state":"probation","generation":2,"backup_path":"/tmp/profile-backup"}'
+    ;;
+  supervise)
+    printf '%s\n' '{"schema":1,"command":"supervise","ok":true,"result":"already_supervised","state":"probation"}'
+    ;;
+  commit)
+    write_idle
+    printf '%s\n' '{"schema":1,"command":"commit","ok":true,"result":"committed","state":"idle","generation":2,"from_generation":1,"to_generation":2,"release_id":"test-release-2"}'
+    ;;
+  rollback)
+    switch_active 1
+    write_idle
+    printf '%s\n' '{"schema":1,"command":"rollback","ok":true,"result":"rolled_back","state":"idle","generation":1,"from_generation":2,"to_generation":1,"release_id":"test-release-2"}'
+    ;;
+  relaunch)
+    printf '%s\n' '{"schema":1,"command":"relaunch","ok":true,"result":"superseded","reason":"test"}'
+    ;;
+  check)
+    printf '%s\n' '{"schema":1,"command":"check","ok":true,"result":"no_update","reason":"already_current"}'
+    ;;
+  *)
+    printf '%s\n' '{"schema":1,"ok":false,"error":"unknown command"}'
+    exit 2
+    ;;
+esac
+EOF
+chmod +x "$FAKE_HELPER"
+
+generation_json() {
+  serial="$1" runtime="$2" release_build="$3"
+  cat <<EOF
+{"version":1,"engine_serial":$serial,"engine_name":"engine-$serial","engine_chromium":"test","runtime_serial":$runtime,"runtime_version":"1.0","release_id":"test-release-$runtime","release_build":$release_build,"created_at":"2026-11-26T00:00:00Z"}
+EOF
+}
+
+make_store() {
+  store="$1" owner="$2" phase="$3"
+  mkdir -p "$store/Generations/1" "$store/Generations/2" "$store/Runtimes/1/bin" "$store/Runtimes/2/bin" "$store/Engines.noindex/1000" "$store/Engines.noindex/2000" "$store/Staging"
+  cat > "$store/store.json" <<EOF
+{"format":1,"owner_uid":$owner,"install_id":"test-install","shell_format":2,"arc_build":91540}
+EOF
+  : > "$store/run.lock"
+  generation_json 1000 1 1000 > "$store/Generations/1/generation.json"
+  generation_json 2000 2 2000 > "$store/Generations/2/generation.json"
+  ln -s ../../Runtimes/1 "$store/Generations/1/Runtime"
+  ln -s ../../Runtimes/2 "$store/Generations/2/Runtime"
+  ln -s ../../Engines.noindex/1000 "$store/Generations/1/ArcCore.framework"
+  ln -s ../../Engines.noindex/2000 "$store/Generations/2/ArcCore.framework"
+  cp "$FAKE_HELPER" "$store/Runtimes/1/bin/arc-alive-update"
+  cp "$FAKE_HELPER" "$store/Runtimes/2/bin/arc-alive-update"
+  chmod +x "$store/Runtimes/1/bin/arc-alive-update" "$store/Runtimes/2/bin/arc-alive-update"
+  ln -s Generations/1 "$store/Active"
+  case "$phase" in
+    idle)
+      printf '%s\n' '{"version":1,"phase":"idle"}' > "$store/state.json"
+      ;;
+    staged)
+      printf '%s\n' '{"version":1,"phase":"staged","staged_generation":2,"staged_release_id":"test-release-2"}' > "$store/state.json"
+      ;;
+    probation)
+      ln -sf Generations/2 "$store/Active"
+      cat > "$store/state.json" <<'EOF'
+{"version":1,"phase":"probation","activation":{"id":"activation-test","from_generation":1,"to_generation":2,"from_engine_serial":1000,"to_engine_serial":2000,"from_runtime_serial":1,"to_runtime_serial":2,"release_id":"test-release-2","started_at":"2026-11-26T00:00:00Z","activated_at":"2026-11-26T00:00:01Z","launch_crashes":0}}
+EOF
+      ;;
+  esac
+  echo normal > "$store/fake-mode"
+}
+
+write_user_state() {
+  file="$1" serial="$2"
+  mkdir -p "$(dirname "$file")"
+  cat > "$file" <<EOF
+{"version":1,"last_engine_serial":$serial,"announced":{}}
+EOF
+}
+
+run_harness() {
+  mode="$1" store="$2" userstate="$3" report="$4"
+  "$TMPBASE/updategate-harness" "$mode" "$store" "$userstate" "$report" >"$store/stdout.txt" 2>"$store/stderr.txt"
+}
+
+wait_for_log_count() {
+  log="$1" count="$2"
+  for _ in $(seq 1 100); do
+    [ -f "$log" ] && [ "$(wc -l < "$log" | tr -d ' ')" -ge "$count" ] && return 0
+    sleep 0.02
+  done
+  echo "timed out waiting for $log" >&2
+  return 1
+}
+
+
+S="$TMPBASE/no-update"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" idle
+write_user_state "$S/user-state.json" 1000
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+report = json.loads((root / "report.json").read_text())["gate"]
+assert report["owner"] is True
+assert report["activate_result"] == "no_staged_update"
+assert report["starting_generation"] == 1 and report["ending_generation"] == 1
+assert "reexec" not in report
+lines = (root / "store/helper-log").read_text().splitlines()
+assert len(lines) == 1 and lines[0].startswith("activate\t"), lines
+state = json.loads((root / "user-state.json").read_text())
+assert "last_activation" not in state
+PY
+
+S="$TMPBASE/activation"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" staged
+write_user_state "$S/user-state.json" 1000
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+wait_for_log_count "$S/store/helper-log" 3
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+report = json.loads((root / "report.json").read_text())["gate"]
+assert report["activate_result"] == "activated"
+assert report["backup_result"] == "created"
+assert report["ending_generation"] == 2 and report["reexec"] is True
+lines = (root / "store/helper-log").read_text().splitlines()
+commands = [line.split("\t", 1)[0] for line in lines]
+assert commands[:2] == ["activate", "backup-profile"], lines
+assert "supervise" in commands, lines
+state = json.loads((root / "user-state.json").read_text())
+activation = state["last_activation"]
+assert activation["release_id"] == "test-release-2"
+assert activation["from_generation"] == 1 and activation["to_generation"] == 2
+assert activation["trigger"] == "launch" and activation["announced"] is False
+assert activation["build"] == 2000
+assert "." not in activation["at"], activation
+assert "clean_exit" not in state, state
+PY
+
+S="$TMPBASE/backup-failure"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" staged
+echo backup-busy > "$S/store/fake-mode"
+write_user_state "$S/user-state.json" 1000
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+document = json.loads((root / "report.json").read_text())
+report = document["gate"]
+assert report["backup_rc"] == 3
+assert report["rollback_result"] == "rolled_back"
+assert report["reexec"] is True
+lines = (root / "store/helper-log").read_text().splitlines()
+commands = [line.split("\t", 1)[0] for line in lines]
+assert commands.count("backup-profile") == 2, lines
+assert commands[-1] == "rollback", lines
+assert pathlib.Path(root / "store/Active").readlink().as_posix() == "Generations/1"
+assert set(document["cleared_relaunch_keys"]) == {"softwareUpdaterWillRelaunchApp", "automaticUpdateWillRelaunchApp"}
+PY
+
+S="$TMPBASE/other-account"; mkdir -p "$S"
+make_store "$S/store" 0 idle
+write_user_state "$S/user-state.json" 1000
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+report = json.loads((root / "report.json").read_text())["gate"]
+assert report["owner"] is False
+assert not (root / "store/helper-log").exists()
+PY
+
+S="$TMPBASE/reexec"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" staged
+write_user_state "$S/user-state.json" 1000
+run_harness reexec "$S/store" "$S/user-state.json" "$S/report.json"
+wait_for_log_count "$S/store/helper-log" 3
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+document = json.loads((root / "report.json").read_text())
+report = document["gate"]
+assert report["reexec_skip"] is True
+assert report["starting_generation"] == 2 and report["ending_generation"] == 2
+assert document["run_lock_adopted"] is True
+assert document["run_lock_cloexec"] is True
+lines = (root / "store/helper-log").read_text().splitlines()
+commands = [line.split("\t", 1)[0] for line in lines]
+assert commands.count("activate") == 1, lines
+assert commands.count("backup-profile") == 1, lines
+assert commands.count("supervise") == 1, lines
+state = json.loads((root / "user-state.json").read_text())
+assert state["last_activation"]["to_generation"] == 2
+PY
+
+S="$TMPBASE/lifecycle"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" probation
+write_user_state "$S/user-state.json" 2000
+run_harness lifecycle "$S/store" "$S/user-state.json" "$S/report.json"
+wait_for_log_count "$S/store/helper-log" 3
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+lines = (root / "store/helper-log").read_text().splitlines()
+commands = [line.split("\t", 1)[0] for line in lines]
+assert "supervise" in commands, lines
+assert "commit" in commands, lines
+state = json.loads((root / "user-state.json").read_text())
+assert state["clean_exit"] is True
+PY
+
+S="$TMPBASE/automatic-check"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" idle
+write_user_state "$S/user-state.json" 1000
+KA_TEST_UPDATES_ENABLED=1 run_harness lifecycle "$S/store" "$S/user-state.json" "$S/report.json"
+wait_for_log_count "$S/store/helper-log" 2
+python3 - "$S" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+lines = (root / "store/helper-log").read_text().splitlines()
+checks = [line for line in lines if line.startswith("check\t")]
+assert checks, lines
+assert any("--kind\tautomatic" in line or "--kind automatic" in line for line in checks), checks
+PY
+
+S="$TMPBASE/profile-restore"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" idle
+cat > "$S/user-state.json" <<'EOF'
+{"version":1,"last_engine_serial":1000,"clean_exit":false,"announced":{},"profile_restore":{"backup_path":"/tmp/backup","profile_path":"/tmp/profile","temporary_path":"/tmp/temp","aside_path":"/tmp/aside","copy_complete":false,"current_moved_aside":false,"restored":false}}
+EOF
+set +e
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+status=$?
+set -e
+[ "$status" -eq 42 ] || { echo "profile-restore exit was $status" >&2; exit 1; }
+[ ! -e "$S/store/helper-log" ] || { echo "helper ran despite profile_restore" >&2; exit 1; }
+
+echo "update gate tests passed"
