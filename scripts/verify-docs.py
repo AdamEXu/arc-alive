@@ -254,7 +254,7 @@ def check_assets(payload, asset_root, now):
         "head_checked_urls": len(checked_urls),
         "sha256_checked_assets": len(hashed),
         "rollback_assets_outside_hash_sample": len(sampled_out),
-        "large_asset_hash_rule": "assets up to 32 MiB and the current engine target are always downloaded and hashed; rollback-only large engines are fully hashed on a deterministic one-in-four daily sample and otherwise receive HEAD size checks, relying on immutable releases after their first full hash",
+        "large_asset_hash_rule": "assets up to 32 MiB and the current engine or runtime target are always downloaded and hashed; rollback-only large engines are fully hashed on a deterministic one-in-four daily sample and otherwise receive HEAD size checks, relying on immutable releases after their first full hash",
     }
 
 
@@ -421,7 +421,7 @@ def verify_docs(args):
             combined["head_checked_urls"] += summary["head_checked_urls"]
             combined["sha256_checked_assets"] += summary["sha256_checked_assets"]
             combined["rollback_assets_outside_hash_sample"] += summary["rollback_assets_outside_hash_sample"]
-        combined["large_asset_hash_rule"] = "assets up to 32 MiB and the current engine target are always downloaded and hashed; rollback-only large engines are fully hashed on a deterministic one-in-four daily sample and otherwise receive HEAD size checks, relying on immutable releases after their first full hash"
+        combined["large_asset_hash_rule"] = "assets up to 32 MiB and the current engine or runtime target are always downloaded and hashed; rollback-only large engines are fully hashed on a deterministic one-in-four daily sample and otherwise receive HEAD size checks, relying on immutable releases after their first full hash"
         asset_summary = combined
 
     output = {

@@ -130,6 +130,8 @@ Outputs: `ArcAliveRuntime-<version>-<serial>.zip` (unless `--asset-name` overrid
 
 Create the GitHub Releases (`engine-<serial>`, `runtime-<serial>`), upload the zips under exactly the file names the packager printed, and make the releases immutable. Download each asset from its public URL and compare its SHA-256 with the packager output. Clients see nothing yet: no manifest points at the assets.
 
+CI repeats the publication checks after the manifest is committed. It sends a HEAD request to every signed GitHub Release asset URL and compares `Content-Length` with the signed size. Assets up to 32 MiB and the current engine or runtime target are downloaded and fully hashed. Rollback-only large assets are fully hashed on a deterministic one-in-four daily sample; on other days they receive the HEAD size check and rely on immutable releases after their first full hash.
+
 ## 6. Release description file
 
 Write release notes as `notes/<release id>.md` (headings, paragraphs, lists, emphasis, code spans and `https` links only), then a description such as `release-work/2026.48.1/stable.json`:
@@ -250,7 +252,19 @@ Without `--dry-run` and with `--output-dir .` it stages, relative to the reposit
 - `docs/update/v1/<channel>.payload.json`: readable exact payload bytes
 - `docs/release-notes/<id>.html`: validated release notes
 
-Commit those files on `main` and push. CI verifies them and fast-forwards `pages`. After the deploy, fetch `https://arc.axu.dev/update/v1/<channel>.json` and compare it byte for byte with the committed file.
+Commit those files on `main` and push. Do not commit to `pages` directly. The publication workflow verifies every envelope with the client verifier using the compiled-in production anchors, compares serials and target versions with the current `pages` tip, checks the notes byte for byte, checks the GitHub Release assets, and then creates a new `pages` commit whose root tree is exactly `docs/`. The push is not forced: if another publication wins the race, the workflow fails instead of overwriting it.
+
+Until the production anchors are compiled into the helper, this workflow intentionally fails closed with the production-anchor error. CI never has signing keys and never needs repository secrets beyond `GITHUB_TOKEN`.
+
+After the deploy, fetch `https://arc.axu.dev/update/v1/<channel>.json` and compare it byte for byte with the committed file. Also check the raw fallback, `https://raw.githubusercontent.com/AdamEXu/arc-alive/pages/update/v1/<channel>.json`.
+
+For a local end-to-end exercise of the same publication checks, run:
+
+```sh
+python3 tests/test-ci-verify.py
+```
+
+The dry-run creates fresh random test keys outside the repository, signs a temporary `docs/` tree with the release tool, verifies a passing case, and checks that signature, monotonicity, notes, payload-sidecar, asset, expiry and missing-production-anchor failures are each rejected.
 
 ## 10. Weekly release checklist
 
@@ -259,7 +273,7 @@ Commit those files on `main` and push. CI verifies them and fast-forwards `pages
 3. Upload the zips and check their public SHA-256 (section 5).
 4. Write the notes and the beta description (section 6).
 5. Dry-run, then sign the beta manifest with `--existing docs/update/v1/beta.json` (section 7). Read `warnings`.
-6. Publish plan, commit on `main`, push, confirm the live file (section 9).
+6. Publish plan, commit on `main`, push, confirm the live Cloudflare and raw fallback files (section 9).
 7. Let the owner Mac and the VM update from beta.
 8. Repeat steps 4 to 6 for stable at a low rollout, then `promote` (section 8).
 9. If problems appear: `hold` with rollout 0, or an emergency rollback.
