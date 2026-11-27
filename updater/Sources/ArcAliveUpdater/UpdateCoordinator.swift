@@ -1192,6 +1192,18 @@ public final class UpdateCoordinator {
             var status = stat()
             guard lstat(directory.path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR else { continue }
             guard let metadata = try? generationMetadata(number: name), metadata.engineSerial == engineSerial else { continue }
+            let engineLink = directory.appendingPathComponent("ArcCore.framework")
+            let runtimeLink = directory.appendingPathComponent("Runtime")
+            guard let engineTarget = try? FileManager.default.destinationOfSymbolicLink(atPath: engineLink.path),
+                  engineTarget == "../../Engines.noindex/\(metadata.engineSerial)/ArcCore.framework",
+                  let runtimeTarget = try? FileManager.default.destinationOfSymbolicLink(atPath: runtimeLink.path),
+                  runtimeTarget == "../../Runtimes/\(metadata.runtimeSerial)" else { continue }
+            var engineStatus = stat()
+            var runtimeStatus = stat()
+            let engineDirectory = layout.engineDirectory(serial: metadata.engineSerial)
+            let runtimeDirectory = layout.runtimeDirectory(serial: metadata.runtimeSerial)
+            guard lstat(engineDirectory.path, &engineStatus) == 0, engineStatus.st_mode & S_IFMT == S_IFDIR,
+                  lstat(runtimeDirectory.path, &runtimeStatus) == 0, runtimeStatus.st_mode & S_IFMT == S_IFDIR else { continue }
             return (name, metadata)
         }
         return nil
