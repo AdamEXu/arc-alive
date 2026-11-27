@@ -3,6 +3,7 @@ import hashlib
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
 
@@ -68,6 +69,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body[:interrupt_bytes])
             self.wfile.flush()
+            # Let URLSession deliver the partial bytes before the connection reset.
+            time.sleep(0.1)
             self.close_connection = True
             return
 
