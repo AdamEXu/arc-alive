@@ -283,6 +283,57 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         try requireActive(fixture.layout, "Generations/1")
     }
 
+
+    @Test
+    func crashAfterBackupCopyIsCleanedUpAndRetried() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-crash-backup-copy")
+        let crashing = try activateFixture(fixture)
+        crashing.crashFaultPoint = .afterBackupCopy
+        requireThrows(try crashing.backupProfile())
+        let names = try FileManager.default.contentsOfDirectory(atPath: fixture.backupRoot.path)
+        requireTrue(!names.contains { $0.hasPrefix("Arc profile backup ") })
+        let output = try fixture.lifecycle().backupProfile()
+        requireEqual(output.result, "created")
+        let backupPath = try XCTUnwrapWithIssue(output.backupPath)
+        requireTrue(FileManager.default.fileExists(atPath: backupPath))
+    }
+
+    @Test
+    func crashBeforeCommitStateCanBeRetriedWithoutADanglingBackup() throws {
+        let fixture = try makeLifecycleFixture(name: "u5-crash-commit")
+        let crashing = try activateFixture(fixture)
+        let backup = try crashing.backupProfile()
+        let backupPath = try XCTUnwrapWithIssue(backup.backupPath)
+        crashing.crashFaultPoint = .beforeCommitState
+        requireThrows(try crashing.commit())
+        var state = try StateStore.loadState(layout: fixture.layout)
+        requireEqual(state.phase, .probation)
+        requireTrue(!FileManager.default.fileExists(atPath: backupPath))
+        let output = try fixture.lifecycle().commit()
+        requireEqual(output.result, "committed")
+        state = try StateStore.loadState(layout: fixture.layout)
+        requireEqual(state.phase, .idle)
+    }
+
+    @Test
+    func crashesAroundRollbackRenameAreRecovered() throws {
+        for point in [FaultPoint.beforeRollbackRename, .afterRollbackRename] {
+            let fixture = try makeLifecycleFixture(name: "u5-crash-rollback-\(point.rawValue)")
+            let crashing = try activateFixture(fixture)
+            crashing.crashFaultPoint = point
+            requireThrows(try crashing.rollback())
+            var state = try StateStore.loadState(layout: fixture.layout)
+            requireEqual(state.phase, .rollingBack)
+            let expectedDuringCrash = point == .beforeRollbackRename ? "Generations/2" : "Generations/1"
+            try requireActive(fixture.layout, expectedDuringCrash)
+            let output = try fixture.lifecycle().rollback()
+            requireEqual(output.result, "rolled_back")
+            try requireActive(fixture.layout, "Generations/1")
+            state = try StateStore.loadState(layout: fixture.layout)
+            requireEqual(state.phase, .idle)
+        }
+    }
+
     @Test
     func superviseRelaunchesFirstCrashAndRollsBackSecond() throws {
         let fixture = try makeLifecycleFixture(name: "u5-supervise")
