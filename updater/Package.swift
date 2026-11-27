@@ -7,7 +7,8 @@ let package = Package(
     products: [
         .library(name: "ArcAliveUpdateCore", targets: ["ArcAliveUpdateCore"]),
         .library(name: "ArcAliveUpdater", targets: ["ArcAliveUpdater"]),
-        .executable(name: "arc-alive-update", targets: ["arc-alive-update"])
+        .executable(name: "arc-alive-update", targets: ["arc-alive-update"]),
+        .executable(name: "arc-alive-release", targets: ["arc-alive-release"])
     ],
     targets: [
         .target(name: "ArcAliveUpdateCore"),
@@ -18,6 +19,18 @@ let package = Package(
         .executableTarget(
             name: "arc-alive-update",
             dependencies: ["ArcAliveUpdater", "ArcAliveUpdateCore"]
+        ),
+        .target(
+            name: "ArcAliveReleaseTool",
+            dependencies: ["ArcAliveUpdateCore"]
+        ),
+        .executableTarget(
+            name: "arc-alive-release",
+            dependencies: ["ArcAliveReleaseTool", "ArcAliveUpdateCore"]
+        ),
+        .testTarget(
+            name: "ArcAliveReleaseToolTests",
+            dependencies: ["ArcAliveReleaseTool", "ArcAliveUpdateCore"]
         ),
         .testTarget(
             name: "ArcAliveUpdaterTests",
