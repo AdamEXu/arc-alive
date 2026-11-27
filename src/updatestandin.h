@@ -33,6 +33,8 @@ typedef NS_ENUM(NSInteger, KAUpdateChoice) {
 - (void)fallBackToMinimal:(NSString *)reason;
 - (id)defaults;
 - (NSDictionary *)hostInfo;
+@optional
+- (void)updaterStarted;
 @end
 
 @interface KAUpdateSession : NSObject

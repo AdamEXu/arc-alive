@@ -9,6 +9,7 @@ static const NSUInteger kEventLineLimit = 1 << 20;
 static BOOL gModeDecided;
 static BOOL gNativeUI;
 static BOOL gStandInCreated;
+static BOOL gStandInStarted;
 static BOOL gMinimalEntered;
 static NSDictionary *gRewriteTable;
 static NSString *gInstalledReleaseID;
@@ -182,6 +183,10 @@ static void KAReadHelperEvents(KAUpdateHelperProcess *process, int fd, void (^on
     return [NSBundle mainBundle].infoDictionary ?: @{};
 }
 
+- (void)updaterStarted {
+    gStandInStarted = YES;
+}
+
 @end
 
 static NSString *KAInstalledReleaseID(void) {
@@ -281,7 +286,7 @@ void KAInstallUpdateUI(void) {
     if (!installed) return;
     [[NSNotificationCenter defaultCenter] addObserverForName:@"NSApplicationDidFinishLaunchingNotification" object:nil queue:nil usingBlock:^(NSNotification *note) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kUpdaterCreationGrace * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (!gStandInCreated) KAUpdateEnterMinimal(@"Arc did not create its updater");
+            if (!gStandInStarted) KAUpdateEnterMinimal(gStandInCreated ? @"Arc did not start its updater" : @"Arc did not create its updater");
         });
     }];
 }

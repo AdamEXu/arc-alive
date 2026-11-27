@@ -654,6 +654,7 @@ typedef NS_ENUM(NSInteger, KARunKind) {
     if (self.started) return YES;
     self.started = YES;
     KALog(@"update ui: startUpdater: (stand-in, owner %d)", self.host.isStoreOwner);
+    if ([self.host respondsToSelector:@selector(updaterStarted)]) [self.host updaterStarted];
     [self refreshLastCheckDate];
     [self markActivationAnnounced];
     __weak KAUpdateSession *weakSelf = self;

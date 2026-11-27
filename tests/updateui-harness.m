@@ -310,6 +310,7 @@ static NSString *ErrorSummary(NSError *error) {
 @property(strong) NSMutableDictionary *state;
 @property(strong) FakeDefaults *fakeDefaults;
 @property(copy) NSString *fallbackReason;
+@property NSUInteger startedCount;
 @end
 
 @implementation FakeRun
@@ -398,6 +399,7 @@ static NSString *ErrorSummary(NSError *error) {
 }
 - (void)fallBackToMinimal:(NSString *)reason { Record(@"HOST minimal %@", reason); self.fallbackReason = reason; }
 - (id)defaults { return self.fakeDefaults; }
+- (void)updaterStarted { self.startedCount++; }
 - (NSDictionary *)hostInfo {
     return @{ @"CFBundleVersion" : @"91540", @"CFBundleName" : @"Arc", @"SUEnableAutomaticChecks" : @YES, @"SUAutomaticallyUpdate" : @YES,
               @"SUScheduledCheckInterval" : @28800, @"SUFeedURL" : @"https://releases.arc.net/updates.xml" };
@@ -552,7 +554,9 @@ static void TestClassSwap(void) {
     Check([NSStringFromClass(object_getClass(rig.updater)) hasSuffix:KAUpdateUpdaterClassName], @"instance is the stand-in subclass");
     Check([rig.updater isKindOfClass:NSClassFromString(@"SPUUpdater")], @"still an SPUUpdater");
     Check([rig.updater valueForKey:@"hostBundle"] == [NSBundle mainBundle], @"hostBundle passes through");
+    Check(rig.host.startedCount == 0, @"not started before startUpdater:");
     Start(rig);
+    Check(rig.host.startedCount == 1, @"host told that Arc started its updater");
     for (NSString *name in @[ @"updaterTimerDidFire", @"cancelNextUpdateCycle" ]) Call(rig.updater, name);
     ((void (*)(id, SEL, BOOL))objc_msgSend)(rig.updater, NSSelectorFromString(@"setSessionInProgress:"), YES);
     ((void (*)(id, SEL, id))objc_msgSend)(rig.updater, NSSelectorFromString(@"updateAutomaticCheckSettingChanged:"), nil);
