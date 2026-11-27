@@ -373,7 +373,7 @@ public final class UpdateCoordinator {
                     generation: stagedGeneration
                 )
             }
-            let display = ReleaseDisplayMetadata(payloadData: verified.payloadData, releaseID: candidate.release.id, engineSerial: candidate.engine.serial)
+            let display = ReleaseDisplayMetadata(release: candidate.release)
             let downloadBytes = missingDownloadBytes(candidate: candidate)
             emitUpdateFound(candidate: candidate, display: display, downloadBytes: downloadBytes)
             let available = AvailableUpdate(
@@ -741,7 +741,7 @@ public final class UpdateCoordinator {
               let runtime = verified.manifest.runtime(serial: transaction.targetRuntimeSerial) else {
             throw UpdaterError.verificationFailed("staged manifest no longer describes the target generation")
         }
-        let display = ReleaseDisplayMetadata(payloadData: verified.payloadData, releaseID: verified.manifest.release.id, engineSerial: engine.serial)
+        let display = ReleaseDisplayMetadata(release: verified.manifest.release)
         try writeArtifactMetadataIfMissing(engine: engine, runtime: runtime)
         let transactionDirectory = URL(fileURLWithPath: transaction.manifestEnvelopeFile).deletingLastPathComponent()
         let stagingGeneration = transactionDirectory.appendingPathComponent("Generation", isDirectory: true)
