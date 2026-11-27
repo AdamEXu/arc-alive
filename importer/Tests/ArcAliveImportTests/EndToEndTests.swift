@@ -119,7 +119,9 @@ struct EndToEndTests {
 
         let status = try Self.run(Self.importer, ["status", "--home", home.path])
         #expect(status.stdout.contains("\"state\" : \"imported\""))
-        #expect(try Self.run(Self.importer, ["restore", "--home", home.path, "--log-file", log.path]).status == 0)
+        let restored = try Self.run(Self.importer, ["restore", "--home", home.path, "--log-file", log.path, "--test-skip-process-check"])
+        #expect(restored.status == 0)
+        #expect(restored.stdout.contains("saved passwords and sign-ins may not work"))
         #expect(try String(contentsOf: paths.profile.appendingPathComponent("User Data/Default/Cookies"), encoding: .utf8) == "old cookies")
         #expect(!FileManager.default.fileExists(atPath: paths.record.path))
         #expect(try Self.searchList() == searchListBefore)

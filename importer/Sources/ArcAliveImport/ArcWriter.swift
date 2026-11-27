@@ -53,16 +53,34 @@ public final class ArcWriter {
     @discardableResult
     public func recoverInterrupted() throws -> Bool {
         guard let record = ImportRecord.load(from: paths.record), record.state == .placing else { return false }
+        try ensureArcQuit()
         log.log("previous import was interrupted; putting the earlier Arc profile back")
-        try restore(record)
+        try putBack(record)
         return true
+    }
+
+    /// Removes `import.*` work folders that killed runs left in the support
+    /// folder. They hold only copies of source data; call it with the run lock held.
+    public static func removeStaleWorkFolders(paths: Paths, except current: URL?, log: ImportLog) {
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: paths.support.path)) ?? [] where name.hasPrefix("import.") {
+            let url = paths.support.appendingPathComponent(name)
+            if let current, url.standardizedFileURL.path == current.standardizedFileURL.path { continue }
+            guard (try? fm.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeDirectory else { continue }
+            if (try? fm.removeItem(at: url)) != nil { log.log("removed \(name), left by an interrupted import") }
+        }
     }
 
     public func write(_ snapshot: MigrationSnapshot, sourceSecret: Data, workDirectory: URL) throws -> Result {
         let fm = FileManager.default
-        let running = processes.running(app: Self.appBundleName)
-        guard running.isEmpty else { throw ImportError.targetRunning(running.joined(separator: ", ")) }
+        try ensureArcQuit()
         try recoverInterrupted()
+
+        var snapshot = snapshot
+        if snapshot.workspaceCount == 0, let first = snapshot.profiles.first {
+            snapshot.profiles[0].workspaces = [Workspace(sourceID: "\(first.id)-default", title: first.displayName)]
+            log.log("no spaces found; Arc gets one empty space")
+        }
 
         let deviceID = existingDeviceID() ?? makeID()
         let output = ArcSidebarBuilder(makeID: makeID, now: now(), deviceID: deviceID).build(snapshot)
@@ -102,11 +120,14 @@ public final class ArcWriter {
                                   spaceIDs: output.spaceIDs, importedAt: ISO8601DateFormatter().string(from: now()))
         let previous = ImportRecord.load(from: paths.record)
         let discard = workDirectory.appendingPathComponent("discarded", isDirectory: true)
+        var earlierImport: ImportRecord?
         if let previous, previous.state == .imported, let aside = previous.aside, fm.fileExists(atPath: aside) {
             record.aside = aside
+            record.keychainReplaced = previous.keychainReplaced
             try record.save(to: paths.record)
             if fm.fileExists(atPath: paths.profile.path) {
                 try move(paths.profile, to: discard)
+                earlierImport = previous
                 log.log("an earlier import was not opened yet; replacing it and keeping the original Arc profile aside")
             }
         } else if fm.fileExists(atPath: paths.profile.path) {
@@ -122,23 +143,65 @@ public final class ArcWriter {
         let keychain: SecretReplacement
         do {
             try move(staged, to: paths.profile)
+            var pending = record
+            pending.keychainReplaced = true
+            try pending.save(to: paths.record)
             keychain = try secrets.replaceSecret(service: Self.safeStorage.keychainService, account: Self.safeStorage.keychainAccount,
                                                  secret: sourceSecret, trustedApps: arcApp.map { [$0] } ?? [])
         } catch {
             log.log("import failed after moving profiles (\(error)); restoring")
-            try? restore(record)
+            do {
+                if let earlierImport {
+                    try putBack(earlierImport: earlierImport, from: discard)
+                } else {
+                    try putBack(record)
+                }
+            } catch let restoreError {
+                log.log("putting the earlier Arc profile back failed: \(restoreError)")
+                throw ImportError.restoreFailed("\(restoreError)")
+            }
             try? fm.removeItem(at: discard)
             throw error
         }
         log.log("\"Arc Safe Storage\" \(keychain.rawValue) with the \(snapshot.source.displayName) key")
+        record.keychainReplaced = true
         record.state = .imported
         try record.save(to: paths.record)
         try? fm.removeItem(at: discard)
         return Result(record: record, keychain: keychain, itemCount: output.itemCount, copiedProfile: copiedProfile, skipped: skipped)
     }
 
-    /// Puts the profile recorded as aside back in place and forgets the import.
-    public func restore(_ record: ImportRecord) throws {
+    /// Puts the profile recorded as aside back in place and forgets the
+    /// import. Returns true when "Arc Safe Storage" may already hold the
+    /// source browser's secret, so logins and cookies saved in the restored
+    /// profile no longer decrypt.
+    @discardableResult
+    public func restore(_ record: ImportRecord) throws -> Bool {
+        try ensureArcQuit()
+        try putBack(record)
+        return record.keychainReplaced == true
+    }
+
+    private func ensureArcQuit() throws {
+        let running = processes.running(app: Self.appBundleName)
+        guard running.isEmpty else { throw ImportError.targetRunning(running.joined(separator: ", ")) }
+    }
+
+    /// A failed re-import puts back the earlier import it replaced, not the
+    /// original Arc profile, so the profile is as it was before this run.
+    private func putBack(earlierImport: ImportRecord, from discard: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: paths.profile.path) {
+            let failed = paths.support.appendingPathComponent("import-failed.\(UUID().uuidString)")
+            try move(paths.profile, to: failed)
+            try? fm.removeItem(at: failed)
+        }
+        try move(discard, to: paths.profile)
+        try earlierImport.save(to: paths.record)
+        log.log("put the earlier import back")
+    }
+
+    private func putBack(_ record: ImportRecord) throws {
         let fm = FileManager.default
         if let aside = record.aside, fm.fileExists(atPath: aside) {
             if fm.fileExists(atPath: paths.profile.path) {
@@ -151,6 +214,9 @@ public final class ArcWriter {
         } else if record.aside == nil, record.state == .placing, fm.fileExists(atPath: paths.profile.path) {
             try? fm.removeItem(at: paths.profile)
             log.log("removed the partly imported Arc profile")
+        }
+        if record.keychainReplaced == true {
+            log.log("\"Arc Safe Storage\" may hold the \(record.source) key, so logins and cookies saved in the restored profile may not decrypt")
         }
         try? fm.removeItem(at: paths.record)
     }

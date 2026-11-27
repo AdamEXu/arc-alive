@@ -13,6 +13,8 @@ public enum ImportError: Error, CustomStringConvertible, Equatable {
     case invalidSource(String)
     case validation(String)
     case fileSystem(String)
+    case restoreFailed(String)
+    case busy(String)
     case usage(String)
 
     public var description: String {
@@ -29,6 +31,8 @@ public enum ImportError: Error, CustomStringConvertible, Equatable {
         case .invalidSource(let m): return "unexpected source data: \(m)"
         case .validation(let m): return "validation failed: \(m)"
         case .fileSystem(let m): return "file system: \(m)"
+        case .restoreFailed(let m): return "the earlier Arc profile could not be put back yet: \(m)"
+        case .busy(let m): return m
         case .usage(let m): return m
         }
     }
@@ -40,6 +44,7 @@ public enum ImportError: Error, CustomStringConvertible, Equatable {
         case .sourceRunning, .targetRunning: return 3
         case .keychainDenied: return 4
         case .sourceMissing, .labelKeyNotFound, .wrongKey, .invalidSource: return 5
+        case .restoreFailed: return 6
         default: return 1
         }
     }

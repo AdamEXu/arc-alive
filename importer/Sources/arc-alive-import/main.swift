@@ -7,6 +7,7 @@ let usage = """
 usage: arc-alive-import detect [--home DIR]
        arc-alive-import dia [--home DIR] [--log-file FILE] [--arc-app APP] [--dia-app APP]
        arc-alive-import restore [--home DIR] [--log-file FILE]
+       arc-alive-import recover [--home DIR] [--log-file FILE]
        arc-alive-import status [--home DIR]
 """
 
@@ -87,15 +88,28 @@ func run() -> Int32 {
         print(String(decoding: data, as: UTF8.self))
         return 0
 
-    case "restore":
+    case "restore", "recover":
         guard let record = ImportRecord.load(from: paths.record) else {
             log.log("nothing to restore")
             return 0
         }
+        if arguments.command == "recover", record.state != .placing { return 0 }
         do {
-            let writer = ArcWriter(paths: paths, secrets: NoSecrets(), processes: SystemProcessChecker(), log: log, arcApp: nil)
-            try writer.restore(record)
+            let lock = try ImportLock(support: paths.support)
+            defer { lock.release() }
+            let processes: ProcessChecker = arguments.skipProcessCheck ? NoProcessChecker() : SystemProcessChecker()
+            let writer = ArcWriter(paths: paths, secrets: NoSecrets(), processes: processes, log: log, arcApp: nil)
+            let hadAside = record.aside.map { FileManager.default.fileExists(atPath: $0) } ?? false
+            let keychainChanged = try writer.restore(record)
+            if hadAside {
+                print(keychainChanged
+                      ? "Your earlier Arc data is back, but its saved passwords and sign-ins may not work: Arc's keychain item now holds the key of the browser you imported from."
+                      : "Your earlier Arc data is back.")
+            }
             return 0
+        } catch let error as ImportError {
+            log.log("restore failed: \(error)")
+            return error.exitCode
         } catch {
             log.log("restore failed: \(error)")
             return 1
@@ -104,6 +118,9 @@ func run() -> Int32 {
     case "dia":
         do {
             try FileManager.default.createDirectory(at: paths.support, withIntermediateDirectories: true)
+            let lock = try ImportLock(support: paths.support)
+            defer { lock.release() }
+            ArcWriter.removeStaleWorkFolders(paths: paths, except: nil, log: log)
             var template = Array(paths.support.appendingPathComponent("import.XXXXXX").path.utf8CString)
             guard mkdtemp(&template) != nil else { throw ImportError.fileSystem("cannot create a work folder in \(paths.support.path)") }
             let workURL = URL(fileURLWithPath: String(cString: template))

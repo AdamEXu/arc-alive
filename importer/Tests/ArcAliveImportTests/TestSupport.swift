@@ -27,6 +27,7 @@ final class TempDirectory {
 final class MemorySecrets: SecretStore {
     var items: [String: Data] = [:]
     var failReplace = false
+    var beforeReplace: (() -> Void)?
 
     func readSecret(service: String, account: String) throws -> Data {
         guard let data = items["\(service)/\(account)"] else { throw ImportError.sourceMissing(service) }
@@ -34,6 +35,7 @@ final class MemorySecrets: SecretStore {
     }
 
     func replaceSecret(service: String, account: String, secret: Data, trustedApps: [String]) throws -> SecretReplacement {
+        beforeReplace?()
         if failReplace { throw ImportError.keychainDenied(service) }
         let key = "\(service)/\(account)"
         let existed = items[key] != nil

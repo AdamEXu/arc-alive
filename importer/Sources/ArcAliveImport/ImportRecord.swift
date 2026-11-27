@@ -20,20 +20,26 @@ public struct ImportRecord: Codable, Equatable {
     public var profile: String
     public var spaceIDs: [String]
     public var importedAt: String
+    /// Set before "Arc Safe Storage" is changed: from then on, logins and
+    /// cookies saved in the aside profile may no longer decrypt.
+    public var keychainReplaced: Bool?
 
     enum CodingKeys: String, CodingKey {
         case version, source, state, aside, profile
         case spaceIDs = "space_ids"
         case importedAt = "imported_at"
+        case keychainReplaced = "keychain_replaced"
     }
 
-    public init(source: String, state: State, aside: String?, profile: String, spaceIDs: [String], importedAt: String) {
+    public init(source: String, state: State, aside: String?, profile: String, spaceIDs: [String], importedAt: String,
+                keychainReplaced: Bool? = nil) {
         self.source = source
         self.state = state
         self.aside = aside
         self.profile = profile
         self.spaceIDs = spaceIDs
         self.importedAt = importedAt
+        self.keychainReplaced = keychainReplaced
     }
 
     public static func load(from url: URL) -> ImportRecord? {
@@ -46,4 +52,29 @@ public struct ImportRecord: Codable, Equatable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try encoder.encode(self).write(to: url, options: .atomic)
     }
+}
+
+/// Held for a whole importer run, so a second run cannot touch the same
+/// profiles, and so any `import.*` work folder found meanwhile is a leftover.
+public final class ImportLock {
+    public static let fileName = "import-run.lock"
+    private var descriptor: Int32
+
+    public init(support: URL) throws {
+        let path = support.appendingPathComponent(Self.fileName).path
+        descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard descriptor >= 0 else { throw ImportError.fileSystem("cannot open \(path): \(String(cString: strerror(errno)))") }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            close(descriptor)
+            descriptor = -1
+            throw ImportError.busy("another arc-alive-import is running")
+        }
+    }
+
+    public func release() {
+        if descriptor >= 0 { close(descriptor) }
+        descriptor = -1
+    }
+
+    deinit { release() }
 }

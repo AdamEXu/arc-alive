@@ -278,6 +278,102 @@ struct ArcWriterTests {
         #expect(!FileManager.default.fileExists(atPath: f.paths.record.path))
     }
 
+    @Test func restoreAndRecoveryRefuseWhileArcRuns() throws {
+        let f = try Fixture()
+        _ = try f.writer().write(try f.snapshot(), sourceSecret: Fake.safeStorageSecret, workDirectory: try f.work())
+        var record = try #require(ImportRecord.load(from: f.paths.record))
+        f.processes.running[ArcWriter.appBundleName] = ["/Applications/Arc.app/Contents/MacOS/Arc"]
+        #expect(throws: ImportError.self) { try f.writer().restore(record) }
+        record.state = .placing
+        try record.save(to: f.paths.record)
+        #expect(throws: ImportError.self) { try f.writer().recoverInterrupted() }
+        #expect(FileManager.default.fileExists(atPath: f.paths.profile.appendingPathComponent("User Data/Default/Bookmarks").path))
+        #expect(FileManager.default.fileExists(atPath: try #require(record.aside)))
+    }
+
+    @Test func restoreAfterImportWarnsAboutTheKeychain() throws {
+        let f = try Fixture()
+        let result = try f.writer().write(try f.snapshot(), sourceSecret: Fake.safeStorageSecret, workDirectory: try f.work())
+        #expect(result.record.keychainReplaced == true)
+        let record = try #require(ImportRecord.load(from: f.paths.record))
+        #expect(try f.writer().restore(record))
+        #expect(try String(contentsOf: f.paths.profile.appendingPathComponent("User Data/Default/Cookies"), encoding: .utf8) == "old cookies")
+    }
+
+    @Test func failedReimportKeepsTheEarlierImport() throws {
+        let f = try Fixture()
+        let first = try f.writer().write(try f.snapshot(), sourceSecret: Fake.safeStorageSecret, workDirectory: try f.work())
+        let sidebar = try String(contentsOf: f.paths.profile.appendingPathComponent("StorableSidebar.json"), encoding: .utf8)
+        f.secrets.failReplace = true
+        #expect(throws: ImportError.self) {
+            _ = try f.writer().write(try f.snapshot(), sourceSecret: Fake.safeStorageSecret, workDirectory: try f.work())
+        }
+        #expect(try String(contentsOf: f.paths.profile.appendingPathComponent("StorableSidebar.json"), encoding: .utf8) == sidebar)
+        let record = try #require(ImportRecord.load(from: f.paths.record))
+        #expect(record == first.record)
+        #expect(try String(contentsOf: URL(fileURLWithPath: try #require(record.aside)).appendingPathComponent("User Data/Default/Cookies"), encoding: .utf8) == "old cookies")
+    }
+
+    @Test func unrestorableFailureKeepsTheRecordForRecovery() throws {
+        let f = try Fixture()
+        let support = f.paths.support.path
+        f.secrets.failReplace = true
+        f.secrets.beforeReplace = { _ = chmod(support, 0o500) }
+        defer { _ = chmod(support, 0o700) }
+        let work = try f.work()
+        var caught: ImportError?
+        do {
+            _ = try f.writer().write(try f.snapshot(), sourceSecret: Fake.safeStorageSecret, workDirectory: work)
+        } catch let error as ImportError {
+            caught = error
+        }
+        guard case .restoreFailed = caught else {
+            Issue.record("expected restoreFailed, got \(String(describing: caught))")
+            return
+        }
+        #expect(caught?.exitCode == 6)
+        _ = chmod(support, 0o700)
+        let record = try #require(ImportRecord.load(from: f.paths.record))
+        #expect(record.state == .placing)
+        #expect(try f.writer().recoverInterrupted())
+        #expect(try String(contentsOf: f.paths.profile.appendingPathComponent("User Data/Default/Cookies"), encoding: .utf8) == "old cookies")
+    }
+
+    @Test func staleWorkFoldersAreRemoved() throws {
+        let f = try Fixture()
+        let fm = FileManager.default
+        let stale = f.paths.support.appendingPathComponent("import.AbC123")
+        let current = f.paths.support.appendingPathComponent("import.Cur123")
+        let target = f.dir.url.appendingPathComponent("elsewhere")
+        try fm.createDirectory(at: stale.appendingPathComponent("Arc/User Data"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: current, withIntermediateDirectories: true)
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: f.paths.support.appendingPathComponent("import.link"), withDestinationURL: target)
+        fm.createFile(atPath: f.paths.support.appendingPathComponent("import-run.lock").path, contents: Data())
+        ArcWriter.removeStaleWorkFolders(paths: f.paths, except: current, log: ImportLog(path: nil))
+        #expect(!fm.fileExists(atPath: stale.path))
+        #expect(fm.fileExists(atPath: current.path))
+        #expect(fm.fileExists(atPath: target.path))
+        #expect(fm.fileExists(atPath: f.paths.support.appendingPathComponent("import-run.lock").path))
+        #expect(fm.fileExists(atPath: f.paths.support.appendingPathComponent("local-user.json").path))
+    }
+
+    @Test func secondRunIsLockedOut() throws {
+        let f = try Fixture()
+        let lock = try ImportLock(support: f.paths.support)
+        #expect(throws: ImportError.busy("another arc-alive-import is running")) { _ = try ImportLock(support: f.paths.support) }
+        lock.release()
+        _ = try ImportLock(support: f.paths.support)
+    }
+
+    @Test func emptySourceStillGetsOneSpace() throws {
+        let f = try Fixture()
+        var snapshot = try f.snapshot()
+        snapshot.profiles[0].workspaces = []
+        let result = try f.writer().write(snapshot, sourceSecret: Fake.safeStorageSecret, workDirectory: try f.work())
+        #expect(result.record.spaceIDs.count == 1)
+    }
+
     @Test func freshArcProfileHasNoAside() throws {
         let f = try Fixture()
         try FileManager.default.removeItem(at: f.paths.profile)
