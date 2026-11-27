@@ -1,0 +1,120 @@
+name: publish-pages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - docs/update/**
+      - docs/release-notes/**
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: arc-alive-pages
+  cancel-in-progress: false
+
+jobs:
+  verify-and-publish:
+    if: github.event_name != 'schedule'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+
+      - name: Build the release verifier
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+          swift build -c release --package-path updater --build-path updater/.build --product arc-alive-release
+          bin_path="$(swift build -c release --package-path updater --build-path updater/.build --show-bin-path)/arc-alive-release"
+          echo "RELEASE_TOOL=$bin_path" >> "$GITHUB_ENV"
+
+      - name: Check out the currently published pages tree
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin pages >/dev/null 2>&1; then
+            git fetch --no-tags origin refs/heads/pages:refs/remotes/origin/pages
+            git worktree add --detach "$RUNNER_TEMP/published-pages" refs/remotes/origin/pages >/dev/null
+            echo "PUBLISHED_PAGES=$RUNNER_TEMP/published-pages" >> "$GITHUB_ENV"
+          else
+            echo "PUBLISHED_PAGES=" >> "$GITHUB_ENV"
+          fi
+
+      - name: Verify signed metadata, notes and release assets
+        run: |
+          set -euo pipefail
+          args=(--docs docs --release-tool "$RELEASE_TOOL")
+          if [ -n "${PUBLISHED_PAGES:-}" ]; then
+            args+=(--previous-docs "$PUBLISHED_PAGES")
+          fi
+          python3 scripts/verify-docs.py "${args[@]}"
+
+      - name: Publish the exact docs tree to the pages branch
+        run: python3 scripts/publish-pages.py --push
+
+  expiry-scan:
+    if: github.event_name == 'schedule'
+    runs-on: macos-15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+
+      - name: Build the release verifier
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+          swift build -c release --package-path updater --build-path updater/.build --product arc-alive-release
+          bin_path="$(swift build -c release --package-path updater --build-path updater/.build --show-bin-path)/arc-alive-release"
+          echo "RELEASE_TOOL=$bin_path" >> "$GITHUB_ENV"
+
+      - name: Check out the published pages tree
+        id: pages
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin pages >/dev/null 2>&1; then
+            git fetch --no-tags origin refs/heads/pages:refs/remotes/origin/pages
+            git worktree add --detach "$RUNNER_TEMP/published-pages" refs/remotes/origin/pages >/dev/null
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "path=$RUNNER_TEMP/published-pages" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Scan manifest and delegation expiry
+        if: steps.pages.outputs.exists == 'true'
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-docs.py --docs "${{ steps.pages.outputs.path }}" --release-tool "$RELEASE_TOOL" --expiry-scan --skip-assets > scan.json
+          python3 - <<'PY'
+          import json
+          scan = json.load(open("scan.json"))
+          reminders = scan.get("reminders", [])
+          if reminders:
+              lines = ["The published Arc Alive signing material is approaching expiry.", ""]
+              for item in reminders:
+                  lines.append(f"- {item['channel']}: manifest expires {item['manifest_expires']} ({item['manifest_days_remaining']} days), delegation expires {item['delegation_expires']} ({item['delegation_days_remaining']} days)")
+              lines.extend(["", "Renew the delegation or manifest before clients reach the expiry date."])
+              open("expiry-issue.md", "w").write("\n".join(lines) + "\n")
+          PY
+
+      - name: Open or update one expiry reminder issue
+        if: steps.pages.outputs.exists == 'true'
+        run: |
+          set -euo pipefail
+          [ -f expiry-issue.md ] || exit 0
+          issue_number="$(gh issue list --state open --search 'in:title "Arc Alive signing expiry"' --json number --jq '.[0].number // empty' | head -n 1)"
+          if [ -n "$issue_number" ]; then
+            gh issue comment "$issue_number" --body-file expiry-issue.md
+          else
+            gh issue create --title "Arc Alive signing expiry" --body-file expiry-issue.md
+          fi

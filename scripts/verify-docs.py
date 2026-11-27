@@ -410,8 +410,11 @@ def verify_docs(args):
         })
         all_payloads.append((channel, payload))
 
-    asset_summary = check_assets(payload, args.asset_root.resolve() if args.asset_root else None, now) if len(all_payloads) == 1 else None
-    if asset_summary is None:
+    if args.skip_assets:
+        asset_summary = {"skipped": True, "large_asset_hash_rule": "not checked during expiry scan"}
+    else:
+        asset_summary = check_assets(payload, args.asset_root.resolve() if args.asset_root else None, now) if len(all_payloads) == 1 else None
+    if not args.skip_assets and asset_summary is None:
         combined = {"head_checked_urls": 0, "sha256_checked_assets": 0, "rollback_assets_outside_hash_sample": 0}
         for channel, channel_payload in all_payloads:
             summary = check_assets(channel_payload, args.asset_root.resolve() if args.asset_root else None, now)
@@ -444,6 +447,7 @@ def main(argv=None):
     parser.add_argument("--root-public-key", action="append", default=[])
     parser.add_argument("--asset-root", type=Path)
     parser.add_argument("--expiry-scan", action="store_true")
+    parser.add_argument("--skip-assets", action="store_true")
     parser.add_argument("--now")
     args = parser.parse_args(argv)
     if args.now:

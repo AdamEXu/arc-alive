@@ -1,0 +1,54 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  swift:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Run Swift tests without changing the keychain search list
+        run: updater/scripts/test-updater.sh
+
+  release-binary:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Build and scan the release update helper
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+          swift build -c release --package-path updater --build-path updater/.build --product arc-alive-update
+          bin_path="$(swift build -c release --package-path updater --build-path updater/.build --show-bin-path)/arc-alive-update"
+          updater/scripts/check-release-binary.sh "$bin_path"
+
+  updategate:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: tests/test-updategate.sh
+
+  shell-format:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Ensure Python cryptography is available
+        run: |
+          python3 -c 'import cryptography' 2>/dev/null || python3 -m pip install --user cryptography==46.0.3
+      - run: tests/test-shell-format.sh
+
+  shellcheck:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Install shellcheck if needed
+        run: command -v shellcheck >/dev/null 2>&1 || brew install shellcheck
+      - name: Run shellcheck
+        run: |
+          set -euo pipefail
+          git ls-files -z '*.sh' '*.command' | xargs -0 shellcheck -x --exclude=SC1091,SC2012,SC2015,SC2034,SC2088
