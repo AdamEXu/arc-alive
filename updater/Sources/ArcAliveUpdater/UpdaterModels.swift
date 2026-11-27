@@ -119,6 +119,12 @@ public struct AssetPin: Codable, Equatable, Sendable {
         signerCertificateSHA1 = asset.signer.certificateSHA1
     }
 
+    func pinsSameContent(as other: AssetPin) -> Bool {
+        format == other.format && size == other.size && sha256 == other.sha256 &&
+            unpackedSize == other.unpackedSize && treeSHA256 == other.treeSHA256 &&
+            signerKind == other.signerKind && signerCertificateSHA1 == other.signerCertificateSHA1
+    }
+
     enum CodingKeys: String, CodingKey {
         case urls
         case format
@@ -333,8 +339,17 @@ public enum UpdaterError: Error, CustomStringConvertible {
     case verificationFailed(String)
     case storeNotInitialized(String)
     case manifestUnavailable(String)
+    case manifestExpired(String)
+    case offline(String)
+    case downloadFailed(String)
+    case notOwner(String)
     case commandUnavailable(String)
     case cancelled
+
+    var isOutOfSpace: Bool {
+        if case .notEnoughDiskSpace = self { return true }
+        return false
+    }
 
     public var description: String {
         switch self {
@@ -357,6 +372,10 @@ public enum UpdaterError: Error, CustomStringConvertible {
         case .verificationFailed(let detail): "verification failed: \(detail)"
         case .storeNotInitialized(let path): "store is not initialized at \(path)"
         case .manifestUnavailable(let detail): "no usable manifest: \(detail)"
+        case .manifestExpired(let detail): "manifest expired: \(detail)"
+        case .offline(let detail): "offline: \(detail)"
+        case .downloadFailed(let detail): "download failed: \(detail)"
+        case .notOwner(let detail): "store is not owned by this user: \(detail)"
         case .commandUnavailable(let command): "command is not implemented in U4: \(command)"
         case .cancelled: "cancelled"
         }

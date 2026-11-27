@@ -38,7 +38,7 @@ public enum AtomicFileWriter {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         let path = temporary.path
-        let descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode)
+        let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
         guard descriptor >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
@@ -59,7 +59,7 @@ public enum AtomicFileWriter {
                 written += count
             }
         }
-        if fsync(descriptor) != 0 {
+        if fchmod(descriptor, mode) != 0 || fsync(descriptor) != 0 {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         if rename(path, url.path) != 0 {
@@ -78,14 +78,78 @@ public enum AtomicFileWriter {
     }
 }
 
+public enum StoreValidator {
+    public static let directoryMode: mode_t = 0o755
+
+    public static func validate(layout: StoreLayout, uid: uid_t = getuid()) throws {
+        try validateParent(of: layout.root, uid: uid)
+        try requireOwnedDirectory(layout.root, uid: uid, required: true)
+        for directory in [layout.stagingDirectory, layout.generationsDirectory, layout.enginesDirectory, layout.runtimesDirectory] {
+            try requireOwnedDirectory(directory, uid: uid, required: false)
+        }
+    }
+
+    public static func createDirectory(_ url: URL, mode: mode_t = directoryMode) throws {
+        var status = stat()
+        if lstat(url.path, &status) == 0 {
+            guard status.st_mode & S_IFMT == S_IFDIR else {
+                throw UpdaterError.invalidStore("\(url.path) is not a directory")
+            }
+            return
+        }
+        guard errno == ENOENT else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        if mkdir(url.path, mode) != 0, errno != EEXIST {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard chmod(url.path, mode) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    private static func validateParent(of root: URL, uid: uid_t) throws {
+        let parent = root.deletingLastPathComponent()
+        var status = stat()
+        guard stat(parent.path, &status) == 0 else {
+            throw UpdaterError.storeNotInitialized(root.path)
+        }
+        let writableByOthers = status.st_mode & (S_IWGRP | S_IWOTH) != 0
+        let sticky = status.st_mode & S_ISVTX != 0
+        guard status.st_uid == 0 || status.st_uid == uid else {
+            throw UpdaterError.invalidStore("\(parent.path) is owned by uid \(status.st_uid)")
+        }
+        guard !writableByOthers || sticky else {
+            throw UpdaterError.invalidStore("\(parent.path) lets other users rename the store")
+        }
+    }
+
+    private static func requireOwnedDirectory(_ url: URL, uid: uid_t, required: Bool) throws {
+        var status = stat()
+        guard lstat(url.path, &status) == 0 else {
+            if errno == ENOENT, !required { return }
+            throw UpdaterError.storeNotInitialized(url.path)
+        }
+        guard status.st_mode & S_IFMT == S_IFDIR else {
+            throw UpdaterError.invalidStore("\(url.path) is not a real directory")
+        }
+        guard status.st_uid == uid else {
+            throw UpdaterError.notOwner("\(url.path) is owned by uid \(status.st_uid), current uid is \(uid)")
+        }
+        guard status.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
+            throw UpdaterError.invalidStore("\(url.path) is writable by other users")
+        }
+    }
+}
+
 public final class UpdateLock {
     private let descriptor: Int32
     private let path: String
 
     public init(layout: StoreLayout) throws {
-        try FileManager.default.createDirectory(at: layout.stagingDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try StoreValidator.createDirectory(layout.stagingDirectory, mode: 0o700)
         path = layout.updateLockFile.path
-        descriptor = open(path, O_RDWR | O_CREAT, 0o600)
+        descriptor = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }

@@ -89,15 +89,42 @@ public struct HTTPClient: Sendable {
 
     public func fetchManifest(urls: [String], cacheFile: URL?, channel: String) async throws -> FetchedData {
         var failures: [String] = []
+        var allOffline = !urls.isEmpty
         for string in urls {
             do {
                 let url = try Self.validatedURL(string, allowInsecureLocalhost: options.allowInsecureLocalhost)
                 return try await fetchManifestOnce(url: url, cacheFile: cacheFile, channel: channel)
+            } catch UpdaterError.cancelled {
+                throw UpdaterError.cancelled
             } catch {
                 failures.append("\(string): \(error)")
+                allOffline = allOffline && Self.isOfflineError(error)
             }
         }
-        throw UpdaterError.manifestUnavailable(failures.joined(separator: "; "))
+        let detail = failures.joined(separator: "; ")
+        throw allOffline ? UpdaterError.offline(detail) : UpdaterError.manifestUnavailable(detail)
+    }
+
+    static func isOfflineError(_ error: Error) -> Bool {
+        if case UpdaterError.offline = error { return true }
+        let nsError = error as NSError
+        guard nsError.domain == NSURLErrorDomain else { return false }
+        switch nsError.code {
+        case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost,
+             NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed, NSURLErrorTimedOut,
+             NSURLErrorInternationalRoamingOff, NSURLErrorDataNotAllowed:
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func isOutOfSpaceError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSPOSIXErrorDomain, nsError.code == Int(ENOSPC) || nsError.code == Int(EDQUOT) { return true }
+        if nsError.domain == NSCocoaErrorDomain, nsError.code == NSFileWriteOutOfSpaceError { return true }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error { return isOutOfSpaceError(underlying) }
+        return false
     }
 
     private func fetchManifestOnce(url: URL, cacheFile: URL?, channel: String) async throws -> FetchedData {
@@ -111,7 +138,7 @@ public struct HTTPClient: Sendable {
         var lastError: Error?
         for attempt in 0...options.retryDelays.count {
             do {
-                let (data, response) = try await dataTask(request)
+                let (data, response) = try await dataTask(request, maximumBytes: Self.maximumManifestBytes)
                 guard let http = response as? HTTPURLResponse else {
                     throw UpdaterError.unexpectedHTTPResponse("response is not HTTP")
                 }
@@ -120,9 +147,6 @@ public struct HTTPClient: Sendable {
                 }
                 guard http.statusCode == 200 else {
                     throw UpdaterError.httpStatus(url.absoluteString, http.statusCode)
-                }
-                guard data.count <= 4 * 1024 * 1024 else {
-                    throw UpdaterError.unexpectedHTTPResponse("manifest exceeds 4 MiB")
                 }
                 let etag = http.value(forHTTPHeaderField: "ETag")
                 return FetchedData(url: url, data: data, etag: etag, notModified: false)
@@ -137,6 +161,8 @@ public struct HTTPClient: Sendable {
         }
         throw lastError ?? UpdaterError.manifestUnavailable(url.absoluteString)
     }
+
+    static let maximumManifestBytes = 4 * 1024 * 1024
 
     public func downloadAsset(pin: AssetPin, partFile: URL, progress: ((UInt64) -> Void)? = nil) async throws {
         guard pin.format == AssetFormatWire.zip else {
@@ -158,6 +184,7 @@ public struct HTTPClient: Sendable {
 
         var failures: [String] = []
         var pinnedContentFailure: Error?
+        var allOffline = !pin.urls.isEmpty
         for urlString in pin.urls {
             do {
                 if options.isCancelled() { throw UpdaterError.cancelled }
@@ -180,8 +207,11 @@ public struct HTTPClient: Sendable {
                 return
             } catch UpdaterError.cancelled {
                 throw UpdaterError.cancelled
+            } catch let error as UpdaterError where error.isOutOfSpace {
+                throw error
             } catch {
                 failures.append("\(urlString): \(error)")
+                allOffline = allOffline && Self.isOfflineError(error)
                 if let updaterError = error as? UpdaterError {
                     switch updaterError {
                     case .sha256Mismatch, .downloadSizeMismatch:
@@ -196,7 +226,8 @@ public struct HTTPClient: Sendable {
         if let pinnedContentFailure {
             throw pinnedContentFailure
         }
-        throw UpdaterError.manifestUnavailable(failures.joined(separator: "; "))
+        let detail = failures.joined(separator: "; ")
+        throw allOffline ? UpdaterError.offline(detail) : UpdaterError.downloadFailed(detail)
     }
 
     private func downloadRangeWithRetries(url: URL, partFile: URL, offset initialOffset: UInt64, expectedSize: UInt64, progress: ((UInt64) -> Void)?) async throws -> UInt64 {
@@ -206,6 +237,7 @@ public struct HTTPClient: Sendable {
             do {
                 return try await downloadRangeOnce(url: url, partFile: partFile, offset: offset, expectedSize: expectedSize, progress: progress)
             } catch let error as UpdaterError {
+                if error.isOutOfSpace { throw error }
                 if case .httpStatus(_, 416) = error, offset == expectedSize {
                     return offset
                 }
@@ -223,6 +255,7 @@ public struct HTTPClient: Sendable {
                 if !shouldRetry(error) { break }
             } catch {
                 lastError = error
+                if !shouldRetry(error) { break }
             }
             if FileManager.default.fileExists(atPath: partFile.path) {
                 offset = (try? FileUtilities.fileSize(at: partFile)) ?? offset
@@ -282,7 +315,7 @@ public struct HTTPClient: Sendable {
         }
     }
 
-    private func dataTask(_ request: URLRequest) async throws -> (Data, URLResponse) {
+    private func dataTask(_ request: URLRequest, maximumBytes: Int) async throws -> (Data, URLResponse) {
         if options.isCancelled() { throw UpdaterError.cancelled }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = options.requestTimeout
@@ -294,7 +327,28 @@ public struct HTTPClient: Sendable {
         defer { session.finishTasksAndInvalidate() }
         return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
             group.addTask {
-                try await session.data(for: request)
+                let (bytes, response) = try await session.bytes(for: request)
+                if response.expectedContentLength > Int64(maximumBytes) {
+                    throw UpdaterError.unexpectedHTTPResponse("response exceeds \(maximumBytes) bytes")
+                }
+                var data = Data()
+                var chunk = [UInt8]()
+                chunk.reserveCapacity(64 * 1024)
+                for try await byte in bytes {
+                    chunk.append(byte)
+                    if chunk.count == 64 * 1024 {
+                        data.append(contentsOf: chunk)
+                        chunk.removeAll(keepingCapacity: true)
+                        if data.count > maximumBytes {
+                            throw UpdaterError.unexpectedHTTPResponse("response exceeds \(maximumBytes) bytes")
+                        }
+                    }
+                }
+                data.append(contentsOf: chunk)
+                if data.count > maximumBytes {
+                    throw UpdaterError.unexpectedHTTPResponse("response exceeds \(maximumBytes) bytes")
+                }
+                return (data, response)
             }
             group.addTask {
                 while !Task.isCancelled {
@@ -481,7 +535,11 @@ final class StreamingDownloadDelegate: RedirectValidationDelegate, URLSessionDat
             bytesThisResponse += UInt64(data.count)
             progress?(startingOffset + bytesThisResponse)
         } catch {
-            failure = error
+            if HTTPClient.isOutOfSpaceError(error) {
+                failure = UpdaterError.notEnoughDiskSpace(required: expectedSize - startingOffset - bytesThisResponse, available: 0)
+            } else {
+                failure = error
+            }
             dataTask.cancel()
         }
     }

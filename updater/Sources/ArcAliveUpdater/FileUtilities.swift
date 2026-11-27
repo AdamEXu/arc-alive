@@ -26,7 +26,7 @@ public enum FileUtilities {
         guard let enumerator = FileManager.default.enumerator(
             at: url,
             includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
+            options: []
         ) else { return 0 }
         var total: UInt64 = 0
         for case let item as URL in enumerator {
@@ -52,9 +52,92 @@ public enum FileUtilities {
     }
 
     public static func removeItemIfExists(at url: URL) throws {
-        if FileManager.default.fileExists(atPath: url.path) {
+        var status = stat()
+        if lstat(url.path, &status) == 0 {
             try FileManager.default.removeItem(at: url)
         }
+    }
+
+    public static func extractZip(_ archive: URL, into directory: URL) throws {
+        _ = try ProcessRunner.requireSuccess(
+            URL(fileURLWithPath: "/usr/bin/ditto"),
+            arguments: ["-x", "-k", "--noqtn", "--noacl", archive.path, directory.path]
+        )
+        try sanitizeExtractedTree(at: directory)
+    }
+
+    public static func sanitizeExtractedTree(at root: URL) throws {
+        let rootPath = root.standardizedFileURL.path
+        guard let enumerator = FileManager.default.enumerator(atPath: rootPath) else {
+            throw UpdaterError.verificationFailed("cannot enumerate \(rootPath)")
+        }
+        var entries: [String] = []
+        while let relative = enumerator.nextObject() as? String {
+            entries.append(relative)
+        }
+        try normalizePermissions(path: rootPath, relative: nil)
+        for relative in entries {
+            try normalizePermissions(path: rootPath + "/" + relative, relative: relative)
+        }
+    }
+
+    private static func normalizePermissions(path: String, relative: String?) throws {
+        var status = stat()
+        guard lstat(path, &status) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        try removeExtendedAttributes(path: path)
+        switch status.st_mode & S_IFMT {
+        case S_IFDIR:
+            guard chmod(path, 0o755) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        case S_IFREG:
+            let mode: mode_t = status.st_mode & 0o111 != 0 ? 0o755 : 0o644
+            guard chmod(path, mode) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        case S_IFLNK:
+            let target = try FileManager.default.destinationOfSymbolicLink(atPath: path)
+            guard let relative, symlinkStaysInside(linkPath: relative, target: target) else {
+                throw UpdaterError.verificationFailed("archive symlink \(relative ?? path) points outside the archive: \(target)")
+            }
+        default:
+            throw UpdaterError.verificationFailed("archive contains a special file: \(relative ?? path)")
+        }
+    }
+
+    private static func removeExtendedAttributes(path: String) throws {
+        let size = listxattr(path, nil, 0, XATTR_NOFOLLOW)
+        guard size > 0 else {
+            if size < 0, errno != ENOTSUP { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            return
+        }
+        var buffer = [CChar](repeating: 0, count: size)
+        let read = listxattr(path, &buffer, size, XATTR_NOFOLLOW)
+        guard read >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var names: [String] = []
+        var start = 0
+        for index in 0..<read where buffer[index] == 0 {
+            names.append(String(decoding: buffer[start..<index].map { UInt8(bitPattern: $0) }, as: UTF8.self))
+            start = index + 1
+        }
+        for name in names where removexattr(path, name, XATTR_NOFOLLOW) != 0 && errno != ENOATTR && errno != EPERM {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    static func symlinkStaysInside(linkPath: String, target: String) -> Bool {
+        guard !target.isEmpty, !target.hasPrefix("/") else { return false }
+        var components = linkPath.split(separator: "/").dropLast().map(String.init)
+        for component in target.split(separator: "/", omittingEmptySubsequences: true) {
+            switch component {
+            case ".":
+                continue
+            case "..":
+                guard !components.isEmpty else { return false }
+                components.removeLast()
+            default:
+                components.append(String(component))
+            }
+        }
+        return true
     }
 
     public static func replaceSymlink(at url: URL, target: String) throws {
