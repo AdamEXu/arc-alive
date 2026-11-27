@@ -100,7 +100,7 @@ scripts/make-engine-asset.sh \
 
 Outputs:
 
-- `engine-<serial>.zip`
+- `ArcCore-<name>-<architectures>.zip` unless `--asset-name` overrides it
 - `engine.json`
 
 `--same-profile-as` may be repeated when a previous engine uses the same profile layout. Architecture values are `arm64` and `x86_64`. Comma-separated lists also work for `--arch`, `--shell-format`, `--arc-build`, and `--same-profile-as`.
@@ -131,7 +131,7 @@ scripts/make-runtime.sh \
 
 Outputs:
 
-- `runtime-<serial>.zip`
+- `ArcAliveRuntime-<version>-<serial>.zip` unless `--asset-name` overrides it
 - `runtime.json`
 
 The command refuses a helper containing `--allow-insecure-localhost`, `--test-skip-`, `--test-root-keys`, `--check-engine-script`, `--arc-binary`, or `ARC_ALIVE_UPDATE_TEST_FAST`. It also refuses a helper that does not contain both supplied production root public keys.
@@ -158,7 +158,7 @@ Create a small JSON file such as `release-description.json`:
     {
       "metadata": "engine.json",
       "urls": [
-        "https://github.com/AdamEXu/arc-keepalive/releases/download/engine-2026112601/engine-2026112601.zip"
+        "https://github.com/AdamEXu/arc-keepalive/releases/download/engine-2026112601/ArcCore-159.0.8154.34-r2-arm64.zip"
       ]
     }
   ],
@@ -166,7 +166,7 @@ Create a small JSON file such as `release-description.json`:
     {
       "metadata": "runtime.json",
       "urls": [
-        "https://github.com/AdamEXu/arc-keepalive/releases/download/runtime-14/runtime-14.zip"
+        "https://github.com/AdamEXu/arc-keepalive/releases/download/runtime-14/ArcAliveRuntime-1.4.0-14.zip"
       ]
     }
   ],
@@ -278,8 +278,8 @@ scripts/publish-plan.sh \
   --envelope update/v1/stable.json \
   --payload update/v1/stable.payload.json \
   --notes-html notes/2026.48.1.html \
-  --asset engine-2026112601.zip \
-  --asset runtime-14.zip \
+  --asset ArcCore-159.0.8154.34-r2-arm64.zip \
+  --asset ArcAliveRuntime-1.4.0-14.zip \
   --dry-run
 ```
 
@@ -290,8 +290,8 @@ scripts/publish-plan.sh \
   --envelope update/v1/stable.json \
   --payload update/v1/stable.payload.json \
   --notes-html notes/2026.48.1.html \
-  --asset engine-2026112601.zip \
-  --asset runtime-14.zip \
+  --asset ArcCore-159.0.8154.34-r2-arm64.zip \
+  --asset ArcAliveRuntime-1.4.0-14.zip \
   --output-dir /path/to/pages-checkout
 ```
 
