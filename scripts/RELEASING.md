@@ -141,7 +141,7 @@ Write release notes as `notes/<release id>.md` (headings, paragraphs, lists, emp
   "channel": "stable",
   "release": {
     "id": "2026.48.1",
-    "build": 2026112601,
+    "sequence": 3,
     "title": "Arc Alive 2026.48.1",
     "notes_html_file": "../../notes/2026.48.1.md",
     "notes_url": "https://arc.axu.dev/release-notes/2026.48.1.html",
@@ -171,7 +171,7 @@ Write release notes as `notes/<release id>.md` (headings, paragraphs, lists, emp
 }
 ```
 
-Relative paths are resolved from the description file. `build` is `YYYYMMDDnn` and must grow with every release on the channel. `rollout_percent` is required. The tool keeps the previous engine and runtime entries from `--existing` so a rollback target stays described.
+Relative paths are resolved from the description file. `sequence` counts releases (1 for the first, then one more for every new release id) and stays the same when a release is promoted from beta to stable. The tool writes `release.build` = 100000 + `sequence`, which Arc's update window shows next to the release id, for example "v2026.48.1 (100003)", and which stays above Arc's own build number 91540. It must grow with every release on the channel. `rollout_percent` is required. The tool keeps the previous engine and runtime entries from `--existing` so a rollback target stays described.
 
 ## 7. Author and sign a channel manifest
 

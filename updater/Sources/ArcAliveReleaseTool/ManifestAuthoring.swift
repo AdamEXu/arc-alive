@@ -230,7 +230,7 @@ public enum ManifestAuthoring {
         let releaseInput = try requiredDictionary(description["release"], field: "release")
         let releaseID = try requiredString(releaseInput["id"], field: "release.id")
         try validateReleaseID(releaseID)
-        let build = try requiredUInt64(releaseInput["build"], field: "release.build")
+        let build = try releaseBuild(releaseInput)
         let title = try requiredString(releaseInput["title"], field: "release.title")
         let notesFile = try requiredString(releaseInput["notes_html_file"], field: "release.notes_html_file")
         let notesURLText = try requiredString(releaseInput["notes_url"], field: "release.notes_url")
@@ -416,6 +416,34 @@ public enum ManifestAuthoring {
             throw ReleaseToolError.invalidInput("\(field) must be an object")
         }
         return dictionary
+    }
+
+    static let releaseBuildBase: UInt64 = 100_000
+    static let maximumReleaseSequence: UInt64 = 99_999
+
+    // Arc shows release.build next to the release id ("v2026.48.1 (100003)") and
+    // orders it against its own build number 91540, so it is a short integer
+    // derived from the release sequence rather than a date.
+    static func releaseBuild(_ release: [String: Any]) throws -> UInt64 {
+        let sequence = release["sequence"] == nil ? nil : try requiredUInt64(release["sequence"], field: "release.sequence")
+        let build = release["build"] == nil ? nil : try requiredUInt64(release["build"], field: "release.build")
+        if let sequence {
+            guard sequence <= maximumReleaseSequence else {
+                throw ReleaseToolError.invalidInput("release.sequence must be between 1 and \(maximumReleaseSequence)")
+            }
+            let derived = releaseBuildBase + sequence
+            if let build, build != derived {
+                throw ReleaseToolError.invalidInput("release.build \(build) does not match 100000 + release.sequence (\(derived))")
+            }
+            return derived
+        }
+        guard let build else {
+            throw ReleaseToolError.invalidInput("release.sequence is required")
+        }
+        guard build > releaseBuildBase, build <= releaseBuildBase + maximumReleaseSequence else {
+            throw ReleaseToolError.invalidInput("release.build must be 100000 + release.sequence; give release.sequence instead of \(build)")
+        }
+        return build
     }
 
     static func requiredUInt64(_ value: Any?, field: String) throws -> UInt64 {

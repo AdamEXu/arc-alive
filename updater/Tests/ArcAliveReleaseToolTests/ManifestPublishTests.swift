@@ -37,6 +37,7 @@ import ArcAliveUpdateCore
     releaseExpectEqual((signedPayload["serial"] as? NSNumber)?.uint64Value, 100)
     let release = try releaseRequire(signedPayload["release"] as? [String: Any])
     releaseExpectEqual(release["rollout_percent"] as? Int, 35)
+    releaseExpectEqual((release["build"] as? NSNumber)?.uint64Value, 100_001)
     releaseExpectEqual(release["notes_html"] as? String, "<p>Hello <strong>update</strong></p>")
 
     releaseExpectThrows(try ManifestAuthoring.propose(ManifestProposeOptions(
@@ -63,6 +64,19 @@ import ArcAliveUpdateCore
         now: Date()
     )) { error in
         releaseExpectTrue(String(describing: error).contains("release build"))
+    }
+}
+
+@Test func releaseBuildIsDerivedFromTheReleaseSequence() throws {
+    let fromSequence = try ManifestAuthoring.releaseBuild(["sequence": 3])
+    let matching = try ManifestAuthoring.releaseBuild(["sequence": 3, "build": 100_003])
+    let explicit = try ManifestAuthoring.releaseBuild(["build": 100_004])
+    releaseExpectEqual(fromSequence, 100_003)
+    releaseExpectEqual(matching, 100_003)
+    releaseExpectEqual(explicit, 100_004)
+    let refused: [[String: Any]] = [[:], ["sequence": 0], ["sequence": 100_000], ["sequence": 3, "build": 100_004], ["build": 2_026_112_601], ["build": 91_541]]
+    for release in refused {
+        releaseExpectThrows(try ManifestAuthoring.releaseBuild(release))
     }
 }
 
@@ -252,7 +266,7 @@ func makeManifestFixture(root: URL, engineAsset: URL? = nil) throws -> ManifestF
         "channel": "beta",
         "release": [
             "id": "2026.48.1",
-            "build": 202604801,
+            "sequence": 1,
             "title": "Arc Alive 2026.48.1",
             "notes_html_file": notesFile.path,
             "notes_url": "https://arc.axu.dev/release-notes/2026.48.1.html",

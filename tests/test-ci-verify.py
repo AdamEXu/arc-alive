@@ -14,7 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE_SERIAL = 2026112701
 RUNTIME_SERIAL = 14
-RELEASE_BUILD = 2026112701
+RELEASE_SEQUENCE = 3
+RELEASE_BUILD = 100000 + RELEASE_SEQUENCE
 
 
 def run(command, cwd=ROOT, check=True):
@@ -153,7 +154,7 @@ def make_fixture(base, release_tool):
         "channel": "stable",
         "release": {
             "id": "2026.48.1",
-            "build": RELEASE_BUILD,
+            "sequence": RELEASE_SEQUENCE,
             "title": "Arc Alive 2026.48.1",
             "notes_html_file": str(notes),
             "notes_url": "https://arc.axu.dev/release-notes/2026.48.1.html",

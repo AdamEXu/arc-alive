@@ -65,7 +65,7 @@ private func rewriteDescription(_ fixture: ManifestFixture, to url: URL, change:
     let stableDescription = try rewriteDescription(fixture, to: root.appendingPathComponent("stable-description.json")) { object in
         object["channel"] = "stable"
         var release = object["release"] as? [String: Any] ?? [:]
-        release["build"] = 202604802
+        release["sequence"] = 2
         object["release"] = release
     }
     releaseExpectThrows(try ManifestAuthoring.update(
