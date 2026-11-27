@@ -250,6 +250,18 @@ import Testing
     }
 
     @Test
+    func testDelegationExpiryIsExposedForLapseWarnings() throws {
+        let keys = try TestKeys.load()
+        let envelope = try TestVectors.signedEnvelope(keys: keys)
+        let verified = try ManifestVerifier(rootKeys: TestOnlyRootKeys.all).verify(
+            envelopeData: envelope,
+            context: VerificationContext(now: TestVectors.now(), channel: "stable")
+        )
+
+        expectEqual(verified.delegationExpiresAt, TestVectors.date("2027-02-01T00:00:00Z"))
+    }
+
+    @Test
     func testMissingDelegationExpiryIsRejected() throws {
         let keys = try TestKeys.load()
         var delegation = TestVectors.delegationPayload(

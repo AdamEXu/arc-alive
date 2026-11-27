@@ -106,4 +106,8 @@ public struct VerifiedManifest: Equatable, Sendable {
     public let manifest: ManifestPayload
     public let payloadData: Data
     public let signerKeyID: String
+
+    public var delegationExpiresAt: Date {
+        delegation.expires
+    }
 }
