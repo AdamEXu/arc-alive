@@ -190,7 +190,9 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         requireTrue(FileManager.default.fileExists(atPath: backupPath))
         requireTrue(FileManager.default.fileExists(atPath: URL(fileURLWithPath: backupPath).appendingPathComponent("Default/Web Data").path))
         let userState = try UserStateStore.load(from: fixture.userStateFile)
-        requireEqual(userState.lastEngineSerial, 1001)
+        requireEqual(userState.lastEngineSerial, 1000)
+        let repeated = try lifecycle.backupProfile()
+        requireEqual(repeated.result, "present")
 
         let commit = try lifecycle.commit()
         requireEqual(commit.result, "committed")
@@ -198,6 +200,8 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         let state = try StateStore.loadState(layout: fixture.layout)
         requireEqual(state.phase, .idle)
         requireEqual(state.previousGeneration, 1)
+        let committedUserState = try UserStateStore.load(from: fixture.userStateFile)
+        requireEqual(committedUserState.lastEngineSerial, 1001)
     }
 
 

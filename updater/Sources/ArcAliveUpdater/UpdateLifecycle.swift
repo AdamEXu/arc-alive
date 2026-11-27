@@ -276,8 +276,6 @@ public final class UpdateLifecycle {
            existing.engineSerial == active.engineSerial,
            managedBackupURL(path: existing.path) != nil,
            FileManager.default.fileExists(atPath: existing.path) {
-            userState.lastEngineSerial = active.engineSerial
-            try UserStateStore.save(userState, to: options.userStateFile)
             return LifecycleOutput(command: "backup-profile", result: "present", state: state.phase, generation: activeGeneration, backupPath: existing.path)
         }
 
@@ -311,7 +309,9 @@ public final class UpdateLifecycle {
         )
         userState.profileBackup = backup
         userState.profileRestore = nil
-        userState.lastEngineSerial = active.engineSerial
+        if let activation = state.activation, activation.toGeneration == activeGeneration {
+            userState.lastEngineSerial = activation.fromEngineSerial
+        }
         try UserStateStore.save(userState, to: options.userStateFile)
         options.logger?.log("profile_backup_created", details: ["generation": String(activeGeneration), "engine": String(active.engineSerial)])
         return LifecycleOutput(command: "backup-profile", result: "created", state: state.phase, generation: activeGeneration, backupPath: finalURL.path)
@@ -656,6 +656,7 @@ public final class UpdateLifecycle {
         }
         userState.profileBackup = nil
         userState.profileRestore = nil
+        userState.lastEngineSerial = activation.toEngineSerial
         userState.cleanExit = false
         try UserStateStore.save(userState, to: options.userStateFile)
         try removeUnmanagedBackups(referencedPath: nil)
