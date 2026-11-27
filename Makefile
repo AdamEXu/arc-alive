@@ -67,4 +67,13 @@ testing-runtime: build/ArcKeepAlive-testing.dylib build/store_root.h
 	cp updater/.build-testing/release/arc-alive-update build/testing/arc-alive-update
 	cp build/ArcKeepAlive-testing.dylib build/testing/ArcKeepAlive.dylib
 
-.PHONY: all clean testing-runtime
+# arc-alive-import, the browser importer the installer runs. Needs network
+# once, to fetch the pinned SQLCipher source.
+importer:
+	./importer/scripts/build-sqlcipher.sh
+	DEVELOPER_DIR="$${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" swift build -c release --package-path importer --build-path importer/.build --product arc-alive-import --arch arm64
+	@mkdir -p build/importer
+	cp importer/.build/arm64-apple-macosx/release/arc-alive-import build/importer/arc-alive-import
+	cp importer/third_party/sqlcipher/LICENSE.md build/importer/SQLCipher-LICENSE.md
+
+.PHONY: all clean testing-runtime importer

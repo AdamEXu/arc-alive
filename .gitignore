@@ -6,3 +6,5 @@ updater/.build/
 updater/.swiftpm/
 release-work/
 notes/
+importer/.build/
+importer/.swiftpm/

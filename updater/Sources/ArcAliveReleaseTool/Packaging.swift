@@ -206,7 +206,8 @@ public struct AssetPackager {
         let requiredFiles = [
             "apply.sh", "check-engine.sh", "signing-identity.sh", "config.default.json",
             "known-releases.txt", "pinned-release.txt", "store-root.txt", "ArcKeepAlive.dylib",
-            "bin/arc-alive-update", "bin/inject", "bin/macho-scan", "bin/keychain-grant", "bin/app-swap"
+            "bin/arc-alive-update", "bin/inject", "bin/macho-scan", "bin/keychain-grant", "bin/app-swap",
+            "bin/arc-alive-import", "licenses/SQLCipher-LICENSE.md"
         ]
         for file in requiredFiles where !FileManager.default.fileExists(atPath: payload.appendingPathComponent(file).path) {
             throw ReleaseToolError.missingFile(payload.appendingPathComponent(file).path)

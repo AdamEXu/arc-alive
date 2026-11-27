@@ -253,7 +253,9 @@ func makeFakeRuntimePayload(root: URL, rootKeys: [String], testingMarker: String
     for file in ["config.default.json", "known-releases.txt", "pinned-release.txt"] {
         try Data("{}\n".utf8).write(to: payload.appendingPathComponent(file))
     }
-    for tool in ["inject", "macho-scan", "keychain-grant", "app-swap"] {
+    try FileManager.default.createDirectory(at: payload.appendingPathComponent("licenses"), withIntermediateDirectories: true)
+    try Data("license\n".utf8).write(to: payload.appendingPathComponent("licenses/SQLCipher-LICENSE.md"))
+    for tool in ["inject", "macho-scan", "keychain-grant", "app-swap", "arc-alive-import"] {
         let path = payload.appendingPathComponent("bin/\(tool)")
         try Data("tool\n".utf8).write(to: path)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path.path)

@@ -137,7 +137,7 @@ Outputs: `ArcCore-<name>-<architectures>.zip` (unless `--asset-name` overrides i
 
 ## 4. Package a runtime asset
 
-Build, sign and package the final runtime payload with one command. The payload root must contain exactly these required files before packaging: `apply.sh`, `check-engine.sh`, `signing-identity.sh`, `config.default.json`, `known-releases.txt`, `pinned-release.txt`, `store-root.txt`, `ArcKeepAlive.dylib`, and `bin/arc-alive-update`, `bin/inject`, `bin/macho-scan`, `bin/keychain-grant`, `bin/app-swap`. `make-runtime.sh` refuses an incomplete payload and inserts `runtime.json` before hashing.
+Build, sign and package the final runtime payload with one command. The payload root must contain exactly these required files before packaging: `apply.sh`, `check-engine.sh`, `signing-identity.sh`, `config.default.json`, `known-releases.txt`, `pinned-release.txt`, `store-root.txt`, `ArcKeepAlive.dylib`, `bin/arc-alive-update`, `bin/inject`, `bin/macho-scan`, `bin/keychain-grant`, `bin/app-swap`, `bin/arc-alive-import` and `licenses/SQLCipher-LICENSE.md`. `make-runtime.sh` refuses an incomplete payload and inserts `runtime.json` before hashing.
 
 ```sh
 scripts/make-runtime-payload.sh \
@@ -149,7 +149,7 @@ scripts/make-runtime-payload.sh \
   --root-public-key ROOT2_BASE64
 ```
 
-The script builds the release dylib, helper and tools, assembles `payload/`, signs every Mach-O with `--timestamp=none`, then invokes `make-runtime.sh`. It signs with the certificate whose SHA-1 is given as `--cert-sha1`, so the payload and the runtime metadata always name the same certificate; `--signing-identity` overrides that only for a nonstandard keychain setup. `make-runtime.sh` below is the lower-level step it runs, for a payload assembled by other means.
+The script builds the release dylib, helper and tools and the Dia importer (`make importer`, which fetches and builds the pinned SQLCipher source, so it needs the network the first time), assembles `payload/`, signs every Mach-O with `--timestamp=none`, then invokes `make-runtime.sh`. It signs with the certificate whose SHA-1 is given as `--cert-sha1`, so the payload and the runtime metadata always name the same certificate; `--signing-identity` overrides that only for a nonstandard keychain setup. `make-runtime.sh` below is the lower-level step it runs, for a payload assembled by other means.
 
 ```sh
 scripts/make-runtime.sh \

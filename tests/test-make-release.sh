@@ -16,7 +16,9 @@ make_runtime() {
   done
   printf '{}\n' > "$dir/runtime.json"
   cp "$dylib" "$dir/ArcKeepAlive.dylib"
-  for tool in arc-alive-update inject macho-scan keychain-grant app-swap; do cp /usr/bin/true "$dir/bin/$tool"; done
+  for tool in arc-alive-update inject macho-scan keychain-grant app-swap arc-alive-import; do cp /usr/bin/true "$dir/bin/$tool"; done
+  mkdir -p "$dir/licenses"
+  printf 'license\n' > "$dir/licenses/SQLCipher-LICENSE.md"
 }
 
 seed_for() {

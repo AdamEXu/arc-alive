@@ -112,3 +112,4 @@ else
   say "Could not download the official Arc, which stops working after December 22, 2026 anyway, so Arc was moved to the Trash."
   say "Your Arc data was kept."
 fi
+report_import_aside

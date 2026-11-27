@@ -79,6 +79,14 @@ cp "$ROOT/apply.sh" "$ROOT/store-root.txt" "$ROOT/check-engine.sh" "$ROOT/signin
 cp "$ROOT/build/ArcKeepAlive.dylib" "$PAYLOAD/"
 cp "$ROOT/build/inject" "$ROOT/build/macho-scan" "$ROOT/build/keychain-grant" "$ROOT/build/app-swap" "$PAYLOAD/bin/"
 cp "$ROOT/updater/.build/debug/arc-alive-update" "$PAYLOAD/bin/"
+# Stands in for arc-alive-import (tested on its own by importer/scripts/test-importer.sh):
+# records its arguments and exits with the status the scenario asks for.
+cat > "$PAYLOAD/bin/arc-alive-import" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$HOME/import-calls.txt"
+echo "If macOS asks for your password, it is to read Dia's saved logins: enter it and choose Allow."
+exit "$(cat "$HOME/import-status" 2>/dev/null || echo 0)"
+EOF
 chmod +x "$PKG/"*.command "$PAYLOAD/apply.sh" "$PAYLOAD/check-engine.sh" "$PAYLOAD/signing-identity.sh" "$PAYLOAD/bin/"*
 printf '%s\n' "$VERSION $BUILD $EXEC_SHA" > "$PAYLOAD/known-releases.txt"
 cat > "$PAYLOAD/pinned-release.txt" <<EOF
@@ -230,6 +238,7 @@ export KEEPALIVE_TEST_SKIP_PROCESS_WAIT=1
 export KEEPALIVE_UPDATE_TEST_ROOT_KEYS="$WORK/test-keys.json"
 export KEEPALIVE_UPDATE_TEST_SKIP_SIGNATURE=1
 export KEEPALIVE_UPDATE_TEST_SKIP_ENGINE_CHECKS=1
+export KEEPALIVE_DIA_APP="$WORK/no-such-Dia.app"
 
 printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/install.out" 2>&1
 [ -d "$DEST/Contents" ] || { cat "$WORK/install.out"; echo "missing installed shell" >&2; exit 1; }
@@ -259,6 +268,40 @@ SECOND_CDHASH="$(cdhash "$DEST")"
 printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/rerun.out" 2>&1
 RERUN_CDHASH="$(cdhash "$DEST")"
 [ "$FIRST_CDHASH" = "$RERUN_CDHASH" ] || { echo "installer rerun changed the shell cdhash" >&2; exit 1; }
+if grep -q "Dia" "$WORK/install.out" "$WORK/rerun.out" || [ -e "$FAKEHOME/import-calls.txt" ]; then
+  echo "Dia import offered without Dia" >&2; exit 1
+fi
+
+DIA_DATA_TEST="$FAKEHOME/Library/Application Support/Dia/User Data"
+mkdir -p "$DIA_DATA_TEST"
+printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/dia-dataonly.out" 2>&1
+if grep -q "Bring your tabs" "$WORK/dia-dataonly.out"; then echo "Dia import offered without Dia.app" >&2; exit 1; fi
+mkdir -p "$KEEPALIVE_DIA_APP"
+printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/dia-no.out" 2>&1
+grep -qF "Bring your tabs and logins over from Dia? This replaces your current Arc data. (y/N)" "$WORK/dia-no.out" ||
+  { cat "$WORK/dia-no.out"; echo "Dia import not offered" >&2; exit 1; }
+[ ! -e "$FAKEHOME/import-calls.txt" ] || { echo "Dia import ran without a yes" >&2; exit 1; }
+printf 'y\n' | "$PKG/Install Arc Alive.command" >"$WORK/dia-yes.out" 2>&1
+grep -qF "Your Dia tabs and logins are now in Arc." "$WORK/dia-yes.out" || { cat "$WORK/dia-yes.out"; echo "Dia import success not reported" >&2; exit 1; }
+grep -qF "to read Dia's saved logins" "$WORK/dia-yes.out" || { echo "importer notice not shown" >&2; exit 1; }
+[ "$(cat "$FAKEHOME/import-calls.txt")" = "dia --log-file $(ls -t "$FAKEHOME/Library/Logs/Arc Alive/"install-*.log | head -n 1) --arc-app $DEST" ] ||
+  { cat "$FAKEHOME/import-calls.txt"; echo "unexpected importer arguments" >&2; exit 1; }
+grep -qF "Arc Alive is already installed" "$WORK/dia-yes.out" || { echo "installer did not finish after the import" >&2; exit 1; }
+printf '4\n' > "$FAKEHOME/import-status"
+printf 'yes\n' | "$PKG/Install Arc Alive.command" >"$WORK/dia-fail.out" 2>&1
+grep -qF "Dia's saved logins could not be read, so nothing was brought over from Dia and your Arc data is unchanged." "$WORK/dia-fail.out" ||
+  { cat "$WORK/dia-fail.out"; echo "Dia import failure not reported" >&2; exit 1; }
+grep -q "^Details: ~/Library/Logs/Arc Alive/install-" "$WORK/dia-fail.out" || { echo "failure without log path" >&2; exit 1; }
+grep -qF "arc-alive-import exit status 4" "$(ls -t "$FAKEHOME/Library/Logs/Arc Alive/"install-*.log | head -n 1)" || { echo "importer status not logged" >&2; exit 1; }
+rm -rf "$FAKEHOME/Library/Application Support/Dia" "$FAKEHOME/import-status" "$KEEPALIVE_DIA_APP"
+
+SUPPORT_TEST="$FAKEHOME/Library/Application Support/Arc Alive"
+rm -f "$FAKEHOME/import-calls.txt"
+printf '{\n  "state" : "placing",\n  "aside" : null\n}\n' > "$SUPPORT_TEST/import-pending.json"
+printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/recover.out" 2>&1
+grep -q "^recover --log-file " "$FAKEHOME/import-calls.txt" || { cat "$WORK/recover.out"; echo "interrupted import not recovered" >&2; exit 1; }
+grep -qF "over from Dia?" "$WORK/recover.out" && { echo "Dia question asked without Dia" >&2; exit 1; }
+rm -f "$FAKEHOME/import-calls.txt" "$SUPPORT_TEST/import-pending.json"
 
 mv "$DEST" "$WORK/shell-copy.app"
 KEEPALIVE_SOURCE_VERIFIED=1 KEEPALIVE_SKIP_KEYCHAIN_GRANT=1 KEEPALIVE_SKIP_VERIFY=1 \
@@ -282,14 +325,21 @@ codesign --verify --deep --strict=sideband "$DEST"
 
 [ "$(tree_hash "$STORE_ENGINE")" = "$ENGINE_TREE" ] || { echo "migrating changed the stored engine" >&2; exit 1; }
 
-SUPPORT_TEST="$FAKEHOME/Library/Application Support/Arc Alive"
 mkdir -p "$SUPPORT_TEST/Profile Backups"
 printf 'uid\n' > "$SUPPORT_TEST/local-user.json"
 python3 -c 'import json, sys; assert json.load(open(sys.argv[1])) == {"version": 2}' "$SUPPORT_TEST/config.json" ||
   { echo "apply.sh did not write a sparse config.json" >&2; exit 1; }
 printf '{}\n' > "$SUPPORT_TEST/config.json.before-sparse"
+IMPORT_ASIDE="$SUPPORT_TEST/Arc profile before import 2026-11-27-120000"
+mkdir -p "$IMPORT_ASIDE/User Data"
+printf '{\n  "state" : "imported",\n  "aside" : "%s"\n}\n' "$IMPORT_ASIDE" > "$SUPPORT_TEST/import-pending.json"
 printf '\n' | "$PKG/Uninstall Arc Alive.command" >"$WORK/uninstall.out" 2>&1
 [ ! -e "$SUPPORT_TEST/config.json" ] && [ ! -e "$SUPPORT_TEST/config.json.before-sparse" ] || { echo "config files were not removed" >&2; exit 1; }
+grep -qF "Your Arc data from before the import is still in ~/Library/Application Support/Arc Alive/Arc profile before import 2026-11-27-120000." "$WORK/uninstall.out" ||
+  { cat "$WORK/uninstall.out"; echo "kept import profile not reported" >&2; exit 1; }
+[ -d "$IMPORT_ASIDE/User Data" ] || { echo "uninstaller removed the profile kept by an import" >&2; exit 1; }
+[ ! -e "$FAKEHOME/import-calls.txt" ] || { echo "uninstaller ran the importer for a finished import" >&2; exit 1; }
+rm -rf "$IMPORT_ASIDE" "$SUPPORT_TEST/import-pending.json"
 [ ! -e "$STORE" ] || { echo "store was not removed" >&2; exit 1; }
 [ ! -e "$DEST/Contents/Resources/keepalive-install.txt" ] || { echo "official Arc was not restored" >&2; exit 1; }
 [ -f "$SUPPORT_TEST/local-user.json" ] || { echo "local-user.json was not kept" >&2; exit 1; }
@@ -304,6 +354,10 @@ echo "install output:"
 cat "$WORK/install.out"
 echo "rerun output:"
 cat "$WORK/rerun.out"
+echo "Dia import output:"
+cat "$WORK/dia-yes.out"
+echo "Dia import failure output:"
+cat "$WORK/dia-fail.out"
 echo "migration output:"
 cat "$WORK/migrate.out"
 echo "uninstall output:"

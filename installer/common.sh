@@ -176,6 +176,86 @@ validate_pinned_app() {
   [ "$CHECK_SUM" = "$PIN_EXECUTABLE_SHA256" ] || { CHECK_REASON="executable does not match the pinned release"; return 1; }
 }
 
+DIA_DATA="$HOME/Library/Application Support/Dia/User Data"
+IMPORT_DIA=0
+
+dia_installed() {
+  [ -d "$DIA_DATA" ] || return 1
+  [ -d "${KEEPALIVE_DIA_APP:-/Applications/Dia.app}" ] || [ -d "$HOME/Applications/Dia.app" ]
+}
+
+# Asked once, before anything changes, and only when both Dia and its data are on this Mac,
+# since the import needs Dia.app to read its key.
+ask_dia_import() {
+  IMPORT_DIA=0
+  [ -x "$PAYLOAD/bin/arc-alive-import" ] && dia_installed || return 0
+  local answer=""
+  printf '%s ' "Bring your tabs and logins over from Dia? This replaces your current Arc data. (y/N)" >&3
+  IFS= read -r answer || answer=""
+  case "$answer" in [yY]|[yY][eE][sS]) IMPORT_DIA=1 ;; esac
+  log "Dia import answer '${answer}', import $IMPORT_DIA"
+}
+
+wait_for_dia_quit() {
+  [ -z "${KEEPALIVE_TEST_SKIP_PROCESS_WAIT:-}" ] || return 0
+  pgrep -x Dia >/dev/null 2>&1 || return 0
+  say "Quit Dia to continue (Dia > Quit Dia)."
+  while pgrep -x Dia >/dev/null 2>&1; do sleep 1; done
+  log "Dia quit"
+}
+
+IMPORT_RECORD="$SUPPORT/import-pending.json"
+
+import_record_value() { plutil -extract "$1" raw -o - "$IMPORT_RECORD" 2>/dev/null || true; }
+
+# A killed import is undone before Arc can open a half-placed profile,
+# whatever the answer to the Dia question is this time.
+recover_interrupted_import() {
+  [ -x "$PAYLOAD/bin/arc-alive-import" ] && [ -f "$IMPORT_RECORD" ] || return 0
+  [ "$(import_record_value state)" = placing ] || return 0
+  wait_for_arc_quit
+  local st=0 line
+  log "undoing an interrupted import"
+  "$PAYLOAD/bin/arc-alive-import" recover --log-file "$LOG" </dev/null |
+    while IFS= read -r line; do say "$line"; done || st=$?
+  log "arc-alive-import recover exit status $st"
+}
+
+# Without Arc Alive nothing deletes the profile an import kept aside.
+report_import_aside() {
+  [ -f "$IMPORT_RECORD" ] || return 0
+  recover_interrupted_import
+  local aside
+  aside="$(import_record_value aside)"
+  [ -n "$aside" ] && [ -d "$aside" ] || return 0
+  say "Your Arc data from before the import is still in $(pretty_path "$aside"). Delete it once Arc shows your imported tabs."
+}
+
+# Replaces the Arc profile with Dia's data. Runs after Arc is installed and
+# before it is opened; on failure the importer has already put Arc's data back.
+run_dia_import() {
+  if [ "$IMPORT_DIA" != 1 ]; then
+    recover_interrupted_import
+    return 0
+  fi
+  wait_for_arc_quit
+  wait_for_dia_quit
+  local st=0 line extra=()
+  [ -z "${KEEPALIVE_IMPORT_TEST_ARGS:-}" ] || read -r -a extra <<<"$KEEPALIVE_IMPORT_TEST_ARGS"
+  log "running arc-alive-import dia"
+  "$PAYLOAD/bin/arc-alive-import" dia --log-file "$LOG" --arc-app "$DESTAPP" ${extra[@]+"${extra[@]}"} </dev/null |
+    while IFS= read -r line; do say "$line"; done || st=$?
+  log "arc-alive-import exit status $st"
+  case "$st" in
+    0) say "Your Dia tabs and logins are now in Arc." ; return 0 ;;
+    3) say "Dia or Arc was still open, so nothing was brought over from Dia; quit both and open this installer again." ;;
+    4) say "Dia's saved logins could not be read, so nothing was brought over from Dia and your Arc data is unchanged." ;;
+    6) say "Bringing your data over from Dia did not work, and your earlier Arc data could not be put back yet. It is safe in $(pretty_path "$SUPPORT") and is put back the next time you open this installer." ;;
+    *) say "Bringing your data over from Dia did not work, so your Arc data is unchanged." ;;
+  esac
+  [ "$LOG" = /dev/null ] || say "Details: $(pretty_path "$LOG")"
+}
+
 wait_for_arc_quit() {
   [ -z "${KEEPALIVE_TEST_SKIP_PROCESS_WAIT:-}" ] || return 0
   pgrep -x Arc >/dev/null 2>&1 || return 0

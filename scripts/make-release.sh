@@ -50,7 +50,8 @@ mkdir -p "$FOLDER/.installer"
 cp "$ROOT/installer/common.sh" "$FOLDER/.installer/common.sh"
 cp "$SEED_MANIFEST" "$FOLDER/.installer/seed-manifest.json"
 for required in apply.sh check-engine.sh signing-identity.sh config.default.json known-releases.txt pinned-release.txt \
-  ArcKeepAlive.dylib runtime.json bin/arc-alive-update store-root.txt bin/inject bin/macho-scan bin/keychain-grant bin/app-swap; do
+  ArcKeepAlive.dylib runtime.json bin/arc-alive-update store-root.txt bin/inject bin/macho-scan bin/keychain-grant bin/app-swap \
+  bin/arc-alive-import licenses/SQLCipher-LICENSE.md; do
   [ -e "$FOLDER/Payload/$required" ] || { echo "error: $RUNTIME_ZIP has no $required" >&2; exit 1; }
 done
 "$ROOT/updater/scripts/check-release-binary.sh" "$FOLDER/Payload/bin/arc-alive-update"

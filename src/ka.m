@@ -213,6 +213,7 @@ __attribute__((constructor)) static void KAInit(void) {
         KAInstallFlags();
         KAInstallUpdates();
         KAInstallBundleHygiene();
+        KAInstallImportCleanup();
         KALog(@"installed (config: %@)", KAConfigPath());
     }
 }
