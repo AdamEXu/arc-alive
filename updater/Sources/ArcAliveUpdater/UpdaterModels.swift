@@ -237,9 +237,10 @@ public struct ActivationState: Codable, Equatable, Sendable {
     public var releaseID: String?
     public var startedAt: Date
     public var activatedAt: Date?
+    public var commitStartedAt: Date?
     public var launchCrashes: Int
 
-    public init(id: String, fromGeneration: Int, toGeneration: Int, fromEngineSerial: UInt64, toEngineSerial: UInt64, fromRuntimeSerial: UInt64, toRuntimeSerial: UInt64, releaseID: String?, startedAt: Date, activatedAt: Date? = nil, launchCrashes: Int = 0) {
+    public init(id: String, fromGeneration: Int, toGeneration: Int, fromEngineSerial: UInt64, toEngineSerial: UInt64, fromRuntimeSerial: UInt64, toRuntimeSerial: UInt64, releaseID: String?, startedAt: Date, activatedAt: Date? = nil, commitStartedAt: Date? = nil, launchCrashes: Int = 0) {
         self.id = id
         self.fromGeneration = fromGeneration
         self.toGeneration = toGeneration
@@ -250,6 +251,7 @@ public struct ActivationState: Codable, Equatable, Sendable {
         self.releaseID = releaseID
         self.startedAt = startedAt
         self.activatedAt = activatedAt
+        self.commitStartedAt = commitStartedAt
         self.launchCrashes = launchCrashes
     }
 
@@ -264,6 +266,7 @@ public struct ActivationState: Codable, Equatable, Sendable {
         case releaseID = "release_id"
         case startedAt = "started_at"
         case activatedAt = "activated_at"
+        case commitStartedAt = "commit_started_at"
         case launchCrashes = "launch_crashes"
     }
 }

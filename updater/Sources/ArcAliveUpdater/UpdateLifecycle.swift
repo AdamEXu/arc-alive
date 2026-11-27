@@ -323,11 +323,16 @@ public final class UpdateLifecycle {
         defer { _ = updateLock }
         var state = try StateStore.loadState(layout: layout)
         try recoverActivating(state: &state)
-        guard state.phase == .probation, let activation = state.activation else {
+        guard state.phase == .probation, var activation = state.activation else {
             return LifecycleOutput(command: "commit", result: "not_probation", state: state.phase)
         }
         guard try requiredActiveGenerationNumber() == activation.toGeneration else {
             throw UpdaterError.invalidStore("probation generation is not active")
+        }
+        if activation.commitStartedAt == nil {
+            activation.commitStartedAt = options.now()
+            state.activation = activation
+            try StateStore.saveState(state, layout: layout)
         }
         try deleteBackupAfterCommit(activation: activation)
         try injectFault(.beforeCommitState)
@@ -349,8 +354,11 @@ public final class UpdateLifecycle {
         }
         while processExists(pid) {
             let state = try StateStore.loadState(layout: layout)
-            guard state.phase == .probation, state.activation != nil else {
+            guard state.phase == .probation, let activation = state.activation else {
                 return LifecycleOutput(command: "supervise", result: "not_probation", state: state.phase)
+            }
+            if activation.commitStartedAt != nil {
+                return LifecycleOutput(command: "supervise", result: "commit_in_progress", state: state.phase, generation: activation.toGeneration)
             }
             usleep(useconds_t(max(0.01, options.pollInterval) * 1_000_000))
         }
@@ -367,6 +375,9 @@ public final class UpdateLifecycle {
         var state = try StateStore.loadState(layout: layout)
         guard state.phase == .probation, var activation = state.activation else {
             return LifecycleOutput(command: "supervise", result: "not_probation", state: state.phase)
+        }
+        guard activation.commitStartedAt == nil else {
+            return LifecycleOutput(command: "supervise", result: "commit_in_progress", state: state.phase, generation: activation.toGeneration)
         }
         activation.launchCrashes += 1
         state.activation = activation
@@ -407,6 +418,9 @@ public final class UpdateLifecycle {
             let previousGeneration: Int?
             let releaseID: String?
             if let activation = state.activation {
+                guard activation.commitStartedAt == nil else {
+                    return LifecycleOutput(command: "rollback", result: "commit_in_progress", state: state.phase, generation: activation.toGeneration, releaseID: activation.releaseID, ok: false)
+                }
                 previousGeneration = activation.fromGeneration
                 releaseID = activation.releaseID
             } else {
