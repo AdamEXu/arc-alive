@@ -446,7 +446,8 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
             "activate", "--store", fixture.store.path,
             "--profile", fixture.profile.path,
             "--user-state", fixture.userStateFile.path,
-            "--backup-root", fixture.backupRoot.path
+            "--backup-root", fixture.backupRoot.path,
+            "--log-file", fixture.root.appendingPathComponent("update.log").path
         ])
         requireEqual(locked.status, 0)
         let lockedOutput = try decodeLifecycleOutput(locked.stdout)
@@ -458,7 +459,8 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
             "activate", "--store", fixture.store.path,
             "--profile", fixture.profile.path,
             "--user-state", fixture.userStateFile.path,
-            "--backup-root", fixture.backupRoot.path
+            "--backup-root", fixture.backupRoot.path,
+            "--log-file", fixture.root.appendingPathComponent("update.log").path
         ])
         requireEqual(activated.status, 0)
         let output = try decodeLifecycleOutput(activated.stdout)
@@ -495,6 +497,7 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
                 "--profile", fixture.profile.path,
                 "--user-state", fixture.userStateFile.path,
                 "--backup-root", fixture.backupRoot.path,
+                "--log-file", fixture.root.appendingPathComponent("update.log").path,
                 "--arc-app", fakeArcApp.path,
                 "--test-open-executable", fakeOpen.path
             ], environment: [
