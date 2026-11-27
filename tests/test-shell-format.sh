@@ -99,6 +99,16 @@ cp "$OFFICIAL/Contents/Frameworks/ArcCore.framework/Versions/A/ArcCore" "$ENGINE
 ln -s A "$ENGINE_PAYLOAD/Versions/Current"
 ln -s Versions/Current/ArcCore "$ENGINE_PAYLOAD/ArcCore"
 ln -s Versions/Current/Resources "$ENGINE_PAYLOAD/Resources"
+HELPER_APP="$ENGINE_PAYLOAD/Versions/A/Helpers/Arc Helper.app"
+mkdir -p "$HELPER_APP/Contents/MacOS"
+cp "$OFFICIAL/Contents/MacOS/Arc" "$HELPER_APP/Contents/MacOS/Arc Helper"
+cat > "$HELPER_APP/Contents/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>company.thebrowser.browser.helper</string>
+<key>CFBundleExecutable</key><string>Arc Helper</string>
+</dict></plist>
+EOF
 ENGINE_ZIP="$WORK/engine.zip"
 (cd "$WORK/engine" && ditto -c -k ArcCore.framework "$ENGINE_ZIP")
 ENGINE_SIZE="$(stat -f %z "$ENGINE_ZIP")"
@@ -229,6 +239,9 @@ printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/install.out" 2>&1
 codesign --verify --deep --strict=sideband "$DEST"
 FIRST_CDHASH="$(cdhash "$DEST")"
 [ -n "$FIRST_CDHASH" ]
+STORE_ENGINE="$STORE/Engines.noindex/2026112601/ArcCore.framework"
+[ "$(tree_hash "$STORE_ENGINE")" = "$ENGINE_TREE" ] || { echo "installing the shell changed the stored engine" >&2; exit 1; }
+[ "$(tree_hash "$STORE/Runtimes/14")" = "$RUNTIME_TREE" ] || { echo "installing the shell changed the stored runtime" >&2; exit 1; }
 
 mkdir -p "$STORE/Engines.noindex/2026112603"
 ditto "$STORE/Engines.noindex/2026112601/ArcCore.framework" "$STORE/Engines.noindex/2026112603/ArcCore.framework"
@@ -254,6 +267,8 @@ printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/migrate.out" 2>&1
 [ "$(sed -n 's/^format: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = 2 ]
 codesign --verify --deep --strict=sideband "$DEST"
 [ "$(cdhash "$DEST")" = "$FIRST_CDHASH" ]
+
+[ "$(tree_hash "$STORE_ENGINE")" = "$ENGINE_TREE" ] || { echo "migrating changed the stored engine" >&2; exit 1; }
 
 printf '\n' | "$PKG/Uninstall Arc Alive.command" >"$WORK/uninstall.out" 2>&1
 [ ! -e "$STORE" ] || { echo "store was not removed" >&2; exit 1; }

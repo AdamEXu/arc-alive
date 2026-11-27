@@ -134,7 +134,7 @@ source: $VERSION $BUILD
 build-id: ${KEEPALIVE_BUILD_ID:-}
 EOF2
 fi
-xattr -cr "$DEST" 2>/dev/null || true
+xattr -crs "$DEST" 2>/dev/null || true
 icon_name="$(printf 'Icon\r')"
 rm -f "$DEST/$icon_name"
 rm -f "$DEST/Contents/embedded.provisionprofile"
@@ -206,14 +206,16 @@ SPARKLE="$DEST/Contents/Frameworks/Sparkle.framework/Versions/B"
 for x in "$SPARKLE"/XPCServices/*.xpc "$SPARKLE/Updater.app" "$SPARKLE/Autoupdate"; do
   [ -e "$x" ] && sign --entitlements "$ENT/helper.plist" "$x"
 done
-HELPERS="$DEST/Contents/Frameworks/ArcCore.framework/Versions/A/Helpers"
-for a in "$HELPERS"/*.app "$HELPERS/app_mode_loader"; do
-  [ -e "$a" ] && sign --entitlements "$ENT/helper.plist" "$a"
-done
+# In a shell, ArcCore.framework is a link into the store: signing through it
+# would rewrite the publisher-signed engine that every account shares.
+if [ "$SHELL_FORMAT" != 2 ]; then
+  HELPERS="$DEST/Contents/Frameworks/ArcCore.framework/Versions/A/Helpers"
+  for a in "$HELPERS"/*.app "$HELPERS/app_mode_loader"; do
+    [ -e "$a" ] && sign --entitlements "$ENT/helper.plist" "$a"
+  done
+fi
 for fw in "$DEST"/Contents/Frameworks/*.framework; do
-  if [ "$SHELL_FORMAT" = 2 ] && [ -L "$fw" ] && [ "$(basename "$fw")" = "ArcCore.framework" ]; then
-    continue
-  fi
+  [ ! -L "$fw" ] || continue
   sign "$fw"
 done
 for p in "$DEST"/Contents/PlugIns/*; do [ -e "$p" ] && sign "$p"; done
