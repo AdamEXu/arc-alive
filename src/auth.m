@@ -47,7 +47,6 @@ static NSString *KAString(id v) {
     return [v isKindOfClass:[NSString class]] && [v length] ? v : nil;
 }
 
-
 static NSString *KAAuthStatePath(void) {
     NSString *path = KAString(KAConfigValue(@"auth.stateFile")) ?: [KAArcSupportDir() stringByAppendingPathComponent:@"StorableAuthState.json"];
     return path.stringByExpandingTildeInPath;
@@ -58,6 +57,18 @@ static NSDictionary *KAReadJSON(NSString *path) {
     if (!data) return nil;
     id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     return [root isKindOfClass:[NSDictionary class]] ? root : nil;
+}
+
+static BOOL KAWriteJSON(NSDictionary *out, NSString *path) {
+    NSError *err = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:out options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:&err];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (!data || ![fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&err] ||
+        ![data writeToFile:path options:NSDataWritingAtomic error:&err]) {
+        KALog(@"auth: could not write %@ (%@)", path, err.localizedDescription);
+        return NO;
+    }
+    return YES;
 }
 
 static NSString *KARandomUID(void) {
@@ -76,28 +87,45 @@ static void KAFillLocalUserDefaults(void) {
     if (!gUser.created) gUser.created = [NSDate date];
 }
 
-static BOOL KALoadOrCreateLocalUser(void) {
-    NSString *path = [[KAConfigDir() stringByAppendingPathComponent:@"local-user.json"] stringByExpandingTildeInPath];
+static NSString *KALocalUserPath(void) {
+    return [[KAConfigDir() stringByAppendingPathComponent:@"local-user.json"] stringByExpandingTildeInPath];
+}
+
+static BOOL KAReadLocalUser(BOOL announce) {
+    NSString *path = KALocalUserPath();
     NSDictionary *root = KAReadJSON(path);
     NSDictionary *user = [root isKindOfClass:[NSDictionary class]] ? root[@"user"] : nil;
     NSString *uid = [user isKindOfClass:[NSDictionary class]] ? KAString(user[@"id"]) : nil;
-    if (uid) {
-        gUser.uid = uid;
-        gUser.name = KAString(user[@"name"]);
-        gUser.email = KAString(user[@"email"]);
-        NSString *avatar = KAString(user[@"avatarUrl"]) ?: KAString(user[@"avatarURL"]);
-        gUser.avatar = avatar ? [NSURL URLWithString:avatar] : nil;
-        gUser.created = KADate(user[@"createdAt"]);
-        KAFillLocalUserDefaults();
-        KALog(@"auth: using stable local user %@ from %@", uid, path);
-        return YES;
-    }
+    if (!uid) return NO;
+    gUser.uid = uid;
+    gUser.name = KAString(user[@"name"]);
+    gUser.email = KAString(user[@"email"]);
+    NSString *avatar = KAString(user[@"avatarUrl"]) ?: KAString(user[@"avatarURL"]);
+    gUser.avatar = avatar ? [NSURL URLWithString:avatar] : nil;
+    gUser.created = KADate(user[@"createdAt"]);
+    KAFillLocalUserDefaults();
+    if (announce) KALog(@"auth: using stable local user %@ from %@", uid, path);
+    return YES;
+}
 
-    gUser.uid = KARandomUID();
-    gUser.name = @"Arc User";
-    gUser.email = @"arc-user@keepalive.invalid";
-    gUser.avatar = [NSURL URLWithString:KAPlaceholderAvatar()];
-    gUser.created = [NSDate date];
+static BOOL KALocalUserMatches(NSString *path) {
+    NSDictionary *root = KAReadJSON(path);
+    NSDictionary *user = [root isKindOfClass:[NSDictionary class]] ? root[@"user"] : nil;
+    if (![user isKindOfClass:[NSDictionary class]]) return NO;
+    if (![KAString(user[@"id"]) isEqualToString:gUser.uid]) return NO;
+    if (![KAString(user[@"name"]) isEqualToString:gUser.name]) return NO;
+    if (![KAString(user[@"email"]) isEqualToString:gUser.email]) return NO;
+    if (![KAString(user[@"avatarUrl"]) isEqualToString:gUser.avatar.absoluteString]) return NO;
+    NSDate *created = KADate(user[@"createdAt"]);
+    return created && fabs([created timeIntervalSinceDate:gUser.created]) < 0.0005;
+}
+
+static BOOL KAPersistLocalUser(void) {
+    KAFillLocalUserDefaults();
+    NSString *path = KALocalUserPath();
+    BOOL existed = [[NSFileManager defaultManager] fileExistsAtPath:path];
+    if (existed && KALocalUserMatches(path)) return YES;
+
     NSDictionary *out = @{
         @"version" : @1,
         @"user" : @{
@@ -108,34 +136,27 @@ static BOOL KALoadOrCreateLocalUser(void) {
             @"avatarUrl" : gUser.avatar.absoluteString,
         },
     };
-    NSData *data = [NSJSONSerialization dataWithJSONObject:out options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSError *err = nil;
-    if (!data || ![fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&err] ||
-        ![data writeToFile:path options:NSDataWritingAtomic error:&err]) {
-        KALog(@"auth: could not write stable local user to %@ (%@)", path, err.localizedDescription);
-        return NO;
-    }
-    KALog(@"auth: created stable local user %@ in %@", gUser.uid, path);
+    if (!KAWriteJSON(out, path)) return NO;
+    if (existed) KALog(@"auth: updated stable local user %@ in %@", gUser.uid, path);
+    else KALog(@"auth: created stable local user %@ in %@", gUser.uid, path);
     return YES;
+}
+
+static BOOL KALoadOrCreateLocalUser(void) {
+    if (KAReadLocalUser(YES)) return KAPersistLocalUser();
+
+    gUser.uid = KARandomUID();
+    gUser.name = @"Arc User";
+    gUser.email = @"arc-user@keepalive.invalid";
+    gUser.avatar = [NSURL URLWithString:KAPlaceholderAvatar()];
+    gUser.created = [NSDate date];
+    return KAPersistLocalUser();
 }
 
 static BOOL KAHasStoredSession(NSString *path) {
     NSDictionary *root = KAReadJSON(path);
     NSDictionary *user = [root isKindOfClass:[NSDictionary class]] ? [root valueForKeyPath:@"session.user"] : nil;
     return [user isKindOfClass:[NSDictionary class]] && KAString(user[@"id"]) != nil;
-}
-
-static BOOL KAWriteJSON(NSDictionary *out, NSString *path) {
-    NSError *err = nil;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:out options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:&err];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    if (!data || ![fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&err] ||
-        ![data writeToFile:path options:NSDataWritingAtomic error:&err]) {
-        KALog(@"auth: could not write %@ (%@)", path, err.localizedDescription);
-        return NO;
-    }
-    return YES;
 }
 
 static BOOL KABoolValue(id value) {
@@ -145,23 +166,63 @@ static BOOL KABoolValue(id value) {
 static BOOL KACompleteExistingSession(NSString *path) {
     NSDictionary *root = KAReadJSON(path);
     NSDictionary *session = [root isKindOfClass:[NSDictionary class]] ? root[@"session"] : nil;
-    if (![session isKindOfClass:[NSDictionary class]]) return YES;
-    if (KABoolValue(session[@"wasExistingUser"]) && KABoolValue(session[@"finishedOnboarding"])) return YES;
+    if (![session isKindOfClass:[NSDictionary class]]) return NO;
+    NSDictionary *user = [session[@"user"] isKindOfClass:[NSDictionary class]] ? session[@"user"] : nil;
+    NSString *uid = [user isKindOfClass:[NSDictionary class]] ? KAString(user[@"id"]) : nil;
+    if (!uid) return NO;
+
+    BOOL haveLocal = KAReadLocalUser(NO);
+    BOOL sameLocal = haveLocal && [gUser.uid isEqualToString:uid];
+    NSString *localName = sameLocal ? gUser.name : nil;
+    NSString *localEmail = sameLocal ? gUser.email : nil;
+    NSString *localAvatar = sameLocal ? gUser.avatar.absoluteString : nil;
+    NSDate *localCreated = sameLocal ? gUser.created : nil;
+
+    NSMutableDictionary *mutableUser = [user mutableCopy];
+    BOOL userRepaired = NO;
+    if (!KAString(mutableUser[@"name"])) {
+        mutableUser[@"name"] = localName ?: @"Arc User";
+        userRepaired = YES;
+    }
+    if (!KAString(mutableUser[@"email"])) {
+        mutableUser[@"email"] = localEmail ?: @"arc-user@keepalive.invalid";
+        userRepaired = YES;
+    }
+    NSString *avatar = KAString(mutableUser[@"avatarUrl"]) ?: KAString(mutableUser[@"avatarURL"]);
+    if (!KAString(mutableUser[@"avatarUrl"])) {
+        mutableUser[@"avatarUrl"] = avatar ?: localAvatar ?: KAPlaceholderAvatar();
+        userRepaired = YES;
+    }
+    if (![mutableUser[@"createdAt"] isKindOfClass:[NSNumber class]]) {
+        NSDate *created = KADate(mutableUser[@"createdAt"]) ?: localCreated ?: [NSDate date];
+        mutableUser[@"createdAt"] = @(created.timeIntervalSinceReferenceDate);
+        userRepaired = YES;
+    }
+
+    BOOL flagsChanged = !(KABoolValue(session[@"wasExistingUser"]) && KABoolValue(session[@"finishedOnboarding"]));
+    if (!userRepaired && !flagsChanged) return YES;
 
     NSMutableDictionary *out = [root mutableCopy];
     NSMutableDictionary *mutableSession = [session mutableCopy];
+    mutableSession[@"user"] = mutableUser;
     mutableSession[@"wasExistingUser"] = @YES;
     mutableSession[@"finishedOnboarding"] = @YES;
     out[@"version"] = @1;
     out[@"session"] = mutableSession;
     if (!KAWriteJSON(out, path)) return NO;
-    KALog(@"auth: marked existing session as pre-existing and onboarding-complete in %@", path);
+    if (userRepaired) KALog(@"auth: repaired incomplete session for %@ in %@", uid, path);
+    if (flagsChanged) KALog(@"auth: marked existing session as pre-existing and onboarding-complete in %@", path);
     return YES;
 }
 
+static BOOL KALoadStoredUser(void);
+
 static BOOL KAEnsureLocalSession(void) {
     NSString *path = KAAuthStatePath();
-    if (KAHasStoredSession(path)) return KACompleteExistingSession(path);
+    if (KAHasStoredSession(path)) {
+        if (!KACompleteExistingSession(path) || !KALoadStoredUser()) return NO;
+        return KAPersistLocalUser();
+    }
     KALog(@"auth: no usable session in %@; local bypass is needed", path);
     if (!KALoadOrCreateLocalUser()) return NO;
 
@@ -199,7 +260,28 @@ static BOOL KALoadStoredUser(void) {
     NSString *avatar = KAString(user[@"avatarUrl"]) ?: KAString(user[@"avatarURL"]);
     gUser.avatar = avatar ? [NSURL URLWithString:avatar] : nil;
     gUser.created = KADate(user[@"createdAt"]) ?: [NSDate date];
+    KAFillLocalUserDefaults();
     return YES;
+}
+
+NSString *KALocalUserID(void) {
+    return gHaveUser ? gUser.uid : nil;
+}
+
+NSString *KALocalUserName(void) {
+    return gHaveUser ? gUser.name : nil;
+}
+
+NSString *KALocalUserEmail(void) {
+    return gHaveUser ? gUser.email : nil;
+}
+
+NSString *KALocalUserAvatarString(void) {
+    return gHaveUser ? gUser.avatar.absoluteString : nil;
+}
+
+NSDate *KALocalUserCreatedAt(void) {
+    return gHaveUser ? gUser.created : nil;
 }
 
 static NSString *KABase64URL(id json) {

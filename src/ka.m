@@ -109,6 +109,7 @@ __attribute__((constructor)) static void KAInit(void) {
         KAInstallEngineLoader();
         KAInstallCloudKit();
         KAInstallAuth();
+        KAInstallAccountControls();
         KAInstallFirestore();
         KAInstallFlags();
         KAInstallUpdates();
