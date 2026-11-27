@@ -124,10 +124,11 @@ import Testing
         let first = try UserStateStore.load(from: out.appendingPathComponent("standin-1.json"))
         requireEqual(first.lastActivation?.announced, true)
         requireEqual(first.announced, [UserState.installFailedScope: ["rollback:\(Self.iso(noticeAt))"]])
+        requireTrue(first.pendingNotice == nil, "rollback notice consumed once announced")
         let second = try UserStateStore.load(from: out.appendingPathComponent("standin-2.json"))
         requireEqual(second.announced, [UserState.installFailedScope: ["rollback:\(Self.iso(noticeAt))", "relaunch:\(Self.iso(requestedAt))"]])
         requireEqual(second.profileBackup, initial.profileBackup)
-        requireEqual(second.pendingNotice, initial.pendingNotice)
+        requireTrue(second.pendingNotice == nil, "rollback notice stays consumed")
         requireTrue(second.cleanExit)
 
         let repairs = try Self.jsonObject(out.appendingPathComponent("repairs.json"))
