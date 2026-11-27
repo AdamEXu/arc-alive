@@ -99,7 +99,7 @@ static int Read(NSString *store, NSString *userState, NSString *reportPath) {
     if (!expected[@"announced"]) expected[@"announced"] = @{};
     report[@"user_state_unchanged"] = @([sanitized isEqual:expected]);
     report[@"pending_restore"] = @(KAHasPendingProfileRestore());
-    report[@"recent_rollback_notice"] = @(KARecentRollbackNotice());
+    report[@"recent_rollback_notice"] = @(KARecentRollbackNotice(nil));
     report[@"relaunch_activated_nothing"] = @(KARecentRelaunchActivatedNothing(nil));
     report[@"owner"] = @(KAUpdateStoreOwnedByUser(store));
     report[@"phase"] = OrNull(KAUpdateStatePhase(store));

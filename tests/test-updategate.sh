@@ -289,6 +289,30 @@ import json, pathlib, sys
 assert json.loads((pathlib.Path(sys.argv[1]) / "report.json").read_text())["cleared_relaunch_keys"] == []
 PY
 
+S="$TMPBASE/rollback-then-good-activation"; mkdir -p "$S"
+make_store "$S/store" "$(id -u)" staged
+python3 - "$S/user-state.json" <<'PY'
+import datetime, json, sys
+now = datetime.datetime.now(datetime.timezone.utc)
+rollback = (now - datetime.timedelta(seconds=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
+relaunch = (now - datetime.timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+json.dump({
+    "version": 1,
+    "last_engine_serial": 1000,
+    "announced": {"install_failed": ["rollback:" + rollback]},
+    "relaunch_requested_at": relaunch,
+    "pending_notice": {"kind": "rollback", "release_id": "test-release-1", "at": rollback},
+}, open(sys.argv[1], "w"))
+PY
+run_harness run "$S/store" "$S/user-state.json" "$S/report.json"
+python3 - "$S" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+document = json.loads((root / "report.json").read_text())
+assert document["gate"]["activate_result"] == "activated", document
+assert document["cleared_relaunch_keys"] == [], document
+PY
+
 S="$TMPBASE/backup-failure"; mkdir -p "$S"
 make_store "$S/store" "$(id -u)" staged
 echo backup-busy > "$S/store/fake-mode"

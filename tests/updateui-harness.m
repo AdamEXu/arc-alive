@@ -822,6 +822,7 @@ static void TestInstallFailureRecordedSilently(void) {
         ExpectLog(@[]);
         NSDictionary *expected = @{ @"install_failed" : @[ @"rollback:older", key ], @"2026.48.0" : @[ @"low_disk_space" ] };
         Check([rig.host.state[@"announced"] isEqual:expected], [NSString stringWithFormat:@"%@ recorded in the helper's shape: %@", kind, rig.host.state[@"announced"]]);
+        Check(![kind isEqual:@"rollback"] || !rig.host.state[@"pending_notice"], @"rollback notice consumed once recorded");
         FakeHost *host = rig.host;
         Rig again = MakeRig([@"p2-" stringByAppendingString:kind]);
         again.host.state = host.state;

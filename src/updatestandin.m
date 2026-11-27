@@ -725,6 +725,9 @@ typedef NS_ENUM(NSInteger, KARunKind) {
             if (list.count > kAnnouncedInstallFailedLimit) [list removeObjectsInRange:NSMakeRange(0, list.count - kAnnouncedInstallFailedLimit)];
             announced[kAnnouncedInstallFailed] = list;
             state[@"announced"] = announced;
+            NSDictionary *notice = KAJSONValue(state[@"pending_notice"], [NSDictionary class]);
+            NSString *noticeKey = [notice[@"kind"] isEqual:@"rollback"] ? [@"rollback:" stringByAppendingString:KAJSONValue(notice[@"at"], [NSString class]) ?: @"?"] : nil;
+            if ([noticeKey isEqualToString:failure]) [state removeObjectForKey:@"pending_notice"];
             return YES;
         }];
         // A launch-time updater:didAbortWithError: (4005) shows nothing in Arc
