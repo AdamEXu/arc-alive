@@ -144,16 +144,6 @@ check_engine_not_older() {
   fi
 }
 
-NEED_MB=3000
-[ -f "$PIN_ZIP_CACHE" ] || NEED_MB=$((NEED_MB + ${PIN_ZIP_SIZE:-500000000} / 1048576))
-FREE_MB=$(($(df -kP "$SUPPORT" | awk 'NR==2 {print $4}') / 1024))
-log "free ${FREE_MB} MB, need ${NEED_MB} MB"
-[ "$FREE_MB" -ge "$NEED_MB" ] ||
-  fail "Not enough free disk space. Free up $(((NEED_MB - FREE_MB + 1023) / 1024)) GB more, then open this installer again."
-
-say ""
-ask_to_continue "Press Return to install, or close this window to cancel."
-
 if [ "$MODE" = update ] && [ "$(shell_format_of_app "$DESTAPP")" = 2 ] &&
    [ "$(marker_value "$DESTAPP" store)" = "$STORE_ROOT" ]; then
   install_store "$INSTALLED_BUILD" "$DESTAPP/Contents/MacOS/Arc" ||
@@ -167,6 +157,16 @@ if [ "$MODE" = update ] && [ "$(shell_format_of_app "$DESTAPP")" = 2 ] &&
     exit 0
   fi
 fi
+
+NEED_MB=3000
+[ -f "$PIN_ZIP_CACHE" ] || NEED_MB=$((NEED_MB + ${PIN_ZIP_SIZE:-500000000} / 1048576))
+FREE_MB=$(($(df -kP "$SUPPORT" | awk 'NR==2 {print $4}') / 1024))
+log "free ${FREE_MB} MB, need ${NEED_MB} MB"
+[ "$FREE_MB" -ge "$NEED_MB" ] ||
+  fail "Not enough free disk space. Free up $(((NEED_MB - FREE_MB + 1023) / 1024)) GB more, then open this installer again."
+
+say ""
+ask_to_continue "Press Return to install, or close this window to cancel."
 
 SOURCE=""
 LEGACY_ORIGINAL="$SUPPORT/Arc-original.app"
@@ -222,7 +222,11 @@ if [ "$MODE" = update ] && [ "$(shell_format_of_app "$DESTAPP")" = 2 ] &&
 else
   wait_for_arc_quit
 
-  rm -rf "$BACKUP_ROOT"
+  if [ -d "$BACKUP_ROOT" ]; then
+    while IFS= read -r legacy_backup; do
+      [ -n "$legacy_backup" ] && rm -rf "$legacy_backup"
+    done < <(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'Arc profile backup [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]' -print 2>/dev/null)
+  fi
 
   place_app "$WORK/Arc.app" "$DESTDIR/.Arc Alive new.$$.app" ||
     fail "macOS did not allow replacing Arc. Arc was not changed."

@@ -67,6 +67,7 @@ import ArcAliveUpdateCore
         state.channels["stable"] = ChannelTrustState(highestManifestSerial: 12, highestDelegationVersion: 3)
         state.channels["beta"] = ChannelTrustState(highestManifestSerial: 30, highestDelegationVersion: 3)
         state.engineLoadCrashAttempts = ["2026112601": 2]
+        state.refusedAssetHashes = ["2026112701": ["abc"]]
         state.quarantinedEngineSerials = [2_026_112_601]
         try StateStore.saveState(state, layout: layout)
         let loaded = try StateStore.loadState(layout: layout)
@@ -74,6 +75,7 @@ import ArcAliveUpdateCore
         requireEqual(loaded.channels["beta"]?.highestManifestSerial, 30)
         requireEqual(loaded.stagedGeneration, 7)
         requireEqual(loaded.engineLoadCrashAttempts["2026112601"], 2)
+        requireEqual(loaded.refusedAssetHashes["2026112701"], ["abc"])
         requireEqual(loaded.quarantinedEngineSerials, [2_026_112_601])
     }
 

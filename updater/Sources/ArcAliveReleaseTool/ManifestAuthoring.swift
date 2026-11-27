@@ -380,7 +380,7 @@ public enum ManifestAuthoring {
         let year = UInt64(parts.year ?? 1970)
         let month = UInt64(parts.month ?? 1)
         let day = UInt64(parts.day ?? 1)
-        return (year * 1_000_000 + month * 10_000 + day) * 100 + 1
+        return (year * 10_000 + month * 100 + day) * 100 + 1
     }
 
     static func validateReleaseID(_ value: String) throws {

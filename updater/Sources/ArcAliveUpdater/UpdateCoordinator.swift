@@ -338,7 +338,7 @@ public final class UpdateCoordinator {
             state.retryAttempt = 0
             state.nextRetryAt = nil
             state.lastResult = "no_update"
-            state.lastError = noUpdateReasonCode(reason)
+            state.lastError = noUpdateReasonCode(reason) == "already_current" ? nil : noUpdateReasonCode(reason)
             try StateStore.saveState(state, layout: layout)
             let reasonCode = noUpdateReasonCode(reason)
             options.logger?.log("no_update", details: ["reason": reasonCode])
@@ -386,6 +386,17 @@ public final class UpdateCoordinator {
                 reason: "rollback"
             )
         case .update(let candidate):
+            let refusedHashes = state.refusedAssetHashes[String(verified.manifest.serial)] ?? []
+            let engineRefused = !FileManager.default.fileExists(atPath: layout.engineDirectory(serial: candidate.engine.serial).path) && refusedHashes.contains(AssetPin(asset: candidate.engine.asset).sha256)
+            let runtimeRefused = !FileManager.default.fileExists(atPath: layout.runtimeDirectory(serial: candidate.runtime.serial).path) && refusedHashes.contains(AssetPin(asset: candidate.runtime.asset).sha256)
+            if engineRefused || runtimeRefused {
+                state.phase = state.stagedGeneration == nil ? .idle : .staged
+                state.lastResult = "no_update"
+                state.lastError = nil
+                try StateStore.saveState(state, layout: layout)
+                options.logger?.log("refused_asset_skipped", details: ["serial": String(verified.manifest.serial)])
+                return CheckOutcome(result: "no_update", state: state.phase, engineSerial: candidate.engine.serial, reason: "verification_refused")
+            }
             if state.quarantinedEngineSerials.contains(candidate.engine.serial) || state.quarantinedRuntimeSerials.contains(candidate.runtime.serial) {
                 discardPendingTransaction(state: &state)
                 state.phase = state.stagedGeneration == nil ? .idle : .staged
@@ -588,6 +599,8 @@ public final class UpdateCoordinator {
             updatedAt: now
         )
         state.transaction = transaction
+        state.lastResult = nil
+        state.lastError = nil
         state.availableUpdate = available
         state.phase = transaction.assets.isEmpty ? .verifying : .downloading
         try saveTransactionState(state: &state, transaction: &transaction)
@@ -605,6 +618,8 @@ public final class UpdateCoordinator {
             try StateStore.saveState(state, layout: layout)
             return CheckOutcome(result: "recovered_empty_transaction", state: .idle)
         }
+        state.lastResult = nil
+        state.lastError = nil
         options.logger?.log("transaction_resumed", transaction: transaction.id, details: ["phase": state.phase.rawValue])
         return try await processTransaction(state: &state, transaction: &transaction)
     }
@@ -661,7 +676,7 @@ public final class UpdateCoordinator {
             }
             let hash = try FileUtilities.sha256File(at: partFile)
             guard hash == asset.pin.sha256 else {
-                throw UpdaterError.sha256Mismatch(path: partFile.path)
+                throw AssetVerificationFailure(assetHash: asset.pin.sha256, underlying: UpdaterError.sha256Mismatch(path: partFile.path))
             }
             asset.bytesDownloaded = actualSize
             asset.downloadComplete = true
@@ -708,15 +723,19 @@ public final class UpdateCoordinator {
                 state.phase = .verifying
                 try saveTransactionState(state: &state, transaction: &transaction)
                 let extractDirectory = URL(fileURLWithPath: asset.extractDirectory, isDirectory: true)
-                switch asset.kind {
-                case .engine:
-                    _ = try ArtifactVerifier.verifyExtractedEngine(root: extractDirectory, pin: asset.pin, serial: asset.serial, tools: options.verificationTools)
-                case .runtime:
-                    if options.verificationTools.verifyCodeSignatures {
-                        try ArtifactVerifier.verifyExtractedRuntime(root: extractDirectory, pin: asset.pin, serial: asset.serial)
-                    } else {
-                        try ArtifactVerifier.verifyTree(root: extractDirectory, pin: asset.pin, kind: .runtime, serial: asset.serial)
+                do {
+                    switch asset.kind {
+                    case .engine:
+                        _ = try ArtifactVerifier.verifyExtractedEngine(root: extractDirectory, pin: asset.pin, serial: asset.serial, tools: options.verificationTools)
+                    case .runtime:
+                        if options.verificationTools.verifyCodeSignatures {
+                            try ArtifactVerifier.verifyExtractedRuntime(root: extractDirectory, pin: asset.pin, serial: asset.serial)
+                        } else {
+                            try ArtifactVerifier.verifyTree(root: extractDirectory, pin: asset.pin, kind: .runtime, serial: asset.serial)
+                        }
                     }
+                } catch {
+                    throw AssetVerificationFailure(assetHash: asset.pin.sha256, underlying: error)
                 }
                 asset.verificationComplete = true
                 transaction.assets[index] = asset
@@ -1097,7 +1116,18 @@ public final class UpdateCoordinator {
     private func recordFailure(error: Error, state input: UpdateState) throws {
         var state = input
         let effectiveError = (error as? DownloadInterruption)?.underlying ?? (error as? TransactionFailure)?.underlying ?? error
-        if let updaterError = effectiveError as? UpdaterError,
+        if let refusal = effectiveError as? AssetVerificationFailure,
+           let serial = state.transaction?.manifestSerial {
+            let key = String(serial)
+            var hashes = state.refusedAssetHashes[key] ?? []
+            if !hashes.contains(refusal.assetHash) {
+                hashes.append(refusal.assetHash)
+                hashes.sort()
+                state.refusedAssetHashes[key] = hashes
+            }
+        }
+        let verificationError = (effectiveError as? AssetVerificationFailure)?.underlying ?? effectiveError
+        if let updaterError = verificationError as? UpdaterError,
            case .engineLoadCheckCrashed(let serial, let detail) = updaterError {
             let key = String(serial)
             let attempts = (state.engineLoadCrashAttempts[key] ?? 0) + 1
@@ -1264,6 +1294,12 @@ public final class UpdateCoordinator {
 }
 
 struct DownloadInterruption: Error, CustomStringConvertible {
+    let underlying: Error
+    var description: String { String(describing: underlying) }
+}
+
+struct AssetVerificationFailure: Error, CustomStringConvertible {
+    let assetHash: String
     let underlying: Error
     var description: String { String(describing: underlying) }
 }

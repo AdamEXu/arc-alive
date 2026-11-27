@@ -729,6 +729,7 @@ public final class UpdateLifecycle {
         state.lastResult = "rollback"
         state.lastError = nil
         try StateStore.saveState(state, layout: layout)
+        _ = try pruneStoreLocked(state: state)
         try removeUnmanagedBackups(referencedPath: nil)
         options.logger?.log("rollback_completed", details: ["from": String(rollback.fromGeneration), "to": String(rollback.toGeneration), "reason": rollback.reason])
     }
