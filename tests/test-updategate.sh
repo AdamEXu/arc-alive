@@ -209,6 +209,7 @@ assert report["starting_generation"] == 1 and report["ending_generation"] == 1
 assert "reexec" not in report
 lines = (root / "store/helper-log").read_text().splitlines()
 assert len(lines) == 1 and lines[0].startswith("activate\t"), lines
+assert "\t--pid\t" in lines[0] and "\t--channel\t" in lines[0], lines
 state = json.loads((root / "user-state.json").read_text())
 assert "last_activation" not in state
 PY

@@ -27,6 +27,8 @@ public struct LifecycleOptions {
     public var http: HTTPClientOptions
     public var stagedManifestRefreshAge: TimeInterval
     public var automaticMinimumInterval: TimeInterval
+    public var activationRefreshBudget: TimeInterval
+    public var allowsActivationManifestRefresh: Bool
 
     public init(
         logger: UpdateLogger? = nil,
@@ -52,7 +54,9 @@ public struct LifecycleOptions {
         rootKeys: [Ed25519PublicKey] = TrustAnchors.production,
         http: HTTPClientOptions = HTTPClientOptions(),
         stagedManifestRefreshAge: TimeInterval = 4 * 3_600,
-        automaticMinimumInterval: TimeInterval = 3_600
+        automaticMinimumInterval: TimeInterval = 3_600,
+        activationRefreshBudget: TimeInterval = 3,
+        allowsActivationManifestRefresh: Bool = true
     ) {
         self.logger = logger
         self.now = now
@@ -78,6 +82,8 @@ public struct LifecycleOptions {
         self.http = http
         self.stagedManifestRefreshAge = stagedManifestRefreshAge
         self.automaticMinimumInterval = automaticMinimumInterval
+        self.activationRefreshBudget = activationRefreshBudget
+        self.allowsActivationManifestRefresh = allowsActivationManifestRefresh
     }
 }
 
@@ -259,11 +265,12 @@ public final class UpdateLifecycle {
             }
             target = try validateGeneration(stagedGeneration, requireExternalCapability: true)
         }
-        if let heldSerial = try heldSerialForActivation(state: &state, target: target) {
-            discardHeldGenerationForActivation(stagedGeneration, heldSerial: heldSerial, metadata: target, state: &state)
-            return LifecycleOutput(command: "activate", result: "discarded", state: .idle, generation: stagedGeneration, releaseID: state.stagedReleaseID ?? target.releaseID, reason: "held")
-        }
         let current = try validateGeneration(activeGeneration, requireExternalCapability: false)
+        if let refusal = activationRefusal(state: state, target: target, current: current) {
+            let releaseID = state.stagedReleaseID ?? target.releaseID
+            try discardRefusedGenerationForActivation(stagedGeneration, refusal: refusal, metadata: target, state: &state)
+            return LifecycleOutput(command: "activate", result: "discarded", state: .idle, generation: stagedGeneration, releaseID: releaseID, reason: "held")
+        }
         if target.engineSerial != current.engineSerial {
             do {
                 try preflightProfileBackup()
@@ -1170,11 +1177,13 @@ public final class UpdateLifecycle {
         if let stored = state.channels[options.channel]?.manifestURLs, !stored.isEmpty {
             return UpdaterOptions.appendingCompiledInManifestURLs(to: stored, channel: options.channel)
         }
-        if !options.manifestURLs.isNilOrEmpty { return options.manifestURLs ?? [] }
         return UpdateEndpoints.compiledInManifestURLs(channel: options.channel)
     }
 
+    // Runs inside the launch gate, which blocks Arc's start: the whole refresh is held to
+    // activationRefreshBudget whatever the URL count, retries or a server trickling bytes.
     private func refreshManifestBeforeActivation(state: inout UpdateState, generation: Int) throws {
+        guard options.allowsActivationManifestRefresh else { return }
         let urls = activationManifestURLs(state: state)
         guard !urls.isEmpty else { return }
         if let lastNetwork = state.lastNetworkCheckAt,
@@ -1184,21 +1193,39 @@ public final class UpdateLifecycle {
         }
         state.lastNetworkCheckAt = options.now()
         try StateStore.saveState(state, layout: layout)
-        let client = HTTPClient(options: options.http)
-        var fetched: FetchedData?
-        var fetchError: Error?
+        let budget = max(options.activationRefreshBudget, 0.1)
+        let deadline = Date().addingTimeInterval(budget)
+        var http = options.http
+        http.requestTimeout = min(http.requestTimeout, budget)
+        http.retryDelays = []
+        let callerCancelled = http.isCancelled
+        http.isCancelled = { callerCancelled() || Date() >= deadline }
+        let client = HTTPClient(options: http)
+        let box = ActivationFetchBox()
         let semaphore = DispatchSemaphore(value: 0)
-        Task {
+        let cacheFile = layout.manifestCacheFile
+        let channel = options.channel
+        let task = Task {
             do {
-                fetched = try await client.fetchManifest(urls: urls, cacheFile: layout.manifestCacheFile, channel: options.channel)
+                box.finish(.success(try await client.fetchManifest(urls: urls, cacheFile: cacheFile, channel: channel)))
             } catch {
-                fetchError = error
+                box.finish(.failure(error))
             }
             semaphore.signal()
         }
-        semaphore.wait()
-        guard let fetched else {
-            options.logger?.log("activation_manifest_refresh_failed", details: ["generation": String(generation), "error": fetchError.map { String(describing: $0) } ?? "unknown"])
+        if semaphore.wait(timeout: .now() + budget + 0.5) == .timedOut {
+            task.cancel()
+            options.logger?.log("activation_manifest_refresh_failed", details: ["generation": String(generation), "error": "time limit of \(budget) s reached"])
+            return
+        }
+        let fetched: FetchedData
+        switch box.result {
+        case .success(let data)?:
+            fetched = data
+        case .failure(let error)?:
+            options.logger?.log("activation_manifest_refresh_failed", details: ["generation": String(generation), "error": String(describing: error)])
+            return
+        case nil:
             return
         }
         do {
@@ -1226,13 +1253,13 @@ public final class UpdateLifecycle {
         }
     }
 
-    private func verifiedCachedManifestForActivation(state: UpdateState) throws -> VerifiedManifest? {
+    private func verifiedCachedManifestForActivation(state: UpdateState) -> VerifiedManifest? {
         let urls = activationManifestURLs(state: state)
         guard let first = urls.first else { return nil }
         let client = HTTPClient(options: options.http)
         guard let cached = client.cachedManifest(url: first, cacheFile: layout.manifestCacheFile, channel: options.channel) else { return nil }
         let channelState = state.channels[options.channel] ?? ChannelTrustState()
-        return try ManifestVerifier(rootKeys: options.rootKeys).verify(
+        return try? ManifestVerifier(rootKeys: options.rootKeys).verify(
             envelopeData: cached.data,
             context: VerificationContext(
                 now: options.now(),
@@ -1243,34 +1270,48 @@ public final class UpdateLifecycle {
         )
     }
 
-    private func heldSerialForActivation(state: inout UpdateState, target: GenerationMetadata) throws -> UInt64? {
-        guard let verified = try? verifiedCachedManifestForActivation(state: state) else { return nil }
-        if verified.manifest.holds.contains(target.engineSerial) { return target.engineSerial }
-        if verified.manifest.holds.contains(target.runtimeSerial) { return target.runtimeSerial }
-        if verified.manifest.rollback?.from == target.engineSerial { return target.engineSerial }
+    private struct ActivationRefusal {
+        let serial: UInt64
+        let quarantineEngine: Bool
+    }
+
+    // Only serials the staged generation would newly bring in count; a hold on what already
+    // runs is the check path's business. Holds can be lifted, so only a rollback source is
+    // quarantined, as the check path does.
+    private func activationRefusal(state: UpdateState, target: GenerationMetadata, current: GenerationMetadata) -> ActivationRefusal? {
+        guard let verified = verifiedCachedManifestForActivation(state: state) else { return nil }
+        let manifest = verified.manifest
+        let newEngine = target.engineSerial != current.engineSerial ? target.engineSerial : nil
+        let newRuntime = target.runtimeSerial != current.runtimeSerial ? target.runtimeSerial : nil
+        if let newEngine, manifest.rollback?.from == newEngine {
+            return ActivationRefusal(serial: newEngine, quarantineEngine: true)
+        }
+        if let newEngine, manifest.holds.contains(newEngine) {
+            return ActivationRefusal(serial: newEngine, quarantineEngine: false)
+        }
+        if let newRuntime, manifest.holds.contains(newRuntime) {
+            return ActivationRefusal(serial: newRuntime, quarantineEngine: false)
+        }
         return nil
     }
 
-    private func discardHeldGenerationForActivation(_ number: Int, heldSerial: UInt64, metadata: GenerationMetadata, state: inout UpdateState) {
-        if metadata.engineSerial == heldSerial, !state.quarantinedEngineSerials.contains(heldSerial) {
-            state.quarantinedEngineSerials.append(heldSerial)
+    private func discardRefusedGenerationForActivation(_ number: Int, refusal: ActivationRefusal, metadata: GenerationMetadata, state: inout UpdateState) throws {
+        if refusal.quarantineEngine, !state.quarantinedEngineSerials.contains(refusal.serial) {
+            state.quarantinedEngineSerials.append(refusal.serial)
             state.quarantinedEngineSerials.sort()
+            options.logger?.log("engine_quarantined", details: ["serial": String(refusal.serial), "reason": "remote_rollback"])
         }
-        if metadata.runtimeSerial == heldSerial, !state.quarantinedRuntimeSerials.contains(heldSerial) {
-            state.quarantinedRuntimeSerials.append(heldSerial)
-            state.quarantinedRuntimeSerials.sort()
-        }
-        try? FileManager.default.removeItem(at: layout.generationDirectory(number))
         state.phase = .idle
         state.stagedGeneration = nil
         state.stagedReleaseID = nil
         state.availableUpdate = nil
         state.lastResult = "no_update"
         state.lastError = "held"
-        try? StateStore.saveState(state, layout: layout)
+        try StateStore.saveState(state, layout: layout)
+        try? FileManager.default.removeItem(at: layout.generationDirectory(number))
         discardActivationArtifactIfUnreferenced(kind: .engine, serial: metadata.engineSerial)
         discardActivationArtifactIfUnreferenced(kind: .runtime, serial: metadata.runtimeSerial)
-        options.logger?.log("held_staged_generation_discarded", details: ["generation": String(number), "serial": String(heldSerial), "at": "activation"])
+        options.logger?.log("held_staged_generation_discarded", details: ["generation": String(number), "serial": String(refusal.serial), "at": "activation"])
     }
 
     private func discardActivationArtifactIfUnreferenced(kind: ArtifactKind, serial: UInt64) {
@@ -1718,12 +1759,19 @@ private final class ArcOpenAttempt: @unchecked Sendable {
     }
 }
 
+private final class ActivationFetchBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Result<FetchedData, Error>?
 
-private extension Optional where Wrapped == [String] {
-    var isNilOrEmpty: Bool {
-        switch self {
-        case .none: true
-        case .some(let values): values.isEmpty
-        }
+    func finish(_ result: Result<FetchedData, Error>) {
+        lock.lock()
+        stored = result
+        lock.unlock()
+    }
+
+    var result: Result<FetchedData, Error>? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
     }
 }

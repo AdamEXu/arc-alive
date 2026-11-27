@@ -900,14 +900,26 @@ static BOOL KAUpdateAutomaticChecksEnabled(void) {
     return ![enabled isKindOfClass:[NSNumber class]] || [enabled boolValue];
 }
 
-NSArray *KAUpdateCheckCommand(NSString *kind) {
-    NSMutableArray *command = [NSMutableArray arrayWithArray:@[ @"check", @"--kind", kind, @"--channel", KAUpdateChannel() ]];
+static void KAAppendManifestOptions(NSMutableArray *command) {
+    [command addObjectsFromArray:@[ @"--channel", KAUpdateChannel() ]];
     id urls = KAConfigValue(@"updates.manifestURLs");
     if ([urls isKindOfClass:[NSArray class]]) {
         for (NSString *url in urls) {
             if ([url isKindOfClass:[NSString class]] && url.length) [command addObjectsFromArray:@[ @"--manifest-url", url ]];
         }
     }
+}
+
+NSArray *KAUpdateCheckCommand(NSString *kind) {
+    NSMutableArray *command = [NSMutableArray arrayWithArray:@[ @"check", @"--kind", kind ]];
+    KAAppendManifestOptions(command);
+    return command;
+}
+
+static NSArray *KAUpdateActivateCommand(void) {
+    NSMutableArray *command = [NSMutableArray arrayWithArray:@[ @"activate", @"--pid", [NSString stringWithFormat:@"%d", getpid()] ]];
+    KAAppendManifestOptions(command);
+    if (!KAUpdateAutomaticChecksEnabled()) [command addObject:@"--no-manifest-refresh"];
     return command;
 }
 
@@ -1148,7 +1160,7 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
         if (owner) {
             gGateStartedAt = CFAbsoluteTimeGetCurrent();
             KARepairUserState();
-            int activateRC = KARunHelper(root, @[ @"activate", @"--pid", [NSString stringWithFormat:@"%d", getpid()] ], &activationOutput);
+            int activateRC = KARunHelper(root, KAUpdateActivateCommand(), &activationOutput);
             report[@"activate_rc"] = @(activateRC);
             if (activationOutput) report[@"activate_result"] = activationOutput[@"result"];
             rollbackSeen = [activationOutput[@"result"] isEqualToString:@"rolled_back"];

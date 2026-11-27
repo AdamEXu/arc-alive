@@ -666,46 +666,136 @@ final class EventCollector: @unchecked Sendable {
         requireEqual(status.stagedGeneration, nil)
     }
 
-    @Test
-    func activationDiscardsStagedGenerationHeldByNewestCachedManifest() async throws {
-        let fixture = try makeEndToEndFixture(name: "activation-held")
-        defer { fixture.server.stop() }
+    private func stageAndCache(_ fixture: EndToEndFixture, cachedEnvelope: (EndToEndFixture) throws -> Data) async throws -> StoreLayout {
         let first = try await fixture.coordinator().check(manual: true)
         requireEqual(first.result, "staged")
         let layout = StoreLayout(root: fixture.store)
         requireTrue(FileManager.default.fileExists(atPath: layout.generationDirectory(2).path))
-
-        let heldEnvelope = try fixture.manifestData(serial: 2_026_112_603, holds: [2_026_112_601])
         var cache = ManifestCache()
-        cache.channels["stable"] = ManifestChannelCache(body: heldEnvelope)
+        cache.channels["stable"] = ManifestChannelCache(body: try cachedEnvelope(fixture))
         try JSONEncoder().encode(cache).write(to: layout.manifestCacheFile)
         var state = try StateStore.loadState(layout: layout)
         state.channels["stable"] = ChannelTrustState(highestManifestSerial: 2_026_112_603, highestDelegationVersion: 1)
         try StateStore.saveState(state, layout: layout)
+        return layout
+    }
 
+    private func activationLifecycle(_ fixture: EndToEndFixture, manifestURLs: [String], http: HTTPClientOptions, refreshAge: TimeInterval = 365 * 86400, budget: TimeInterval = 3) throws -> UpdateLifecycle {
         let profile = fixture.root.appendingPathComponent("ActivationProfile", isDirectory: true)
         let support = fixture.root.appendingPathComponent("ActivationSupport", isDirectory: true)
         try FileManager.default.createDirectory(at: profile.appendingPathComponent("Default/Network"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        var http = HTTPClientOptions(allowInsecureLocalhost: true)
-        http.requestTimeout = 1
-        let lifecycle = UpdateLifecycle(storeRoot: fixture.store, options: LifecycleOptions(
+        return UpdateLifecycle(storeRoot: fixture.store, options: LifecycleOptions(
             profileDirectory: profile,
             userStateFile: support.appendingPathComponent("user-state.json"),
             backupRoot: support.appendingPathComponent("Profile Backups", isDirectory: true),
             channel: "stable",
-            manifestURLs: [fixture.manifestURL],
+            manifestURLs: manifestURLs,
             rootKeys: fixture.keys.rootAnchors,
             http: http,
-            stagedManifestRefreshAge: 365 * 86400
+            stagedManifestRefreshAge: refreshAge,
+            activationRefreshBudget: budget
         ))
-        let output = try lifecycle.activate()
+    }
+
+    @Test
+    func activationDiscardsStagedGenerationHeldByNewestCachedManifest() async throws {
+        let fixture = try makeEndToEndFixture(name: "activation-held")
+        defer { fixture.server.stop() }
+        let layout = try await stageAndCache(fixture) { try $0.manifestData(serial: 2_026_112_603, holds: [2_026_112_601]) }
+        var http = HTTPClientOptions(allowInsecureLocalhost: true)
+        http.requestTimeout = 1
+        let output = try activationLifecycle(fixture, manifestURLs: [fixture.manifestURL], http: http).activate()
         requireEqual(output.result, "discarded")
         requireEqual(output.reason, "held")
         requireTrue(!FileManager.default.fileExists(atPath: layout.generationDirectory(2).path))
         let finalState = try StateStore.loadState(layout: layout)
         requireEqual(finalState.phase, .idle)
+        requireEqual(finalState.stagedGeneration, nil)
+        requireTrue(!finalState.quarantinedEngineSerials.contains(2_026_112_601), "a hold can be lifted, so it must not quarantine")
+    }
+
+    @Test
+    func activationQuarantinesStagedEngineNamedAsRollbackSource() async throws {
+        let fixture = try makeEndToEndFixture(name: "activation-rollback")
+        defer { fixture.server.stop() }
+        let layout = try await stageAndCache(fixture) { fixture in
+            let asset = ManifestFactory.asset(urls: [fixture.server.url("engine.zip")], size: fixture.engineAsset.size, sha256: fixture.engineAsset.sha256, unpackedSize: fixture.engineAsset.unpackedSize, treeSHA256: fixture.engineAsset.treeSHA256, certificateSHA1: fixture.engineAsset.certificateSHA1)
+            return try fixture.manifestData(
+                serial: 2_026_112_603,
+                rollback: ["from": 2_026_112_601, "to": 1_000],
+                enginesOverride: [
+                    ManifestFactory.engine(serial: 2_026_112_601, chromium: "159.0.8154.34", asset: asset),
+                    ManifestFactory.engine(serial: 1_000, chromium: "158.0.0.0", asset: asset)
+                ]
+            )
+        }
+        let output = try activationLifecycle(fixture, manifestURLs: [fixture.manifestURL], http: HTTPClientOptions(allowInsecureLocalhost: true)).activate()
+        requireEqual(output.result, "discarded")
+        let finalState = try StateStore.loadState(layout: layout)
+        requireEqual(finalState.phase, .idle)
         requireTrue(finalState.quarantinedEngineSerials.contains(2_026_112_601))
+    }
+
+    @Test
+    func activationIgnoresHoldOnSerialAlreadyRunning() async throws {
+        let fixture = try makeEndToEndFixture(name: "activation-held-current")
+        defer { fixture.server.stop() }
+        let layout = try await stageAndCache(fixture) { try $0.manifestData(serial: 2_026_112_603, holds: [1_000]) }
+        let lifecycle = try activationLifecycle(fixture, manifestURLs: [fixture.manifestURL], http: HTTPClientOptions(allowInsecureLocalhost: true))
+        let output = try lifecycle.activate()
+        requireTrue(output.result != "discarded", "got \(output.result)")
+        requireTrue(FileManager.default.fileExists(atPath: layout.generationDirectory(2).path))
+    }
+
+    private func hangingManifestURLs(_ listener: Int32) -> [String] {
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, length) } }
+        requireEqual(bound, 0)
+        requireEqual(listen(listener, 8), 0)
+        _ = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(listener, $0, &length) } }
+        let port = Int(UInt16(bigEndian: address.sin_port))
+        return ["http://127.0.0.1:\(port)/stable.json", "http://127.0.0.1:\(port)/fallback.json"]
+    }
+
+    @Test
+    func activationRefreshStaysWithinItsTimeLimitWhenTheServerHangs() async throws {
+        let fixture = try makeEndToEndFixture(name: "activation-hang")
+        defer { fixture.server.stop() }
+        let layout = try await stageAndCache(fixture) { try $0.manifestData(serial: 2_026_112_603, holds: [14]) }
+        let listener = socket(AF_INET, SOCK_STREAM, 0)
+        requireTrue(listener >= 0)
+        defer { close(listener) }
+        let lifecycle = try activationLifecycle(fixture, manifestURLs: hangingManifestURLs(listener), http: HTTPClientOptions(allowInsecureLocalhost: true), refreshAge: 0, budget: 1)
+        let started = Date()
+        let output = try lifecycle.activate()
+        let elapsed = Date().timeIntervalSince(started)
+        requireTrue(elapsed < 4, "activation took \(elapsed) s")
+        requireEqual(output.result, "discarded")
+        let finalState = try StateStore.loadState(layout: layout)
+        requireTrue(finalState.lastNetworkCheckAt != nil)
+    }
+
+    @Test
+    func activationRefreshObeysTheOneHourRule() async throws {
+        let fixture = try makeEndToEndFixture(name: "activation-hour")
+        defer { fixture.server.stop() }
+        let layout = try await stageAndCache(fixture) { try $0.manifestData(serial: 2_026_112_603, holds: [14]) }
+        var state = try StateStore.loadState(layout: layout)
+        state.lastNetworkCheckAt = Date().addingTimeInterval(-600)
+        try StateStore.saveState(state, layout: layout)
+        let listener = socket(AF_INET, SOCK_STREAM, 0)
+        requireTrue(listener >= 0)
+        defer { close(listener) }
+        let lifecycle = try activationLifecycle(fixture, manifestURLs: hangingManifestURLs(listener), http: HTTPClientOptions(allowInsecureLocalhost: true), refreshAge: 0, budget: 30)
+        let started = Date()
+        let output = try lifecycle.activate()
+        requireTrue(Date().timeIntervalSince(started) < 2, "a refresh within one hour of the last network check must not touch the network")
+        requireEqual(output.result, "discarded")
     }
 
     @Test

@@ -13,6 +13,7 @@ struct CLIConfiguration {
     var store = URL(fileURLWithPath: StoreLocation.root)
     var manual = false
     var noStage = false
+    var noManifestRefresh = false
     var events = false
     var json = false
     var channel = "stable"
@@ -100,6 +101,8 @@ func parseArguments(_ arguments: [String]) throws -> CLIConfiguration {
             configuration.manual = kind == "manual"
         case "--no-stage":
             configuration.noStage = true
+        case "--no-manifest-refresh":
+            configuration.noManifestRefresh = true
         case "--events":
             configuration.events = true
         case "--json":
@@ -190,6 +193,7 @@ func usage() -> String {
       --kind automatic|manual       check kind, default automatic
       --manual                        alias for --kind manual
       --no-stage                    report an available update without downloading it
+      --no-manifest-refresh         activate: use only the cached manifest, no network
       --events                      write newline-delimited JSON progress events
       --json                        print machine-readable status
       --channel NAME                  stable or beta, default stable
@@ -349,7 +353,8 @@ func makeLifecycle(_ configuration: CLIConfiguration) throws -> UpdateLifecycle 
         channel: configuration.channel,
         manifestURLs: configuration.manifestURLs.isEmpty ? nil : configuration.manifestURLs,
         rootKeys: parts.rootKeys,
-        http: parts.http
+        http: parts.http,
+        allowsActivationManifestRefresh: !configuration.noManifestRefresh
     )
     #if TESTING
     if let openExecutable = configuration.openExecutable {
