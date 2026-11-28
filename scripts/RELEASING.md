@@ -313,7 +313,9 @@ The dry-run uses the fixed test-only anchors through the explicit `ARC_ALIVE_REL
 
 ## 10. Build and publish the installer zip
 
-Rebuild the installer whenever stable gets a new runtime, and at least once per manifest re-signing period so new users start from a fresh seed. After the stable manifest is live:
+Engine-only and runtime-only releases need no installer release. At install time the installer fetches the live stable manifest, verifies it with the same trust chain as the updater, and uses it when its serial is newer than the embedded seed, downloading the engine and, when it differs from `Payload/`, the runtime it names. It falls back to the seed when the fetch or verification fails, the live serial is not newer, or the live release is outside the new install's rollout cohort. `--offline` uses only the seed and `Payload/`.
+
+Rebuild the installer only when the installer scripts, the shell (`apply.sh`, `inject`), the pinned Arc or the root anchors change, or when the seed has expired and offline installs should work again. After the stable manifest is live:
 
 ```sh
 INSTALLER_TAG=installer-2026.48.1 \
@@ -361,7 +363,7 @@ The installer is not code signed or notarized: anyone who can change the GitHub 
 7. Let the owner Mac and the VM update from beta.
 8. Repeat steps 4 to 6 for stable at a low rollout, then `promote` (section 8).
 9. If problems appear: `hold` with rollout 0, or an emergency rollback.
-10. When stable has a new runtime, rebuild and publish the installer zip, then commit and push the regenerated `docs/install` (section 10).
+10. No installer release is needed for an engine or runtime release. Rebuild it only for the cases in section 10.
 
 ## Cloudflare Pages setup
 
