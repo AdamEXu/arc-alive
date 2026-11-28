@@ -62,6 +62,7 @@ import ArcAliveUpdateCore
                 runtimePayload: runtimePayload,
                 seedManifest: seed,
                 arcBuild: 91_540,
+                offline: true,
                 rootKeys: keys.rootAnchors,
                 http: http,
                 verificationTools: tools
@@ -276,6 +277,7 @@ import ArcAliveUpdateCore
                 runtimePayload: runtime,
                 seedManifest: seed,
                 arcBuild: 91_540,
+                offline: true,
                 rootKeys: [],
                 verificationTools: VerificationTools(verifyCodeSignatures: false, verifyEngineCompatibility: false, performDLCheck: false)
             )

@@ -9,6 +9,7 @@ public struct InstallOptions {
     public var shellFormat: Int
     public var channel: String
     public var manifestURLs: [String]?
+    public var offline: Bool
     public var rootKeys: [Ed25519PublicKey]
     public var http: HTTPClientOptions
     public var verificationTools: VerificationTools
@@ -22,6 +23,7 @@ public struct InstallOptions {
         shellFormat: Int = 2,
         channel: String = "stable",
         manifestURLs: [String]? = nil,
+        offline: Bool = false,
         rootKeys: [Ed25519PublicKey] = TrustAnchors.production,
         http: HTTPClientOptions = HTTPClientOptions(),
         verificationTools: VerificationTools = VerificationTools(),
@@ -34,6 +36,7 @@ public struct InstallOptions {
         self.shellFormat = shellFormat
         self.channel = channel
         self.manifestURLs = manifestURLs
+        self.offline = offline
         self.rootKeys = rootKeys
         self.http = http
         self.verificationTools = verificationTools
@@ -99,8 +102,9 @@ public final class StoreInstaller {
             defer { withExtendedLifetime(lock) {} }
 
             var state = loadStateForInstall()
-            let verified = try await verifiedSeedManifest(channelState: state.channels[options.channel] ?? ChannelTrustState())
-            let candidate = try selectCandidate(manifest: verified.manifest, installID: metadata.installID)
+            let chosen = try await chooseManifest(channelState: state.channels[options.channel] ?? ChannelTrustState(), installID: metadata.installID)
+            let verified = chosen.verified
+            let candidate = chosen.candidate
             try await installRuntime(candidate.runtime)
             try await installEngine(candidate.engine)
             let generation = try writeGeneration(candidate: candidate)
@@ -266,7 +270,19 @@ public final class StoreInstaller {
         )
     }
 
-    private func verifiedSeedManifest(channelState: ChannelTrustState) async throws -> VerifiedManifest {
+    private struct AcceptedManifest {
+        var verified: VerifiedManifest
+        var fetched: FetchedData
+    }
+
+    private struct ChosenManifest {
+        var verified: VerifiedManifest
+        var candidate: UpdateCandidate
+    }
+
+    // A live manifest must be strictly newer than the seed, so a replayed old
+    // manifest cannot roll a fresh install back below what the installer ships.
+    private func chooseManifest(channelState: ChannelTrustState, installID: String) async throws -> ChosenManifest {
         let verifier = ManifestVerifier(rootKeys: options.rootKeys)
         let context = VerificationContext(
             now: options.now(),
@@ -274,32 +290,89 @@ public final class StoreInstaller {
             highestAcceptedManifestSerial: channelState.highestManifestSerial,
             highestAcceptedDelegationVersion: channelState.highestDelegationVersion
         )
-        let seedData = try Data(contentsOf: options.seedManifest)
+        var seed: AcceptedManifest?
+        var seedError: Error?
         do {
-            let verified = try verifier.verify(envelopeData: seedData, context: context)
-            HTTPClient(options: options.http).recordAcceptedManifest(
-                FetchedData(url: options.seedManifest.absoluteURL, data: seedData, etag: nil, notModified: false),
-                cacheFile: layout.manifestCacheFile,
-                channel: options.channel
+            let data = try Data(contentsOf: options.seedManifest)
+            seed = AcceptedManifest(
+                verified: try verifier.verify(envelopeData: data, context: context),
+                fetched: FetchedData(url: options.seedManifest.absoluteURL, data: data, etag: nil, notModified: false)
             )
-            return verified
         } catch {
+            seedError = error
             options.logger?.log("install_seed_manifest_rejected", details: ["error": String(describing: error)])
         }
-        let urls: [String]
-        if let overrides = options.manifestURLs, !overrides.isEmpty {
-            urls = overrides
+        let seedCandidate = seed.flatMap { try? evaluate($0.verified.manifest, installID: installID, kind: .manual) }
+
+        var live: AcceptedManifest?
+        var liveProblem: String
+        var liveError: Error?
+        if options.offline {
+            liveProblem = "offline"
         } else {
-            urls = UpdateEndpoints.compiledInManifestURLs(channel: options.channel)
+            do {
+                let fetched = try await liveHTTPClient().fetchManifest(urls: manifestURLs(), cacheFile: layout.manifestCacheFile, channel: options.channel)
+                let verified = try verifier.verify(envelopeData: fetched.data, context: context)
+                if let seed, verified.manifest.serial <= seed.verified.manifest.serial {
+                    liveProblem = "live serial \(verified.manifest.serial) is not newer than seed serial \(seed.verified.manifest.serial)"
+                } else {
+                    live = AcceptedManifest(verified: verified, fetched: fetched)
+                    liveProblem = ""
+                }
+            } catch {
+                liveError = error
+                liveProblem = "live manifest unusable: \(error)"
+            }
         }
-        let client = HTTPClient(options: options.http)
-        let fetched = try await client.fetchManifest(urls: urls, cacheFile: layout.manifestCacheFile, channel: options.channel)
-        let verified = try verifier.verify(envelopeData: fetched.data, context: context)
-        client.recordAcceptedManifest(fetched, cacheFile: layout.manifestCacheFile, channel: options.channel)
-        return verified
+
+        if let live {
+            let manifest = live.verified.manifest
+            let noSeedFallback = seedCandidate.map { manifest.holds.contains($0.engine.serial) || manifest.holds.contains($0.runtime.serial) } ?? true
+            // With a usable seed to fall back on, a staged live release reaches
+            // new installs in the same rollout cohort as automatic updates.
+            do {
+                let candidate = try evaluate(manifest, installID: installID, kind: noSeedFallback ? .manual : .automatic)
+                return accept(live, candidate: candidate, source: "live", reason: seed.map { "live serial \(manifest.serial) is newer than seed serial \($0.verified.manifest.serial)" } ?? "seed manifest unusable")
+            } catch {
+                guard !noSeedFallback else { throw error }
+                liveProblem = "live serial \(manifest.serial) offers nothing to this install: \(error)"
+            }
+        }
+        guard let seed else {
+            throw liveError ?? seedError ?? UpdaterError.verificationFailed("no usable manifest")
+        }
+        let candidate = try seedCandidate ?? evaluate(seed.verified.manifest, installID: installID, kind: .manual)
+        return accept(seed, candidate: candidate, source: "seed", reason: liveProblem)
     }
 
-    private func selectCandidate(manifest: ManifestPayload, installID: String) throws -> UpdateCandidate {
+    private func accept(_ manifest: AcceptedManifest, candidate: UpdateCandidate, source: String, reason: String) -> ChosenManifest {
+        options.logger?.log("install_manifest_chosen", details: [
+            "source": source,
+            "serial": String(manifest.verified.manifest.serial),
+            "release": candidate.release.id,
+            "engine": String(candidate.engine.serial),
+            "runtime": String(candidate.runtime.serial),
+            "reason": reason
+        ])
+        HTTPClient(options: options.http).recordAcceptedManifest(manifest.fetched, cacheFile: layout.manifestCacheFile, channel: options.channel)
+        return ChosenManifest(verified: manifest.verified, candidate: candidate)
+    }
+
+    private func manifestURLs() -> [String] {
+        if let overrides = options.manifestURLs, !overrides.isEmpty {
+            return overrides
+        }
+        return UpdateEndpoints.compiledInManifestURLs(channel: options.channel)
+    }
+
+    private func liveHTTPClient() -> HTTPClient {
+        var http = options.http
+        http.requestTimeout = min(http.requestTimeout, 10)
+        http.retryDelays = Array(http.retryDelays.prefix(1))
+        return HTTPClient(options: http)
+    }
+
+    private func evaluate(_ manifest: ManifestPayload, installID: String, kind: CheckKind) throws -> UpdateCandidate {
         let macVersion = ProcessInfo.processInfo.operatingSystemVersion
         #if arch(arm64)
         let architecture = "arm64"
@@ -309,7 +382,7 @@ public final class StoreInstaller {
         let context = ClientContext(
             channel: options.channel,
             installID: installID,
-            checkKind: .manual,
+            checkKind: kind,
             installedEngineSerial: 0,
             installedEngineChromium: "0.0.0.0",
             installedRuntimeSerial: 0,
@@ -318,13 +391,14 @@ public final class StoreInstaller {
             architecture: architecture,
             macOSVersion: "\(macVersion.majorVersion).\(macVersion.minorVersion).\(macVersion.patchVersion)"
         )
-        guard case .update(let candidate) = UpdateEvaluator.evaluate(manifest: manifest, context: context) else {
-            if case .noUpdate(let reason) = UpdateEvaluator.evaluate(manifest: manifest, context: context) {
-                throw UpdaterError.verificationFailed("manifest does not offer an installable release: \(reason)")
-            }
+        switch UpdateEvaluator.evaluate(manifest: manifest, context: context) {
+        case .update(let candidate):
+            return candidate
+        case .noUpdate(let reason):
+            throw UpdaterError.verificationFailed("manifest does not offer an installable release: \(reason)")
+        case .rollback:
             throw UpdaterError.verificationFailed("manifest does not offer an installable release")
         }
-        return candidate
     }
 
     private func installRuntime(_ runtime: RuntimeDescriptor) async throws {
@@ -366,8 +440,8 @@ public final class StoreInstaller {
         if let displaced { try? FileManager.default.removeItem(at: displaced) }
     }
 
-    // An installer whose seed manifest expired installs the runtime the newer
-    // online manifest names, which is not the one in its Payload.
+    // When the chosen manifest is newer than the installer, its runtime is not
+    // the one in the installer's Payload.
     private func downloadRuntime(_ runtime: RuntimeDescriptor, to destination: URL) async throws {
         let pin = AssetPin(asset: runtime.asset)
         let transactionDirectory = layout.stagingDirectory.appendingPathComponent("install-runtime-\(UUID().uuidString.lowercased())", isDirectory: true)

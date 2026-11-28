@@ -14,6 +14,7 @@ struct CLIConfiguration {
     var manual = false
     var noStage = false
     var noManifestRefresh = false
+    var offline = false
     var events = false
     var json = false
     var channel = "stable"
@@ -103,6 +104,8 @@ func parseArguments(_ arguments: [String]) throws -> CLIConfiguration {
             configuration.noStage = true
         case "--no-manifest-refresh":
             configuration.noManifestRefresh = true
+        case "--offline":
+            configuration.offline = true
         case "--events":
             configuration.events = true
         case "--json":
@@ -194,6 +197,7 @@ func usage() -> String {
       --manual                        alias for --kind manual
       --no-stage                    report an available update without downloading it
       --no-manifest-refresh         activate: use only the cached manifest, no network
+      --offline                     install: use only the seed manifest, no manifest fetch
       --events                      write newline-delimited JSON progress events
       --json                        print machine-readable status
       --channel NAME                  stable or beta, default stable
@@ -333,6 +337,7 @@ func makeInstaller(_ configuration: CLIConfiguration) throws -> StoreInstaller {
         arcBuild: arcBuild,
         channel: configuration.channel,
         manifestURLs: configuration.manifestURLs.isEmpty ? nil : configuration.manifestURLs,
+        offline: configuration.offline,
         rootKeys: parts.rootKeys,
         http: parts.http,
         verificationTools: parts.tools,

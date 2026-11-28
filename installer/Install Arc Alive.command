@@ -123,8 +123,10 @@ grant_keychain() {
 install_store() {
   local args=(install --store "$STORE_ROOT" --runtime "$PAYLOAD" --seed-manifest "$ROOT/.installer/seed-manifest.json" --arc-build "$1" \
     --check-engine-script "$PAYLOAD/check-engine.sh" --arc-binary "$2" --log-file "$LOG")
+  [ "$OFFLINE" != 1 ] || args+=(--offline)
   if [ -n "${KEEPALIVE_UPDATE_TEST_ROOT_KEYS:-}" ]; then
     args+=(--allow-insecure-localhost --test-root-keys "$KEEPALIVE_UPDATE_TEST_ROOT_KEYS")
+    [ -z "${KEEPALIVE_UPDATE_TEST_MANIFEST_URL:-}" ] || args+=(--manifest-url "$KEEPALIVE_UPDATE_TEST_MANIFEST_URL")
   fi
   if [ -n "${KEEPALIVE_UPDATE_TEST_SKIP_SIGNATURE:-}" ]; then
     args+=(--test-skip-signature-verification)
