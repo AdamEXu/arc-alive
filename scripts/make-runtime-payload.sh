@@ -64,4 +64,4 @@ echo "[*] Packaging runtime"
   --version "$VERSION" \
   --shell-format 2 \
   --cert-sha1 "$CERT" \
-  "${ROOT_KEYS[@]}"
+  ${ROOT_KEYS[@]+"${ROOT_KEYS[@]}"}
