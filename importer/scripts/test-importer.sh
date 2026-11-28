@@ -5,17 +5,26 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+REPO_ROOT="$(cd "$ROOT/.." && pwd)"
+# shellcheck source=../../scripts/build-paths.sh
+source "$REPO_ROOT/scripts/build-paths.sh"
 TMPDIR="${TMPDIR:-/tmp/arc-alive-import-tests}"
 export TMPDIR
 mkdir -p "$TMPDIR"
 "$ROOT/scripts/build-sqlcipher.sh"
+BUILD_PATH="${ARC_ALIVE_IMPORTER_TEST_BUILD_PATH:-$(arc_alive_build_path importer-debug-testing)}"
+RELEASE_BUILD_PATH="${ARC_ALIVE_IMPORTER_RELEASE_BUILD_PATH:-$(arc_alive_build_path importer-release)}"
 
 BEFORE="$(security list-keychains -d user)"
 set +e
 (
   cd "$ROOT"
-  DEVELOPER_DIR=/Library/Developer/CommandLineTools swift build --build-path .build -Xswiftc -DTESTING --product arc-alive-import &&
-  DEVELOPER_DIR=/Library/Developer/CommandLineTools swift test --build-path .build \
+  if [ "${ARC_ALIVE_SKIP_SWIFT_BUILD:-0}" != 1 ]; then
+    DEVELOPER_DIR=/Library/Developer/CommandLineTools swift build --build-path "$RELEASE_BUILD_PATH" -Xswiftc -DTESTING --product arc-alive-import
+  fi
+  args=(test --build-path "$BUILD_PATH" --parallel)
+  if [ "${ARC_ALIVE_SKIP_SWIFT_BUILD:-0}" = 1 ]; then args+=(--skip-build); fi
+  DEVELOPER_DIR=/Library/Developer/CommandLineTools swift "${args[@]}" \
     -Xswiftc -DTESTING \
     -Xswiftc -F -Xswiftc /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
     -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays \

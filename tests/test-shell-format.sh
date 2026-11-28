@@ -2,6 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=../scripts/build-paths.sh
+source "$ROOT/scripts/build-paths.sh"
 TMPBASE="${TMPDIR:-/tmp}/arc-alive-shell-test.$$"
 trap 'if [ "$?" = 0 ]; then rm -rf "$TMPBASE"; else echo "test files kept at $TMPBASE" >&2; fi' EXIT
 mkdir -p "$TMPBASE"
@@ -15,13 +17,18 @@ dir_size() { find "$1" -type f -print0 | xargs -0 stat -f %z 2>/dev/null | awk '
 cdhash() { codesign -dv --verbose=4 "$1" 2>&1 | sed -n 's/^CDHash=//p' | head -n 1; }
 
 make -C "$ROOT" >/dev/null
-DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" swift build \
-  --package-path "$ROOT/updater" --build-path "$ROOT/updater/.build" \
-  -Xswiftc -DTESTING \
-  -Xswiftc -F -Xswiftc /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
-  -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays \
-  -Xlinker -F -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
-  -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks >/dev/null
+UPDATER_DEBUG_BUILD_PATH="${ARC_ALIVE_UPDATER_TEST_BUILD_PATH:-$(arc_alive_build_path updater-debug-testing)}"
+if [ "${ARC_ALIVE_SKIP_SWIFT_BUILD:-0}" != 1 ]; then
+  DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" swift build \
+    --package-path "$ROOT/updater" --build-path "$UPDATER_DEBUG_BUILD_PATH" \
+    -Xswiftc -DTESTING \
+    -Xswiftc -F -Xswiftc /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
+    -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays \
+    -Xlinker -F -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
+    -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks >/dev/null
+fi
+UPDATER_BIN_DIR="$(DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" swift build \
+  --package-path "$ROOT/updater" --build-path "$UPDATER_DEBUG_BUILD_PATH" --show-bin-path)"
 
 WORK="$TMPBASE/work"
 PKG="$TMPBASE/Arc Alive Installer"

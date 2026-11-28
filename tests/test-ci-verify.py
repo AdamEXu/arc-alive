@@ -72,22 +72,32 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def swift_build_root():
+    if os.environ.get("ARC_ALIVE_BUILD_ROOT"):
+        return Path(os.environ["ARC_ALIVE_BUILD_ROOT"])
+    if Path("/Volumes/T9").is_dir():
+        return Path("/Volumes/T9/cache/arc-alive-build")
+    return Path.home() / ".cache" / "arc-alive-build"
+
+
 def build_release_tool(work):
     env = dict(os.environ)
     env.setdefault("DEVELOPER_DIR", "/Library/Developer/CommandLineTools")
-    build = subprocess.run(
-        ["swift", "build", "-c", "release", "--package-path", str(ROOT / "updater"), "--build-path", str(ROOT / "updater" / ".build"), "--product", "arc-alive-release"],
-        cwd=ROOT,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-        check=False,
-    )
-    if build.returncode != 0:
-        raise RuntimeError(build.stderr)
+    build_path = Path(os.environ.get("ARC_ALIVE_UPDATER_RELEASE_BUILD_PATH", swift_build_root() / "updater-release"))
+    if os.environ.get("ARC_ALIVE_SKIP_SWIFT_BUILD") != "1":
+        build = subprocess.run(
+            ["swift", "build", "-c", "release", "--package-path", str(ROOT / "updater"), "--build-path", str(build_path), "--product", "arc-alive-release"],
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        if build.returncode != 0:
+            raise RuntimeError(build.stderr)
     shown = subprocess.run(
-        ["swift", "build", "-c", "release", "--package-path", str(ROOT / "updater"), "--build-path", str(ROOT / "updater" / ".build"), "--show-bin-path"],
+        ["swift", "build", "-c", "release", "--package-path", str(ROOT / "updater"), "--build-path", str(build_path), "--show-bin-path"],
         cwd=ROOT,
         env=env,
         capture_output=True,

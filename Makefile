@@ -7,6 +7,9 @@ LDFLAGS  := -dynamiclib -framework Foundation -framework CFNetwork -framework Se
             -install_name @executable_path/../Frameworks/$(NAME).dylib
 BINCFLAGS := -O2 -Wall -mmacosx-version-min=13.0
 TOOLS    := build/inject build/macho-scan build/app-swap
+ARC_ALIVE_BUILD_ROOT ?= $(if $(wildcard /Volumes/T9),/Volumes/T9/cache/arc-alive-build,$(HOME)/.cache/arc-alive-build)
+UPDATER_RELEASE_TESTING_BUILD_PATH ?= $(ARC_ALIVE_BUILD_ROOT)/updater-release-testing
+IMPORTER_RELEASE_BUILD_PATH ?= $(ARC_ALIVE_BUILD_ROOT)/importer-release
 GRANT    := build/keychain-grant
 
 all: $(DYLIB) $(GRANT) $(TOOLS)
@@ -62,18 +65,18 @@ build/ArcKeepAlive-testing.dylib: $(SRC) src/ka.h build/config_default.h build/c
 
 testing-runtime: build/ArcKeepAlive-testing.dylib build/store_root.h
 	./scripts/render-store-root.sh
-	DEVELOPER_DIR="$${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" swift build -c release --package-path updater --build-path updater/.build-testing -Xswiftc -DTESTING --product arc-alive-update
+	DEVELOPER_DIR="$${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" swift build -c release --package-path updater --build-path "$(UPDATER_RELEASE_TESTING_BUILD_PATH)" -Xswiftc -DTESTING --product arc-alive-update
 	@mkdir -p build/testing
-	cp updater/.build-testing/release/arc-alive-update build/testing/arc-alive-update
+	cp "$$(DEVELOPER_DIR="$${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" swift build -c release --package-path updater --build-path "$(UPDATER_RELEASE_TESTING_BUILD_PATH)" --show-bin-path)/arc-alive-update" build/testing/arc-alive-update
 	cp build/ArcKeepAlive-testing.dylib build/testing/ArcKeepAlive.dylib
 
 # arc-alive-import, the browser importer the installer runs. Needs network
 # once, to fetch the pinned SQLCipher source.
 importer:
 	./importer/scripts/build-sqlcipher.sh
-	DEVELOPER_DIR="$${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" swift build -c release --package-path importer --build-path importer/.build --product arc-alive-import --arch arm64
+	DEVELOPER_DIR="$${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" swift build -c release --package-path importer --build-path "$(IMPORTER_RELEASE_BUILD_PATH)" --product arc-alive-import --arch arm64
 	@mkdir -p build/importer
-	cp importer/.build/arm64-apple-macosx/release/arc-alive-import build/importer/arc-alive-import
+	cp "$$(DEVELOPER_DIR="$${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" swift build -c release --package-path importer --build-path "$(IMPORTER_RELEASE_BUILD_PATH)" --show-bin-path)/arc-alive-import" build/importer/arc-alive-import
 	cp importer/third_party/sqlcipher/LICENSE.md build/importer/SQLCipher-LICENSE.md
 
 .PHONY: all clean testing-runtime importer
