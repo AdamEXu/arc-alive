@@ -35,6 +35,7 @@ jobs:
       - run: tests/test-make-release.sh
       - run: tests/test-install-script.sh
       - run: tests/test-import-cleanup.sh
+      - run: tests/test-versionline.sh
 
   importer:
     runs-on: macos-15

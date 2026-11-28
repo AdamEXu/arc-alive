@@ -26,6 +26,7 @@ void KAInstallFlags(void) {}
 void KAInstallUpdates(void) {}
 void KAInstallBundleHygiene(void) {}
 void KAInstallImportCleanup(void) {}
+void KAInstallVersionLine(void) {}
 
 @interface LoadParams : NSObject
 @property(strong) NSURL *url;

@@ -193,7 +193,7 @@ static void KAReadHelperEvents(KAUpdateHelperProcess *process, int fd, void (^on
 
 @end
 
-static NSString *KAInstalledReleaseID(void) {
+NSString *KAUpdateInstalledReleaseID(void) {
     NSString *root = KAUpdateGateStoreRoot() ?: ARC_ALIVE_STORE_ROOT;
     NSData *data = [NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:@"Active/generation.json"]];
     NSDictionary *generation = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
@@ -254,7 +254,7 @@ static void KAInstallURLRewrites(void) {
     }
     if (!table.count) return;
     gRewriteTable = [table copy];
-    gInstalledReleaseID = KAInstalledReleaseID();
+    gInstalledReleaseID = KAUpdateInstalledReleaseID();
 
     Class workspace = objc_getClass("NSWorkspace");
     static IMP origOpen, origOpenConfiguration, origLoad, origLoadFull;

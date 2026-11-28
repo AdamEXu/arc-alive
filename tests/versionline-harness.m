@@ -1,0 +1,197 @@
+#import <AppKit/AppKit.h>
+#import "../src/ka.h"
+
+void KALog(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *line = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    fprintf(stderr, "[harness] %s\n", line.UTF8String);
+}
+
+#define KA_VERSION_LINE_TESTING 1
+#include "../src/versionline.m"
+
+static int gFailures;
+
+static void Check(BOOL condition, NSString *what) {
+    if (!condition) {
+        gFailures++;
+        fprintf(stderr, "FAIL: %s\n", what.UTF8String);
+    }
+}
+
+@interface ThrowingField : NSTextField
+@property BOOL armed;
+@end
+
+@implementation ThrowingField
+- (void)setAttributedStringValue:(NSAttributedString *)value {
+    if (self.armed) {
+        self.armed = NO;
+        [NSException raise:NSInternalInconsistencyException format:@"test"];
+    }
+    [super setAttributedStringValue:value];
+}
+@end
+
+static NSTextField *Label(NSString *text, NSView *parent, NSView *above, CGFloat gap) {
+    NSTextField *label = [NSTextField labelWithString:text];
+    label.font = [NSFont systemFontOfSize:11];
+    label.alignment = NSTextAlignmentCenter;
+    label.textColor = NSColor.secondaryLabelColor;
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    [parent addSubview:label];
+    [NSLayoutConstraint activateConstraints:@[
+        [label.topAnchor constraintEqualToAnchor:above ? above.bottomAnchor : parent.topAnchor constant:gap],
+        [label.centerXAnchor constraintEqualToAnchor:parent.centerXAnchor],
+    ]];
+    return label;
+}
+
+static NSPanel *AboutLikeWindow(NSTextField **engine, NSView **last, Class fieldClass) {
+    NSPanel *window = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 360, 230) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO;
+    NSView *content = window.contentView;
+    NSTextField *name = Label(@"Arc", content, nil, 80);
+    NSTextField *version = [fieldClass labelWithString:@"Version 1.174.3 (91540)\nChromium Engine Version 159.0.8154.34"];
+    version.font = [NSFont systemFontOfSize:11];
+    version.alignment = NSTextAlignmentCenter;
+    version.textColor = NSColor.secondaryLabelColor;
+    version.translatesAutoresizingMaskIntoConstraints = NO;
+    [content addSubview:version];
+    [NSLayoutConstraint activateConstraints:@[
+        [version.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:4],
+        [version.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
+    ]];
+    NSTextField *copyright = Label(@"Copyright", content, version, 8);
+    NSView *credits = [NSView new];
+    credits.translatesAutoresizingMaskIntoConstraints = NO;
+    [content addSubview:credits];
+    [NSLayoutConstraint activateConstraints:@[
+        [credits.topAnchor constraintEqualToAnchor:copyright.bottomAnchor constant:8],
+        [credits.heightAnchor constraintEqualToConstant:60],
+        [credits.widthAnchor constraintEqualToAnchor:content.widthAnchor constant:-32],
+        [credits.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
+    ]];
+    *engine = version;
+    *last = credits;
+    return window;
+}
+
+static CGFloat BottomSlack(NSWindow *window, NSView *last) {
+    [window.contentView layoutSubtreeIfNeeded];
+    NSRect frame = [window.contentView convertRect:last.bounds fromView:last];
+    return window.contentView.isFlipped ? NSHeight(window.contentView.bounds) - NSMaxY(frame) : NSMinY(frame);
+}
+
+static void TestReleaseText(void) {
+    Check([KAVersionLineText(@"2026.48.1") isEqualToString:@"Arc Alive 2026.48.1"], @"release id becomes the line");
+    Check(KAVersionLineText(nil) == nil, @"missing release id shows nothing");
+    Check(KAVersionLineText(@"") == nil, @"empty release id shows nothing");
+    Check(KAVersionLineText(@"2026.48.1\nExtra") == nil, @"release id with a newline shows nothing");
+    Check(KAVersionLineText((id)@48) == nil, @"non-string release id shows nothing");
+    Check(KAVersionLineText([@"" stringByPaddingToLength:41 withString:@"1" startingAtIndex:0]) == nil, @"overlong release id shows nothing");
+}
+
+static void TestAboutWindow(void) {
+    NSTextField *engine;
+    NSView *last;
+    NSPanel *window = AboutLikeWindow(&engine, &last, [NSTextField class]);
+    CGFloat slack = BottomSlack(window, last);
+    NSRect before = window.frame;
+    NSDictionary *style = [engine.attributedStringValue attributesAtIndex:engine.attributedStringValue.length - 1 effectiveRange:NULL];
+
+    Check(KADecorateAboutWindow(window, @"Arc Alive 2026.48.1"), @"About window decorated");
+    NSArray *lines = [engine.stringValue componentsSeparatedByString:@"\n"];
+    Check(lines.count == 3 && [lines.lastObject isEqualToString:@"Arc Alive 2026.48.1"], @"line added under the engine version");
+    NSAttributedString *text = engine.attributedStringValue;
+    NSDictionary *added = [text attributesAtIndex:text.length - 1 effectiveRange:NULL];
+    Check([added[NSFontAttributeName] isEqual:style[NSFontAttributeName]], @"same font as the engine line");
+    Check([added[NSForegroundColorAttributeName] isEqual:style[NSForegroundColorAttributeName]], @"same color as the engine line");
+    Check([(NSParagraphStyle *)added[NSParagraphStyleAttributeName] alignment] == NSTextAlignmentCenter, @"same alignment as the engine line");
+    CGFloat grown = NSHeight(window.frame) - NSHeight(before);
+    Check(grown >= 10 && grown <= 20, [NSString stringWithFormat:@"window grew by one line (%.1f)", grown]);
+    Check(NSWidth(window.frame) == NSWidth(before), @"window width unchanged");
+    Check(fabs(BottomSlack(window, last) - slack) < 1.5, [NSString stringWithFormat:@"nothing clipped at the bottom (%.1f vs %.1f)", BottomSlack(window, last), slack]);
+
+    NSRect once = window.frame;
+    Check(!KADecorateAboutWindow(window, @"Arc Alive 2026.48.1"), @"second pass is a no-op");
+    Check(NSEqualRects(window.frame, once) && [engine.stringValue componentsSeparatedByString:@"\n"].count == 3, @"second pass changes nothing");
+
+    NSPanel *plain = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 360, 230) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    plain.releasedWhenClosed = NO;
+    NSTextField *other = Label(@"Version 1.174.3 (91540)", plain.contentView, nil, 20);
+    NSRect plainFrame = plain.frame;
+    Check(!KADecorateAboutWindow(plain, @"Arc Alive 2026.48.1"), @"window without the engine line is left alone");
+    Check(NSEqualRects(plain.frame, plainFrame) && [other.stringValue isEqualToString:@"Version 1.174.3 (91540)"], @"window without the engine line unchanged");
+}
+
+static void TestAboutWindowFailure(void) {
+    NSTextField *engine;
+    NSView *last;
+    NSPanel *window = AboutLikeWindow(&engine, &last, [ThrowingField class]);
+    NSString *original = engine.stringValue;
+    NSRect before = window.frame;
+    ((ThrowingField *)engine).armed = YES;
+    Check(!KADecorateAboutWindow(window, @"Arc Alive 2026.48.1"), @"failure reported");
+    Check([engine.stringValue isEqualToString:original], @"failure leaves the label as built");
+    Check(NSEqualRects(window.frame, before), @"failure leaves the window size as built");
+}
+
+static void TestUpdateWindow(void) {
+    Class viewClass = NSClassFromString(kUpdaterWindowViewClass);
+    if (!viewClass) {
+        viewClass = objc_allocateClassPair([NSView class], kUpdaterWindowViewClass.UTF8String, 0);
+        objc_registerClassPair(viewClass);
+    }
+    NSWindow *(^make)(NSTextField **) = ^NSWindow *(NSTextField **out) {
+        NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 256, 320) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+        window.releasedWhenClosed = NO;
+        NSView *container = [viewClass new];
+        container.frame = window.contentView.bounds;
+        [window.contentView addSubview:container];
+        NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
+        paragraph.alignment = NSTextAlignmentCenter;
+        paragraph.lineSpacing = 2;
+        NSTextField *label = [NSTextField labelWithString:@""];
+        label.attributedStringValue = [[NSAttributedString alloc] initWithString:@"Your browser is up to date" attributes:@{
+            NSFontAttributeName : [NSFont systemFontOfSize:13],
+            NSParagraphStyleAttributeName : paragraph,
+        }];
+        [label sizeToFit];
+        [container addSubview:label];
+        *out = label;
+        return window;
+    };
+    NSTextField *shownLabel, *hiddenLabel;
+    NSWindow *shown = make(&shownLabel);
+    NSWindow *hidden = make(&hiddenLabel);
+    [shown orderFrontRegardless];
+    NSRect before = shown.frame;
+    Check(KADecorateUpdateWindows(@[ hidden, shown ], @"Arc Alive 2026.48.1"), @"update window decorated");
+    Check([shownLabel.stringValue isEqualToString:@"Your browser is up to date\nArc Alive 2026.48.1"], @"line added under the up-to-date text");
+    NSParagraphStyle *paragraph = [shownLabel.attributedStringValue attribute:NSParagraphStyleAttributeName atIndex:shownLabel.attributedStringValue.length - 1 effectiveRange:NULL];
+    Check(paragraph.alignment == NSTextAlignmentCenter && paragraph.lineSpacing == 2, @"up-to-date paragraph style kept");
+    Check(NSHeight(shown.frame) > NSHeight(before) && NSMaxY(shown.frame) == NSMaxY(before), @"update window grew downward");
+    Check([hiddenLabel.stringValue isEqualToString:@"Your browser is up to date"], @"hidden window left alone");
+    Check(!KADecorateUpdateWindows(@[ shown ], @"Arc Alive 2026.48.1"), @"update window second pass is a no-op");
+    [shown orderOut:nil];
+}
+
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        TestReleaseText();
+        TestAboutWindow();
+        TestAboutWindowFailure();
+        TestUpdateWindow();
+        if (gFailures) {
+            fprintf(stderr, "%d versionline check(s) failed\n", gFailures);
+            return 1;
+        }
+        printf("versionline harness passed\n");
+    }
+    return 0;
+}
