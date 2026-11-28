@@ -6,6 +6,7 @@ All commands are run from the repository root, and relative paths are resolved f
 
 Rules that protect every installed client:
 
+- Run `scripts/test-full.sh` and require it to pass before starting the release flow. Use `scripts/test-quick.sh` while iterating on small changes.
 - Never write private keys inside any git repository. The tool refuses, and it never overwrites an existing key file.
 - Keep both root keys offline except while signing a delegation. Keep at least two independent backups of each root key (section 1).
 - Always pass `--existing` with the currently published envelope of the same channel. `--initial` is only for the very first manifest of a channel.

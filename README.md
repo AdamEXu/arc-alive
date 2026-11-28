@@ -253,3 +253,10 @@ The rules apply to tabs too, so they are narrower than the in-process lists. Blo
 
 Left resolvable on purpose: `arc.net` and `www.arc.net` (public web pages), and hosts shared with ordinary websites: `securetoken.googleapis.com`, `identitytoolkit.googleapis.com`, `firestore.googleapis.com`, `firebasestorage.googleapis.com` (sign-in and data for any Firebase web app), the other LaunchDarkly, Sentry, Datadog and Segment hosts (used by many sites' own scripts). Arc's SDKs for those run in the main process, where the hooks above block them; the engine was never seen contacting them. Add hosts to `engineHosts` to block them in tabs as well, at the cost of breaking sites that use those services.
 
+## Contributing and testing
+
+For small local changes, run `scripts/test-quick.sh`. It builds the project, importer and updater, checks shell syntax and shellcheck diagnostics, runs the configuration tests, runs the pure updater and importer unit tests, and verifies the release tooling fixture. With a warm build it should finish well under a minute.
+
+Before any release, run `scripts/test-full.sh` and require it to pass. It runs the complete local suite: both builds, every `tests/*.sh` integration test, `tests/test-ci-verify.py`, the importer suite and the updater suite. Independent suites run in parallel with separate temporary directories, while the keychain search list is checked before and after the run. CI runs the same full checks for pull requests and manual runs.
+
+Swift test and release build products are kept in `/Volumes/T9/cache/arc-alive-build` when that volume exists, otherwise in `~/.cache/arc-alive-build`. Set `ARC_ALIVE_BUILD_ROOT` to use a different persistent build cache.
