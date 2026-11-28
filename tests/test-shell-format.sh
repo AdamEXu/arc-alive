@@ -85,7 +85,7 @@ cp "$ROOT/installer/common.sh" "$PKG/.installer/"
 cp "$ROOT/apply.sh" "$ROOT/store-root.txt" "$ROOT/check-engine.sh" "$ROOT/signing-identity.sh" "$ROOT/config.default.json" "$ROOT/pinned-release.txt" "$PAYLOAD/"
 cp "$ROOT/build/ArcKeepAlive.dylib" "$PAYLOAD/"
 cp "$ROOT/build/inject" "$ROOT/build/macho-scan" "$ROOT/build/keychain-grant" "$ROOT/build/app-swap" "$PAYLOAD/bin/"
-cp "$ROOT/updater/.build/debug/arc-alive-update" "$PAYLOAD/bin/"
+cp "$UPDATER_BIN_DIR/arc-alive-update" "$PAYLOAD/bin/"
 # Stands in for arc-alive-import (tested on its own by importer/scripts/test-importer.sh):
 # records its arguments and exits with the status the scenario asks for.
 cat > "$PAYLOAD/bin/arc-alive-import" <<'EOF'
