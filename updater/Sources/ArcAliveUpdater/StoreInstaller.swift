@@ -352,7 +352,7 @@ public final class StoreInstaller {
             "release": candidate.release.id,
             "engine": String(candidate.engine.serial),
             "runtime": String(candidate.runtime.serial),
-            "reason": reason
+            "reason": reason.split(whereSeparator: \.isNewline).joined(separator: " ")
         ])
         HTTPClient(options: options.http).recordAcceptedManifest(manifest.fetched, cacheFile: layout.manifestCacheFile, channel: options.channel)
         return ChosenManifest(verified: manifest.verified, candidate: candidate)

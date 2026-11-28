@@ -140,12 +140,13 @@ RUNTIME_TREE="$(tree_hash "$PAYLOAD")"
 RUNTIME_UNPACKED="$(dir_size "$PAYLOAD")"
 
 cp "$ROOT/updater/Tests/ArcAliveUpdaterTests/Fixtures/test-only-ed25519-keys.json" "$WORK/test-keys.json"
-python3 - "$WORK/test-keys.json" "$PKG/.installer/seed-manifest.json" "$ENGINE_ZIP" "$ENGINE_SIZE" "$ENGINE_SHA" "$ENGINE_UNPACKED" "$ENGINE_TREE" "$RUNTIME_UNPACKED" "$RUNTIME_TREE" <<'PY'
+mkdir -p "$WORK/live"
+python3 - "$WORK/test-keys.json" "$PKG/.installer/seed-manifest.json" "$WORK/live/stable.json" "$ENGINE_ZIP" "$ENGINE_SIZE" "$ENGINE_SHA" "$ENGINE_UNPACKED" "$ENGINE_TREE" "$RUNTIME_UNPACKED" "$RUNTIME_TREE" <<'PY'
 import base64, hashlib, json, pathlib, sys
 from datetime import datetime, timedelta, timezone
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-keys_file, output, engine_zip, engine_size, engine_sha, engine_unpacked, engine_tree, runtime_unpacked, runtime_tree = sys.argv[1:]
+keys_file, output, live_output, engine_zip, engine_size, engine_sha, engine_unpacked, engine_tree, runtime_unpacked, runtime_tree = sys.argv[1:]
 keys = json.load(open(keys_file))["keys"]
 def raw(name):
     return base64.b64decode(keys[name]["private"])
@@ -222,18 +223,27 @@ manifest = {
     "holds": [],
     "rollback": None
 }
-delegation_data = canon(delegation)
-payload_data = canon(manifest)
-envelope = {
-    "arc_alive_update": 1,
-    "delegation": {
-        "payload": base64.b64encode(delegation_data).decode(),
-        "sig": base64.b64encode(root_private.sign(delegation_data)).decode()
-    },
-    "payload": base64.b64encode(payload_data).decode(),
-    "signatures": [{"keyid": keyid, "sig": base64.b64encode(release_private.sign(payload_data)).decode()}]
-}
-pathlib.Path(output).write_bytes(canon(envelope))
+def envelope(manifest):
+    delegation_data = canon(delegation)
+    payload_data = canon(manifest)
+    return canon({
+        "arc_alive_update": 1,
+        "delegation": {
+            "payload": base64.b64encode(delegation_data).decode(),
+            "sig": base64.b64encode(root_private.sign(delegation_data)).decode()
+        },
+        "payload": base64.b64encode(payload_data).decode(),
+        "signatures": [{"keyid": keyid, "sig": base64.b64encode(release_private.sign(payload_data)).decode()}]
+    })
+pathlib.Path(output).write_bytes(envelope(manifest))
+live = json.loads(json.dumps(manifest))
+live["serial"] = 2026112603
+live["release"]["id"] = "test-2026112603"
+live["release"]["runtime"] = 15
+bad_runtime = dict(asset)
+bad_runtime["sha256"] = "0" * 64
+live["runtimes"] = [{"serial": 15, "version": "1.5.0", "requires": {"shell_formats": [2]}, "asset": bad_runtime}]
+pathlib.Path(live_output).write_bytes(envelope(live))
 PY
 
 export HOME="$FAKEHOME"
@@ -250,6 +260,7 @@ export KEEPALIVE_TEST_SKIP_PROCESS_WAIT=1
 export KEEPALIVE_UPDATE_TEST_ROOT_KEYS="$WORK/test-keys.json"
 export KEEPALIVE_UPDATE_TEST_SKIP_SIGNATURE=1
 export KEEPALIVE_UPDATE_TEST_SKIP_ENGINE_CHECKS=1
+export KEEPALIVE_UPDATE_TEST_MANIFEST_URL="file://$WORK/no-live-manifest.json"
 export KEEPALIVE_DIA_APP="$WORK/no-such-Dia.app"
 
 RERUN_HINT="Move it out of Applications, then run the install command again:
@@ -275,11 +286,31 @@ grep -qF "Move it out of Applications, then open this installer again." "$WORK/f
 if grep -qF "arc.axu.dev" "$WORK/finder-fail.out"; then cat "$WORK/finder-fail.out"; echo "Finder-mode failure shows the install command" >&2; exit 1; fi
 rm -rf "$DEST"
 
+ditto "$OFFICIAL" "$DEST"
+python3 "$ROOT/updater/Tests/ArcAliveUpdaterTests/Fixtures/test_update_server.py" "$WORK/live" "$WORK/live-port" >/dev/null 2>&1 &
+LIVE_SERVER=$!
+for _ in $(seq 100); do [ -s "$WORK/live-port" ] && break; sleep 0.05; done
+if printf '\n' | KEEPALIVE_UPDATE_TEST_MANIFEST_URL="http://127.0.0.1:$(cat "$WORK/live-port")/stable.json" \
+   "$PKG/Install Arc Alive.command" >"$WORK/bad-live-runtime.out" 2>&1; then
+  kill "$LIVE_SERVER"; echo "installer accepted a live runtime with a bad hash" >&2; exit 1
+fi
+kill "$LIVE_SERVER"; wait "$LIVE_SERVER" 2>/dev/null || true
+grep -qF "Arc was not changed." "$WORK/bad-live-runtime.out" || { cat "$WORK/bad-live-runtime.out"; echo "bad live runtime failure text changed" >&2; exit 1; }
+BAD_LIVE_LOG="$(ls -t "$FAKEHOME/Library/Logs/Arc Alive/"install-*.log | head -n 1)"
+grep -q "install_manifest_chosen .*source=live" "$BAD_LIVE_LOG" || { cat "$BAD_LIVE_LOG"; echo "newer live manifest was not chosen" >&2; exit 1; }
+if grep -qi "manifest" "$WORK/bad-live-runtime.out"; then cat "$WORK/bad-live-runtime.out"; echo "manifest choice shown to the user" >&2; exit 1; fi
+[ ! -e "$DEST/Contents/Resources/keepalive-install.txt" ] && [ "$(sha256 "$DEST/Contents/MacOS/Arc")" = "$EXEC_SHA" ] ||
+  { echo "a bad live runtime changed Arc" >&2; exit 1; }
+[ ! -e "$STORE" ] || { echo "a bad live runtime left the store behind" >&2; exit 1; }
+rm -rf "$DEST"
+
 printf '\n' | ARC_ALIVE_LAUNCHED_BY=curl "$PKG/Install Arc Alive.command" >"$WORK/install.out" 2>&1
 [ -d "$DEST/Contents" ] || { cat "$WORK/install.out"; echo "missing installed shell" >&2; exit 1; }
 grep -qF "Press Return to install, or press Control-C to cancel." "$WORK/install.out" || { cat "$WORK/install.out"; echo "curl-mode confirmation missing" >&2; exit 1; }
 [ "$(tail -n 1 "$WORK/install.out")" = "Done. Open Arc as usual." ] || { cat "$WORK/install.out"; echo "curl-mode install did not end with Done" >&2; exit 1; }
 if grep -q "close this window" "$WORK/install.out"; then cat "$WORK/install.out"; echo "curl-mode install has Finder text" >&2; exit 1; fi
+grep -q "install_manifest_chosen .*source=seed" "$(ls -t "$FAKEHOME/Library/Logs/Arc Alive/"install-*.log | head -n 1)" ||
+  { echo "seed manifest choice not logged" >&2; exit 1; }
 [ "$(sed -n 's/^format: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = 2 ]
 [ "$(sed -n 's/^store: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = "$STORE" ]
 [ "$(readlink "$DEST/Contents/Frameworks/ArcCore.framework")" = "$STORE/Active/ArcCore.framework" ]
