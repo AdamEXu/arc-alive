@@ -12,6 +12,14 @@ func releaseTemporaryDirectory(_ name: String) throws -> URL {
     return url
 }
 
+func releaseSymlinkedWorkspace(_ root: URL) throws -> URL {
+    let real = root.appendingPathComponent("real", isDirectory: true)
+    let link = root.appendingPathComponent("link", isDirectory: true)
+    try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+    return link
+}
+
 func releaseExpectEqual<T: Equatable>(_ lhs: @autoclosure () -> T, _ rhs: @autoclosure () -> T, file: StaticString = #filePath, line: UInt = #line) {
     if lhs() != rhs() {
         Issue.record("expected equality, got \(lhs()) and \(rhs()) file \(file) line \(line)")

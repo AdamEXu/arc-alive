@@ -31,6 +31,14 @@ struct LifecycleFixture {
     }
 }
 
+func linkedApplicationsDirectory(root: URL) throws -> URL {
+    let real = root.appendingPathComponent("Real Applications", isDirectory: true)
+    let link = root.appendingPathComponent("Applications", isDirectory: true)
+    try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+    return link
+}
+
 func makeLifecycleFixture(name: String, targetCapable: Bool = true) throws -> LifecycleFixture {
     let root = try makeTempDirectory(name)
     let store = root.appendingPathComponent("Store", isDirectory: true)
@@ -612,7 +620,7 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
             findArcProcess: { _ in nil },
             relaunchAppearanceTimeout: 0.02,
             relaunchRetryDelays: [0.01, 0.02],
-            relaunchRetryTimeout: 0.06
+            relaunchRetryTimeout: 0.5
         ))
         let output = try lifecycle.supervise(pid: 123)
         requireEqual(output.result, "relaunch_failed")
@@ -719,7 +727,7 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     func superviseFallsBackToPosixSpawnWhenOpenFails() throws {
         let fixture = try makeLifecycleFixture(name: "u5-supervise-posix-fallback")
         _ = try activateFixture(fixture)
-        let app = fixture.root.appendingPathComponent("Fake Arc.app", isDirectory: true)
+        let app = try linkedApplicationsDirectory(root: fixture.root).appendingPathComponent("Fake Arc.app", isDirectory: true)
         let executable = app.appendingPathComponent("Contents/MacOS/Arc")
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
         let source = fixture.root.appendingPathComponent("pause.c")
@@ -758,7 +766,7 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     func superviseSeesARelaunchThatDiesBeforeOpenReturns() throws {
         let fixture = try makeLifecycleFixture(name: "u5-supervise-open-race")
         _ = try activateFixture(fixture)
-        let app = fixture.root.appendingPathComponent("Fake Arc.app", isDirectory: true)
+        let app = try linkedApplicationsDirectory(root: fixture.root).appendingPathComponent("Fake Arc.app", isDirectory: true)
         let executable = app.appendingPathComponent("Contents/MacOS/Arc")
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
@@ -815,7 +823,7 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
     func superviseRollsBackWhenARelaunchDiesBeforeTheNextPoll() throws {
         let fixture = try makeLifecycleFixture(name: "u5-supervise-scan")
         _ = try activateFixture(fixture)
-        let app = fixture.root.appendingPathComponent("Fake Arc.app", isDirectory: true)
+        let app = try linkedApplicationsDirectory(root: fixture.root).appendingPathComponent("Fake Arc.app", isDirectory: true)
         let executable = app.appendingPathComponent("Contents/MacOS/Arc")
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
@@ -850,6 +858,7 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         requireEqual(launched.count, 1)
         let text = String(decoding: try Data(contentsOf: log), as: UTF8.self)
         requireTrue(text.contains("attempt=2"))
+        requireTrue(!text.contains("probation_relaunch_not_seen"))
     }
 
     @Test

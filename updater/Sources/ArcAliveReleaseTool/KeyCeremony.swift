@@ -249,7 +249,8 @@ public enum KeyCeremony {
         for component in missing where component != "/" {
             result.appendPathComponent(component)
         }
-        return result.standardizedFileURL.path
+        // Do not standardize again here: Foundation rewrites /private/tmp back to /tmp for existing paths.
+        return result.path
     }
 
     static func delegationPayloadObject(at url: URL) throws -> [String: Any] {

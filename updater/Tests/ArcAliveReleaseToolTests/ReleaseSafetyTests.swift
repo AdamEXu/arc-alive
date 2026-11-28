@@ -202,8 +202,9 @@ private func rewriteDescription(_ fixture: ManifestFixture, to url: URL, change:
 @Test func keyGenerationNeverOverwritesAndChecksTheOutputRepository() throws {
     let root = try releaseTemporaryDirectory("key-safety")
     defer { try? FileManager.default.removeItem(at: root) }
-    let unrelatedRepo = root.appendingPathComponent("unrelated", isDirectory: true)
-    let realRepo = root.appendingPathComponent("real", isDirectory: true)
+    let workspace = try releaseSymlinkedWorkspace(root)
+    let unrelatedRepo = workspace.appendingPathComponent("unrelated", isDirectory: true)
+    let realRepo = workspace.appendingPathComponent("real", isDirectory: true)
     try FileManager.default.createDirectory(at: realRepo.appendingPathComponent(".git"), withIntermediateDirectories: true)
     releaseExpectThrows(try KeyCeremony.generate(outputDirectory: realRepo.appendingPathComponent("keys", isDirectory: true), repositoryRoot: unrelatedRepo)) { error in
         releaseExpectTrue(String(describing: error).contains("inside the repository"))

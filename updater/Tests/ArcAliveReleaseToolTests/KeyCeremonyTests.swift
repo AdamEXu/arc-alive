@@ -7,9 +7,10 @@ import ArcAliveUpdateCore
 @Test func keyGenerationWritesPrivateKeysOutsideRepositoryAndPrintsAnchors() throws {
     let root = try releaseTemporaryDirectory("keys")
     defer { try? FileManager.default.removeItem(at: root) }
-    let repository = root.appendingPathComponent("repo", isDirectory: true)
+    let workspace = try releaseSymlinkedWorkspace(root)
+    let repository = workspace.appendingPathComponent("repo", isDirectory: true)
     try FileManager.default.createDirectory(at: repository.appendingPathComponent(".git"), withIntermediateDirectories: true)
-    let output = root.appendingPathComponent("owner-keys", isDirectory: true)
+    let output = workspace.appendingPathComponent("owner-keys", isDirectory: true)
 
     let result = try KeyCeremony.generate(
         outputDirectory: output,

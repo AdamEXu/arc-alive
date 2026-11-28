@@ -705,8 +705,8 @@ public final class UpdateLifecycle {
         if let findArcProcess = options.findArcProcess {
             return findArcProcess(previous)
         }
-        let executable = (Bundle(url: options.arcApplication)?.executableURL
-            ?? options.arcApplication.appendingPathComponent("Contents/MacOS/Arc")).resolvingSymlinksInPath().path
+        let executable = Self.realPath(Bundle(url: options.arcApplication)?.executableURL
+            ?? options.arcApplication.appendingPathComponent("Contents/MacOS/Arc"))
         var pids = [Int32](repeating: 0, count: 16_384)
         let count = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
         guard count > 0 else { return nil }
@@ -719,6 +719,14 @@ public final class UpdateLifecycle {
             if String(cString: path) == executable { return candidate }
         }
         return nil
+    }
+
+    private static func realPath(_ url: URL) -> String {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        if realpath(url.path, &buffer) != nil {
+            return String(cString: buffer)
+        }
+        return url.standardizedFileURL.path
     }
 
     /// A supervisor started by Arc before its re-exec can inherit the shared run.lock descriptor. Holding it
