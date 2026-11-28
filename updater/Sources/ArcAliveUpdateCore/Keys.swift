@@ -33,9 +33,10 @@ public struct Ed25519PublicKey: Equatable, Sendable {
 }
 
 public enum TrustAnchors {
-    // Release builds must replace this with the two offline root public keys. An empty list makes every
-    // manifest fail verification, so a build that ships without real anchors cannot accept any update.
-    public static let production: [Ed25519PublicKey] = []
+    public static let production: [Ed25519PublicKey] = [
+        try! Ed25519PublicKey(base64Encoded: "N3OgVYz2LmykJiPvhDM1dCmxozHNe8k1x2ePA7HAmtk="),
+        try! Ed25519PublicKey(base64Encoded: "tJhpf23ujiMMV7Wz41rDmP4dGQMBQWGFTQ8trcW3OHQ=")
+    ]
 }
 
 enum Hex {

@@ -255,6 +255,11 @@ def expect_failure(name, result, needle, failures):
         failures.append(f"{name}: missing {needle!r} in {result.stderr!r}")
 
 
+def production_anchors_compiled_in():
+    keys = (ROOT / "updater" / "Sources" / "ArcAliveUpdateCore" / "Keys.swift").read_text()
+    return "public static let production: [Ed25519PublicKey] = []" not in keys
+
+
 def mutate_previous_payload(previous, transform):
     path = previous / "update" / "v1" / "stable.json"
     envelope, payload = payload_from_envelope(path)
@@ -440,7 +445,10 @@ def main():
                 command.extend(["--root-public-key", key])
             run(command)
         case("delegation-expiry-window", old_delegation, "delegation expiry check failed")
-        case("production-anchors-empty", None, "production trust anchors are empty", roots=False)
+        if production_anchors_compiled_in():
+            case("production-anchors-reject-test-roots", None, "delegation signature invalid", roots=False)
+        else:
+            case("production-anchors-empty", None, "production trust anchors are empty", roots=False)
 
         if failures:
             for failure in failures:

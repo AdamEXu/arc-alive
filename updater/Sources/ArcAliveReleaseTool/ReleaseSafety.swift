@@ -10,7 +10,14 @@ public enum KnownTestAnchors {
 }
 
 public enum RootKeyResolution {
-    public static func resolve(_ provided: [String], production: [Ed25519PublicKey] = TrustAnchors.production) throws -> [Ed25519PublicKey] {
+    #if TESTING
+    // Unit tests sign with throwaway roots; tests that need pinning pass `production` explicitly.
+    public static let compiledProduction: [Ed25519PublicKey] = []
+    #else
+    public static let compiledProduction = TrustAnchors.production
+    #endif
+
+    public static func resolve(_ provided: [String], production: [Ed25519PublicKey] = compiledProduction) throws -> [Ed25519PublicKey] {
         let keys = try provided.map { encoded -> Ed25519PublicKey in
             guard let data = Data(base64Encoded: encoded), let key = try? Ed25519PublicKey(rawRepresentation: data) else {
                 throw ReleaseToolError.invalidInput("root public keys must be base64 encoded 32 byte ed25519 keys")
@@ -22,10 +29,14 @@ public enum RootKeyResolution {
             throw ReleaseToolError.invalidInput("exactly two distinct root public keys are required for client-equivalent verification")
         }
         let explicitTestAnchorPath = ProcessInfo.processInfo.environment["ARC_ALIVE_RELEASE_TOOL_TEST_ANCHORS"] == "1"
+        let resolvedSet = Set(resolved.map(\.base64Encoded))
         for key in resolved where KnownTestAnchors.publicKeys.contains(key.base64Encoded) {
-            guard explicitTestAnchorPath, Set(resolved.map(\.base64Encoded)) == KnownTestAnchors.publicKeys else {
+            guard explicitTestAnchorPath, resolvedSet == KnownTestAnchors.publicKeys else {
                 throw ReleaseToolError.refusal("root public key \(key.base64Encoded) is a test-only anchor")
             }
+        }
+        if explicitTestAnchorPath && resolvedSet == KnownTestAnchors.publicKeys {
+            return resolved
         }
         if !production.isEmpty {
             guard Set(resolved.map(\.base64Encoded)) == Set(production.map(\.base64Encoded)) else {
