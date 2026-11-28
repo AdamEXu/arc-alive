@@ -3,7 +3,7 @@
 #   curl -fsSL https://arc.axu.dev/install | bash
 # Pass installer options after "bash -s --", for example: ... | bash -s -- --offline
 #
-# Downloads Arc-Alive-Installer.zip from the GitHub release installer-2026.48.0,
+# Downloads Arc-Alive-Installer.zip from the GitHub release installer-2026.48.1,
 # checks its SHA-256, unzips it into a private temporary folder and runs
 # "Install Arc Alive.command" from it, then deletes the temporary folder.
 #
@@ -12,9 +12,9 @@
 
 arc_alive_install() {
   set -euo pipefail
-  local installer_url="https://github.com/AdamEXu/arc-alive/releases/download/installer-2026.48.0/Arc-Alive-Installer.zip"
-  local installer_sha256="f28da5079970c53973c5092837a21b4b76cecc86540f139f28361b68989733e6"
-  local installer_size=2047719
+  local installer_url="https://github.com/AdamEXu/arc-alive/releases/download/installer-2026.48.1/Arc-Alive-Installer.zip"
+  local installer_sha256="6cef8275813154970d364b14614258d2cd3009737248032506edf26f43599036"
+  local installer_size=2057451
   local curl_protocols="=https"
 
   if [ "${ARC_ALIVE_INSTALL_TEST:-}" = 1 ] && [ -n "${ARC_ALIVE_INSTALL_TEST_URL:-}" ]; then
