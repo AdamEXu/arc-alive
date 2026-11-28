@@ -76,6 +76,8 @@ assert r["updates.ui"] == default_ui, r
 assert r["services.sentry.redirect"] == "https://sentry.example.test/1", r
 assert r["services.firestore.hosts"] == current["services"]["firestore"]["hosts"], r
 assert r["featureFlags.overrides"]["custom-flag"] is True and r["featureFlags.overrides"]["clear-firestore-when-remote-user-fails-to-fetch-enabled"] is False, r
+assert r["featureFlags.overrides"]["arc-farewell-banner-enabled"] is False, r
+assert current["featureFlags"]["overrides"]["arc-farewell-banner-enabled"] is False
 assert r["extraArguments"] == ["--disable-software-updater", "--custom-switch"], r
 assert r["keychain.mode"] == "real" and r["version"] == 2, r
 assert "mine" in r["_keys"], r

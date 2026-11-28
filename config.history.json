@@ -946,5 +946,164 @@
    }
   },
   "version": 1
+ },
+ {
+  "auth": {
+   "mode": "local",
+   "stateFile": null
+  },
+  "cloudKit": {
+   "enabled": false
+  },
+  "extraArguments": [
+   "--disable-software-updater"
+  ],
+  "featureFlags": {
+   "overrides": {
+    "arc-farewell-banner-enabled": false,
+    "arc-force-sign-out-enabled": false,
+    "arc-updates-dialog-enabled": false,
+    "clear-firestore-when-remote-user-fails-to-fetch-enabled": false
+   }
+  },
+  "hostResolverRules": true,
+  "keychain": {
+   "mode": "real"
+  },
+  "services": {
+   "arcContent": {
+    "hosts": [
+     "content.arc.net"
+    ],
+    "redirect": null
+   },
+   "arcMax": {
+    "hosts": [
+     "*.diabrowser.engineering"
+    ],
+    "redirect": null
+   },
+   "arcWeb": {
+    "engineHosts": [
+     "resources.arc.net",
+     "start.arc.net",
+     "*.browserinternal.com"
+    ],
+    "hosts": [
+     "arc.net",
+     "*.arc.net",
+     "*.browserinternal.com",
+     "www.filestackapi.com"
+    ],
+    "redirect": null
+   },
+   "blockLists": {
+    "hosts": [
+     "dia-blocklists-release.diabrowser.engineering"
+    ],
+    "redirect": null
+   },
+   "datadog": {
+    "engineHosts": [],
+    "hosts": [
+     "*.datadoghq.com",
+     "*.datadoghq.eu",
+     "*.ddog-gov.com",
+     "*.datadog.pool.ntp.org"
+    ],
+    "redirect": null
+   },
+   "firebaseAuth": {
+    "engineHosts": [],
+    "hosts": [
+     "securetoken.googleapis.com",
+     "identitytoolkit.googleapis.com"
+    ],
+    "redirect": null
+   },
+   "firebaseFunctions": {
+    "engineHosts": [
+     "*-bcny-arc-server.cloudfunctions.net"
+    ],
+    "hosts": [
+     "*.cloudfunctions.net"
+    ],
+    "redirect": null
+   },
+   "firebaseStorage": {
+    "engineHosts": [],
+    "hosts": [
+     "firebasestorage.googleapis.com"
+    ],
+    "redirect": null
+   },
+   "firestore": {
+    "engineHosts": [],
+    "hosts": [
+     "firestore.googleapis.com"
+    ],
+    "redirect": null
+   },
+   "launchDarkly": {
+    "engineHosts": [
+     "mobile.launchdarkly.com"
+    ],
+    "hosts": [
+     "*.launchdarkly.com"
+    ],
+    "redirect": null
+   },
+   "segment": {
+    "engineHosts": [],
+    "hosts": [
+     "api.segment.io",
+     "cdn-settings.segment.com"
+    ],
+    "redirect": null
+   },
+   "sentry": {
+    "engineHosts": [
+     "o298668.ingest.sentry.io",
+     "o298668.ingest.us.sentry.io"
+    ],
+    "hosts": [
+     "*.sentry.io"
+    ],
+    "redirect": null
+   },
+   "sparkle": {
+    "hosts": [
+     "releases.arc.net",
+     "releases.arc.net.s3.us-east-2.amazonaws.com",
+     "releases.browserinternal.com",
+     "releases.diabrowser.com"
+    ],
+    "redirect": null
+   }
+  },
+  "updates": {
+   "channel": "stable",
+   "enabled": true,
+   "manifestURLs": [],
+   "nativeUI": {
+    "arcBuilds": [
+     91540
+    ],
+    "featureFlags": {
+     "auto-updates-enabled": true,
+     "new-update-available-banner-enabled": true,
+     "new-update-summary-banner-enabled": true,
+     "software-update-relaunch-animation-enabled": true,
+     "update-complete-banner-video-link-enabled": false
+    }
+   },
+   "ui": "arc",
+   "urlRewrites": {
+    "https://arc.net/release-notes": "https://arc.axu.dev/release-notes/{release_id}",
+    "https://releases.arc.net/release/Arc-latest.dmg": "https://github.com/AdamEXu/arc-alive/releases/latest",
+    "https://resources.arc.net/hc/en-us/articles/21489650267031-Updates-in-Arc": "https://arc.axu.dev/release-notes/{release_id}"
+   }
+  },
+  "version": 1
  }
 ]
