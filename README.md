@@ -12,7 +12,25 @@ The pinned build and its official download URL and hashes are in `pinned-release
 
 ## Installing
 
-Use a release zip, not a source checkout. The zip contains one folder named `Arc Alive Installer` with:
+Quit Arc. Open Terminal and paste:
+
+```sh
+curl -fsSL https://arc.axu.dev/install | bash
+```
+
+Press Return when asked, and type your Mac password if asked (typing is hidden). Nothing else is needed: no Node, no Arc sign-in, and no Open Anyway step, because files downloaded with curl are not quarantined.
+
+Prefer not to pipe a download into bash? In order of convenience:
+
+1. Read it first: `curl -fsSL https://arc.axu.dev/install -o install-arc-alive.sh`, open and read the file, then run `bash install-arc-alive.sh`.
+2. Use the zip: download `Arc-Alive-Installer.zip` from the [latest release](https://github.com/AdamEXu/arc-alive/releases/latest), check it with `shasum -a 256 Arc-Alive-Installer.zip` against the SHA-256 in the release notes, unzip it and open `Install Arc Alive.command` (macOS 15 needs the Open Anyway step described below).
+3. Build it from source: clone this repository and build the installer zip yourself with `scripts/make-installer.sh`, see [Building a release zip](#building-a-release-zip).
+
+The script is [`docs/install`](https://github.com/AdamEXu/arc-alive/blob/main/docs/install) in this repository, so anyone can review the exact file; CI publishes it unchanged to arc.axu.dev only after checking that it passes `bash -n`, is exactly what `scripts/make-install-script.sh` generates, and that the zip it names matches its size and SHA-256. It checks for a Mac with Apple silicon, downloads `Arc-Alive-Installer.zip` over HTTPS from one pinned installer release (not `/releases/latest`) into a private temporary folder, checks the SHA-256 written into the script, unzips it with `ditto`, runs `Install Arc Alive.command` with input from the terminal so its prompts work, deletes the temporary folder and exits with the installer's status. It never uses sudo. The whole script is one function called on its last line, so a cut-off download runs nothing. Installer options go after `bash -s --`, for example `curl -fsSL https://arc.axu.dev/install | bash -s -- --offline`. For tests only, `ARC_ALIVE_INSTALL_TEST=1` together with `ARC_ALIVE_INSTALL_TEST_URL` downloads the zip from another URL, `file://` included; the SHA-256 is still checked.
+
+### The installer
+
+Do not run the installer from a source checkout. The zip contains one folder named `Arc Alive Installer` with:
 
 - `Install Arc Alive.command`
 - `Uninstall Arc Alive.command`
@@ -21,9 +39,9 @@ Use a release zip, not a source checkout. The zip contains one folder named `Arc
 - `.installer/` (hidden): the shared `common.sh` and the seed manifest, used by both commands
 - optionally `Engine/`: a replacement `ArcCore.framework` and its precomputed tree hash
 
-`READ ME FIRST.txt` lists the steps for users. In short: quit Arc, then open the installer. No Arc sign-in is needed. On macOS 15, right-click and Open usually does not work for the unnotarized installer: open it once, choose Done, then choose Open Anyway in System Settings > Privacy & Security and confirm. If Terminal asks for Downloads folder access, choose Allow.
+`READ ME FIRST.txt` lists the steps for zip users. In short: quit Arc, then open the installer. No Arc sign-in is needed. On macOS 15, right-click and Open usually does not work for the unnotarized installer: open it once, choose Done, then choose Open Anyway in System Settings > Privacy & Security and confirm. If Terminal asks for Downloads folder access, choose Allow.
 
-The Terminal window shows a header, one confirmation, and short progress lines:
+Either way, the Terminal window shows a header, one confirmation, and short progress lines:
 
 ```
 Arc Alive installer
@@ -102,8 +120,10 @@ Arc Alive keeps no profile backups. A newer replacement engine can upgrade profi
 The installer zip is built from a published runtime asset and the signed manifest that names it (see `scripts/RELEASING.md`, section 10):
 
 ```sh
-SEED_MANIFEST=docs/update/v1/stable.json RUNTIME_ZIP=/path/to/ArcAliveRuntime-V-N.zip scripts/make-installer.sh
+INSTALLER_TAG=installer-V SEED_MANIFEST=docs/update/v1/stable.json RUNTIME_ZIP=/path/to/ArcAliveRuntime-V-N.zip scripts/make-installer.sh
 ```
+
+`INSTALLER_TAG` is the GitHub release the zip will be uploaded to. After writing the zip, the script runs `scripts/make-install-script.sh`, which writes `docs/install` with that release's download URL, the zip size and its SHA-256. A local build that is not going to be published can pass `INSTALL_SCRIPT_OUT=/some/scratch/install` to leave `docs/install` alone.
 
 `RUNTIME_ZIP` must be byte for byte the runtime asset that the seed manifest's release targets, and its helper and dylib must be release builds; the script refuses anything else. `Payload/` is that runtime unchanged. The visible installer folder contains only the two `.command` files and `READ ME FIRST.txt`; support files live inside `Payload/`. The engine is not in the zip: the installer downloads it from the GitHub release named by the manifest and verifies it. The zip is written to `dist/`. The install path in the release package uses only base macOS tools plus the prebuilt helpers in the package. It does not use Python, clang, make, xxd, otool, lipo or nm.
 

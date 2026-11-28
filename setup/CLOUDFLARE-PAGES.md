@@ -69,18 +69,20 @@ cf pages domains validation retry arc.axu.dev --project-name arc-alive
 
 - `/update/v1/*`: `Cache-Control: public, max-age=30, must-revalidate, no-transform`
 - `/release-notes/*`: `Cache-Control: public, max-age=86400, stale-while-revalidate=604800, no-transform`
+- `/install`: `Content-Type: text/plain; charset=utf-8`, `Cache-Control: public, max-age=300, must-revalidate, no-transform` and `X-Content-Type-Options: nosniff`, so the one-line install script (`curl -fsSL https://arc.axu.dev/install | bash`) shows as text in a browser and a new installer release reaches new users within minutes
 
 The short manifest lifetime keeps rollout and hold changes prompt. `no-transform` prevents content transformation of signed metadata. Release notes are immutable for a release ID, so they can be cached longer.
 
 ## 5. What CI publishes
 
-On every `main` push that changes `docs/update/**` or `docs/release-notes/**`, `.github/workflows/publish-pages.yml`:
+On every `main` push that changes `docs/update/**`, `docs/release-notes/**`, `docs/install` or `docs/_headers`, `.github/workflows/publish-pages.yml`:
 
 1. Verifies every channel envelope with the same verifier used by clients.
 2. Refuses to publish while production trust anchors are empty.
 3. Checks serial, build, target and delegation monotonicity against the current `pages` tip.
 4. Checks release notes byte equality with signed `notes_html`.
 5. Checks every GitHub Release asset URL with HEAD and checks hashes under the documented sampling rule in `scripts/verify-docs.py`.
-6. Creates a new `pages` commit whose tree is exactly `docs/` and pushes it without force using only `GITHUB_TOKEN`.
+6. Checks `docs/install`: it must pass `bash -n`, be exactly the output of `scripts/make-install-script.sh` for the installer release it names, and that release's `Arc-Alive-Installer.zip` must match its size and SHA-256 (HEAD and full download). It affects only new installs: installed copies never read it.
+7. Creates a new `pages` commit whose tree is exactly `docs/` and pushes it without force using only `GITHUB_TOKEN`.
 
 Do not commit directly to `pages`.

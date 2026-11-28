@@ -315,14 +315,39 @@ The dry-run uses the fixed test-only anchors through the explicit `ARC_ALIVE_REL
 Rebuild the installer whenever stable gets a new runtime, and at least once per manifest re-signing period so new users start from a fresh seed. After the stable manifest is live:
 
 ```sh
+INSTALLER_TAG=installer-2026.48.1 \
 SEED_MANIFEST=docs/update/v1/stable.json \
 RUNTIME_ZIP=release-work/runtime-14/ArcAliveRuntime-1.4.0-14.zip \
 scripts/make-installer.sh
 ```
 
-The installer folder shown to users contains only the two `.command` files, `READ ME FIRST.txt` and `Payload/` (the runtime zip unpacked unchanged); `common.sh` and `seed-manifest.json` are in the hidden `.installer/` folder next to them, so `Payload/` stays byte-identical to the signed runtime. The script refuses a runtime zip that is not exactly the seed manifest's target runtime (size and SHA-256) and a helper or dylib that contains test-only controls. Upload `dist/Arc-Alive-Installer.zip` to a new immutable GitHub Release and mark it latest. The hyphenated name survives GitHub asset download naming unchanged. Put the SHA-256 the script prints into that release's notes. Download it again from its public URL, compare the SHA-256, unzip it and run the installer once on a test account before announcing it.
+`INSTALLER_TAG` is the new GitHub release the zip goes to; tags are `installer-<release id>`, one per installer build. The script also writes `docs/install`, the one-line install script served at `https://arc.axu.dev/install`, pinned to `https://github.com/AdamEXu/arc-alive/releases/download/<tag>/Arc-Alive-Installer.zip` with the zip's size and SHA-256. Never edit `docs/install` by hand: CI regenerates it with `scripts/make-install-script.sh` from the values it contains and refuses any difference. To regenerate it for an already uploaded zip, run `scripts/make-install-script.sh --tag <tag> --zip <downloaded Arc-Alive-Installer.zip>`.
 
-The installer is not code signed or notarized: anyone who can change the GitHub release can change what new users run. Keep hardware-key two-factor authentication on the GitHub account.
+The installer folder shown to users contains only the two `.command` files, `READ ME FIRST.txt` and `Payload/` (the runtime zip unpacked unchanged); `common.sh` and `seed-manifest.json` are in the hidden `.installer/` folder next to them, so `Payload/` stays byte-identical to the signed runtime. The script refuses a runtime zip that is not exactly the seed manifest's target runtime (size and SHA-256) and a helper or dylib that contains test-only controls. Upload `dist/Arc-Alive-Installer.zip` to a new immutable GitHub Release and mark it latest. The hyphenated name survives GitHub asset download naming unchanged. Put the SHA-256 the script prints into that release's notes, using the template below. Download it again from its public URL, compare the SHA-256, unzip it and run the installer once on a test account before announcing it.
+
+Only after the zip is uploaded, commit `docs/install` on `main` and push. When the installer was built together with signed docs that are not published yet, commit `docs/install` with those signed docs in the same push. CI checks that the release asset it names exists with the same size and SHA-256 and that the file is exactly the generated script, then publishes it. `docs/install` affects only new installs; installed copies never read it. After the deploy, check that `curl -fsSL https://arc.axu.dev/install` is byte-identical to `docs/install` and that `bash -n` accepts the fetched copy. Then run the one-liner once on a test account.
+
+Installer release notes template (replace the first line and the SHA-256):
+
+````md
+<One line: what this installer release is.>
+
+Install: quit Arc, open Terminal and paste:
+
+```sh
+curl -fsSL https://arc.axu.dev/install | bash
+```
+
+Prefer not to pipe a download into bash?
+
+1. Read it first: `curl -fsSL https://arc.axu.dev/install -o install-arc-alive.sh`, open and read the file, then run `bash install-arc-alive.sh`. The script is published from [`docs/install`](https://github.com/AdamEXu/arc-alive/blob/main/docs/install) in the repository.
+2. Use the zip: download `Arc-Alive-Installer.zip` below, check it with `shasum -a 256 Arc-Alive-Installer.zip` against the SHA-256 below, unzip it and follow `READ ME FIRST.txt` in the `Arc Alive Installer` folder. The installer is not notarized: on macOS 15, open it once, choose Done, then choose Open Anyway in System Settings > Privacy & Security.
+3. Build it from source: clone the repository and build the installer zip yourself, see [Building a release zip](https://github.com/AdamEXu/arc-alive#building-a-release-zip).
+
+SHA-256 of `Arc-Alive-Installer.zip`: `<sha256>`
+````
+
+The installer is not code signed or notarized: anyone who can change the GitHub release or `docs/install` on `main` can change what new users run. Keep hardware-key two-factor authentication on the GitHub account.
 
 ## 11. Weekly release checklist
 
@@ -335,7 +360,7 @@ The installer is not code signed or notarized: anyone who can change the GitHub 
 7. Let the owner Mac and the VM update from beta.
 8. Repeat steps 4 to 6 for stable at a low rollout, then `promote` (section 8).
 9. If problems appear: `hold` with rollout 0, or an emergency rollback.
-10. When stable has a new runtime, rebuild and publish the installer zip (section 10).
+10. When stable has a new runtime, rebuild and publish the installer zip, then commit and push the regenerated `docs/install` (section 10).
 
 ## Cloudflare Pages setup
 
