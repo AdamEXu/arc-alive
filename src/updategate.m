@@ -29,7 +29,6 @@ static const NSUInteger KAUpdateCommitRetries = 3;
 static NSTimeInterval KAUpdateActivateTimeout = 120;
 static NSTimeInterval KAUpdateProfileCopyTimeout = 15 * 60;
 static NSTimeInterval KAUpdateHelperTimeout = 5 * 60;
-static NSTimeInterval KAUpdateNoticeDelay = 3;
 static NSTimeInterval KAUpdateLockWait = 30;
 static NSTimeInterval KAUpdateUserStateLockWait = 5;
 static const NSUInteger KAHelperOutputLimit = 1 << 20;
@@ -48,8 +47,6 @@ static BOOL gGateOwner;
 static BOOL gLifecycleInstalled;
 static dispatch_source_t gCheckTimer;
 static NSMutableSet *gReapers;
-static CFAbsoluteTime gGateStartedAt;
-static CFUserNotificationRef gProgressNotice;
 
 #ifdef KA_UPDATE_GATE_TESTING
 static NSString *gTestStoreRoot;
@@ -58,18 +55,11 @@ static NSString *gTestHelperPath;
 static BOOL gTestExecDisabled = YES;
 static NSMutableArray *gTestNotices;
 static NSMutableArray *gTestClearedRelaunchKeys;
-static NSMutableArray *gTestProgressEvents;
-static BOOL gTestProgressShown;
 
-void KAUpdateGateTestSetHelperTimeouts(double activate, double profileCopy, double other, double noticeDelay) {
+void KAUpdateGateTestSetHelperTimeouts(double activate, double profileCopy, double other) {
     KAUpdateActivateTimeout = activate;
     KAUpdateProfileCopyTimeout = profileCopy;
     KAUpdateHelperTimeout = other;
-    KAUpdateNoticeDelay = noticeDelay;
-}
-
-NSArray *KAUpdateGateTestProgressEvents(void) {
-    return [gTestProgressEvents copy];
 }
 
 void KAUpdateGateTestSetStoreRoot(NSString *root) {
@@ -110,59 +100,8 @@ void KAUpdateGateTestReset(void) {
     gTestExecDisabled = YES;
     gTestNotices = nil;
     gTestClearedRelaunchKeys = nil;
-    gTestProgressEvents = nil;
 }
 #endif
-
-static void KAGateProgressTick(void) {
-    if (gGateStartedAt == 0) return;
-    if (CFAbsoluteTimeGetCurrent() - gGateStartedAt < KAUpdateNoticeDelay) return;
-#ifdef KA_UPDATE_GATE_TESTING
-    if (gTestProgressShown) return;
-    gTestProgressShown = YES;
-    if (!gTestProgressEvents) gTestProgressEvents = [NSMutableArray array];
-    [gTestProgressEvents addObject:@"shown"];
-#else
-    if (gProgressNotice) return;
-    NSDictionary *content = @{
-        (__bridge NSString *)kCFUserNotificationAlertHeaderKey : @"Finishing an update",
-        (__bridge NSString *)kCFUserNotificationAlertMessageKey : @"Arc will open in a moment."
-    };
-    SInt32 error = 0;
-    gProgressNotice = CFUserNotificationCreate(kCFAllocatorDefault, 0, kCFUserNotificationPlainAlertLevel | kCFUserNotificationNoDefaultButtonFlag, &error,
-                                               (__bridge CFDictionaryRef)content);
-    if (!gProgressNotice) {
-        KALog(@"update gate: progress notice failed (%d)", (int)error);
-        gGateStartedAt = 0;
-    }
-#endif
-}
-
-static void KAGateProgressDone(void) {
-    gGateStartedAt = 0;
-#ifdef KA_UPDATE_GATE_TESTING
-    if (gTestProgressShown) {
-        gTestProgressShown = NO;
-        [gTestProgressEvents addObject:@"withdrawn"];
-    }
-#else
-    if (gProgressNotice) {
-        CFUserNotificationCancel(gProgressNotice);
-        CFRelease(gProgressNotice);
-        gProgressNotice = NULL;
-    }
-#endif
-}
-
-static void KAGateSleep(NSTimeInterval seconds) {
-    CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + seconds;
-    while (true) {
-        CFAbsoluteTime remaining = deadline - CFAbsoluteTimeGetCurrent();
-        if (remaining <= 0) return;
-        KAGateProgressTick();
-        usleep((useconds_t)(MIN(remaining, 0.1) * 1000000));
-    }
-}
 
 static NSString *KAUpdateRoot(void) {
 #ifdef KA_UPDATE_GATE_TESTING
@@ -447,7 +386,6 @@ static BOOL KAFlockWithin(int fd, int operation, NSTimeInterval seconds) {
     while (flock(fd, operation | LOCK_NB) != 0) {
         if (errno != EWOULDBLOCK && errno != EINTR) return NO;
         if (CFAbsoluteTimeGetCurrent() >= deadline) return NO;
-        KAGateProgressTick();
         usleep(20000);
     }
     return YES;
@@ -511,7 +449,6 @@ static BOOL KAHasPendingProfileRestore(void) {
 }
 
 static void KAGateNoticeAndQuit(NSString *message) {
-    KAGateProgressDone();
 #ifdef KA_UPDATE_GATE_TESTING
     if (!gTestNotices) gTestNotices = [NSMutableArray array];
     [gTestNotices addObject:message];
@@ -672,7 +609,6 @@ static int KAWaitForHelper(pid_t pid, int outputFD, NSTimeInterval timeout, NSMu
         if (waited < 0 && errno == ECHILD) return KAHelperSignaled;
         if (waited == pid) exited = YES;
         if (exited) break;
-        KAGateProgressTick();
         if (CFAbsoluteTimeGetCurrent() >= deadline) {
             KALog(@"update gate: helper %d did not finish in %.0f s; stopping it", pid, timeout);
             kill(pid, SIGKILL);
@@ -1027,7 +963,7 @@ static int KARunBackupWithRetry(NSString *root, NSDictionary **output) {
     int rc = KARunHelper(root, @[ @"backup-profile" ], output);
     if (rc == 3) {
         KALog(@"update gate: profile backup lock busy; retrying");
-        KAGateSleep(KAUpdateBackupRetryDelay);
+        [NSThread sleepForTimeInterval:KAUpdateBackupRetryDelay];
         rc = KARunHelper(root, @[ @"backup-profile" ], output);
     }
     return rc;
@@ -1158,7 +1094,6 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
 
     if (!skipSteps) {
         if (owner) {
-            gGateStartedAt = CFAbsoluteTimeGetCurrent();
             KARepairUserState();
             int activateRC = KARunHelper(root, KAUpdateActivateCommand(), &activationOutput);
             report[@"activate_rc"] = @(activateRC);
@@ -1200,8 +1135,6 @@ static NSMutableDictionary *KAUpdateGateRun(NSString *root) {
     } else {
         KAAcquireRunLock(root);
     }
-    KAGateProgressDone();
-
     if (KAHasPendingProfileRestore()) {
         KAGateNoticeAndQuit(@"A profile restore after an update rollback did not finish. Arc cannot start safely until the restore is completed.");
     }

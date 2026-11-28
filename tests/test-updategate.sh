@@ -6,6 +6,14 @@ TMPBASE="${TMPDIR:-/tmp}/arc-alive-updategate-test.$$"
 trap 'if [ "$?" = 0 ]; then rm -rf "$TMPBASE"; else echo "test files kept at $TMPBASE" >&2; fi' EXIT
 mkdir -p "$TMPBASE"
 
+python3 - "$ROOT/src/updategate.m" <<'PY'
+import re, sys
+source = open(sys.argv[1]).read()
+calls = re.findall(r"CFUserNotification[A-Za-z]*\(", source)
+assert calls == ["CFUserNotificationDisplayAlert("], calls
+assert "kCFUserNotificationStopAlertLevel" in source
+PY
+
 "$ROOT/scripts/render-store-root.sh"
 clang -fobjc-arc -fmodules -O2 -Wall -mmacosx-version-min=13.0 -I"$ROOT/build" \
   -o "$TMPBASE/updategate-harness" "$ROOT/tests/updategate-harness.m" -framework Foundation
@@ -498,7 +506,7 @@ document = json.loads((root / "report.json").read_text())
 report = document["gate"]
 assert report["activate_rc"] == -3, report
 assert report["ending_generation"] == 1 and "reexec" not in report, report
-assert document["progress"] == ["shown", "withdrawn"], document["progress"]
+assert document["notices"] == [] and "progress" not in document, document
 PY
 
 S="$TMPBASE/helper-garbage"; mkdir -p "$S"
@@ -513,7 +521,7 @@ document = json.loads((root / "report.json").read_text())
 report = document["gate"]
 assert report["activate_rc"] == 0 and "activate_result" not in report, report
 assert report["ending_generation"] == 1 and "reexec" not in report, report
-assert document["progress"] == [], document["progress"]
+assert document["notices"] == [] and "progress" not in document, document
 PY
 
 S="$TMPBASE/no-fd-leak"; mkdir -p "$S"

@@ -41,7 +41,7 @@ int main(int argc, char **argv) {
         if (getenv("KA_TEST_HELPER_PATH")) KAUpdateGateTestSetHelperPath(@(getenv("KA_TEST_HELPER_PATH")));
         KAUpdateGateTestSetTiming(0.05, 0.05, 0.05, 0.01, 0.1);
         const char *timeout = getenv("KA_TEST_HELPER_TIMEOUT");
-        if (timeout) KAUpdateGateTestSetHelperTimeouts(atof(timeout), atof(timeout), atof(timeout), 0.2);
+        if (timeout) KAUpdateGateTestSetHelperTimeouts(atof(timeout), atof(timeout), atof(timeout));
         if (getenv("KA_TEST_LEAK_FD")) {
             int fd = open("/dev/null", O_RDONLY);
             dup2(fd, 77);
@@ -58,7 +58,6 @@ int main(int argc, char **argv) {
         NSMutableDictionary *report = [NSMutableDictionary dictionary];
         if (gate) report[@"gate"] = gate;
         report[@"notices"] = KAUpdateGateTestNotices() ?: @[];
-        report[@"progress"] = KAUpdateGateTestProgressEvents() ?: @[];
         report[@"cleared_relaunch_keys"] = KAUpdateGateTestClearedRelaunchKeys() ?: @[];
         report[@"run_lock_adopted"] = @(KAUpdateGateTestRunLockAdopted());
         report[@"run_lock_cloexec"] = @(KAUpdateGateTestRunLockCloseOnExec());
