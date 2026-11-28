@@ -12,7 +12,7 @@ private func lastResult(_ collector: EventCollector) -> [String: Any]? {
     collector.objects().last { $0["event"] as? String == "result" }
 }
 
-@Suite(.serialized) struct StoreHardeningTests {
+@Suite struct StoreHardeningTests {
     @Test
     func foreignStoreIsRefusedWithoutWritingState() async throws {
         let fixture = try makeEndToEndFixture(name: "foreign-owner")

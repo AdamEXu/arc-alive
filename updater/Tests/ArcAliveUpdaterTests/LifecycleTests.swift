@@ -18,6 +18,7 @@ struct LifecycleFixture {
             profileDirectory: profile,
             userStateFile: userStateFile,
             backupRoot: backupRoot,
+            arcApplication: root.appendingPathComponent("Test Applications/Arc.app", isDirectory: true),
             relaunchTimeout: 0.7,
             pollInterval: 0.01,
             openArc: openArc,
@@ -730,9 +731,7 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
         let app = try linkedApplicationsDirectory(root: fixture.root).appendingPathComponent("Fake Arc.app", isDirectory: true)
         let executable = app.appendingPathComponent("Contents/MacOS/Arc")
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let source = fixture.root.appendingPathComponent("pause.c")
-        try Data("#include <unistd.h>\nint main(void) { usleep(500000); return 0; }\n".utf8).write(to: source)
-        try requireProcess("/usr/bin/clang", [source.path, "-o", executable.path])
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: executable)
         let fakeOpen = fixture.root.appendingPathComponent("fake-open")
         try Data("#!/bin/sh\nexit 1\n".utf8).write(to: fakeOpen)
         chmod(fakeOpen.path, 0o755)
@@ -1078,6 +1077,7 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
             "--profile", fixture.profile.path,
             "--user-state", fixture.userStateFile.path,
             "--backup-root", fixture.backupRoot.path,
+            "--arc-app", fixture.root.appendingPathComponent("Test Applications/Arc.app", isDirectory: true).path,
             "--log-file", fixture.root.appendingPathComponent("update.log").path
         ])
         requireEqual(locked.status, 0)
@@ -1091,6 +1091,7 @@ func activateFixture(_ fixture: LifecycleFixture) throws -> UpdateLifecycle {
             "--profile", fixture.profile.path,
             "--user-state", fixture.userStateFile.path,
             "--backup-root", fixture.backupRoot.path,
+            "--arc-app", fixture.root.appendingPathComponent("Test Applications/Arc.app", isDirectory: true).path,
             "--log-file", fixture.root.appendingPathComponent("update.log").path
         ])
         requireEqual(activated.status, 0)

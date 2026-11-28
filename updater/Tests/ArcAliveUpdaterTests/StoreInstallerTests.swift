@@ -3,7 +3,7 @@ import Testing
 import ArcAliveUpdateCore
 @testable import ArcAliveUpdater
 
-@Suite(.serialized) struct StoreInstallerTests {
+@Suite struct StoreInstallerTests {
     private func makeInstaller(_ name: String, stalePayload: Bool = false) throws -> (store: URL, installer: StoreInstaller) {
         let root = try makeTempDirectory(name)
         let serverRoot = root.appendingPathComponent("assets", isDirectory: true)

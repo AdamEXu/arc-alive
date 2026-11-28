@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import ArcAliveUpdater
 
-@Suite(.serialized) struct StateContractTests {
+@Suite struct StateContractTests {
     private static let repositoryRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 

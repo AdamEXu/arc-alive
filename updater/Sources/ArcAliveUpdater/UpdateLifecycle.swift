@@ -638,7 +638,7 @@ public final class UpdateLifecycle {
                     options.logger?.log("probation_relaunch_attempt", details: details)
                 }
             }
-            guard options.now() < retryDeadline else {
+            guard options.now() < retryDeadline || (options.openArc == nil && round < 3) else {
                 options.logger?.log("probation_relaunch_failed", details: ["rounds": String(round)])
                 return .failed
             }
@@ -659,7 +659,7 @@ public final class UpdateLifecycle {
             for method in relaunchMethods(round: round) {
                 if arcProcess(excluding: previous ?? 0) != nil { return }
                 do {
-                    try openArcApplication(method: method)
+                    _ = try openArcApplication(method: method)
                     return
                 } catch {
                     lastError = error
@@ -692,6 +692,9 @@ public final class UpdateLifecycle {
                 if let error = attempt.error {
                     if let found { return .found(found) }
                     return .failed(error)
+                }
+                if method == .posixSpawn, let pid = attempt.processID {
+                    return .found(pid)
                 }
                 deadline = options.now().addingTimeInterval(options.relaunchAppearanceTimeout)
             }
@@ -1641,23 +1644,24 @@ public final class UpdateLifecycle {
         return true
     }
 
-    private func openArcApplication(method: ArcLaunchMethod = .openPath) throws {
+    @discardableResult
+    private func openArcApplication(method: ArcLaunchMethod = .openPath) throws -> Int32? {
         if let openArc = options.openArc {
             try openArc()
-            return
+            return nil
         }
         if method == .posixSpawn {
-            try spawnArcExecutable()
-            return
+            return try spawnArcExecutable()
         }
         let arguments = method == .openApplication ? ["-a", options.arcApplication.path] : [options.arcApplication.path]
         let result = try ProcessRunner.run(options.openExecutable, arguments: arguments, timeout: 15)
         guard result.status == 0 else {
             throw UpdaterError.processFailed(path: options.openExecutable.path, status: result.status, stderr: result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
         }
+        return nil
     }
 
-    private func spawnArcExecutable() throws {
+    private func spawnArcExecutable() throws -> Int32 {
         let executable = (Bundle(url: options.arcApplication)?.executableURL
             ?? options.arcApplication.appendingPathComponent("Contents/MacOS/Arc")).resolvingSymlinksInPath()
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
@@ -1694,6 +1698,7 @@ public final class UpdateLifecycle {
             var exitStatus: Int32 = 0
             while waitpid(child, &exitStatus, 0) < 0, errno == EINTR {}
         }.start()
+        return child
     }
 
     /// Without this, TCC attributes the spawned Arc to the supervisor's responsible process (the Arc that
@@ -1734,20 +1739,23 @@ public final class UpdateLifecycle {
 }
 
 private final class ArcOpenAttempt: @unchecked Sendable {
-    private let body: () throws -> Void
+    private let body: () throws -> Int32?
     private let lock = NSLock()
     private var done = false
     private var failure: Error?
+    private var spawnedProcess: Int32?
 
-    init(_ body: @escaping () throws -> Void) {
+    init(_ body: @escaping () throws -> Int32?) {
         self.body = body
     }
 
     func start() {
         Thread {
             var thrown: Error?
-            do { try self.body() } catch { thrown = error }
+            var spawned: Int32?
+            do { spawned = try self.body() } catch { thrown = error }
             self.lock.lock()
+            self.spawnedProcess = spawned
             self.failure = thrown
             self.done = true
             self.lock.unlock()
@@ -1764,6 +1772,12 @@ private final class ArcOpenAttempt: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return failure
+    }
+
+    var processID: Int32? {
+        lock.lock()
+        defer { lock.unlock() }
+        return spawnedProcess
     }
 }
 

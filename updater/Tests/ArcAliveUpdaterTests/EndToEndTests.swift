@@ -138,7 +138,7 @@ final class EventCollector: @unchecked Sendable {
     }
 }
 
-@Suite(.serialized) struct UpdateEndToEndTests {
+@Suite struct UpdateEndToEndTests {
     @Test
     func noUpdateWhenAlreadyCurrent() async throws {
         let fixture = try makeEndToEndFixture(name: "no-update")
@@ -195,7 +195,8 @@ final class EventCollector: @unchecked Sendable {
         let lifecycle = UpdateLifecycle(storeRoot: fixture.store, options: LifecycleOptions(
             profileDirectory: profile,
             userStateFile: support.appendingPathComponent("user-state.json"),
-            backupRoot: support.appendingPathComponent("Profile Backups", isDirectory: true)
+            backupRoot: support.appendingPathComponent("Profile Backups", isDirectory: true),
+            arcApplication: fixture.root.appendingPathComponent("Test Applications/Arc.app", isDirectory: true)
         ))
         let initialActivation = try lifecycle.activate()
         requireEqual(initialActivation.result, "activated")
@@ -689,6 +690,7 @@ final class EventCollector: @unchecked Sendable {
             profileDirectory: profile,
             userStateFile: support.appendingPathComponent("user-state.json"),
             backupRoot: support.appendingPathComponent("Profile Backups", isDirectory: true),
+            arcApplication: fixture.root.appendingPathComponent("Test Applications/Arc.app", isDirectory: true),
             channel: "stable",
             manifestURLs: manifestURLs,
             rootKeys: fixture.keys.rootAnchors,
