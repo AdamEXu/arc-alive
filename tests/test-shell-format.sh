@@ -245,8 +245,34 @@ export KEEPALIVE_UPDATE_TEST_SKIP_SIGNATURE=1
 export KEEPALIVE_UPDATE_TEST_SKIP_ENGINE_CHECKS=1
 export KEEPALIVE_DIA_APP="$WORK/no-such-Dia.app"
 
-printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/install.out" 2>&1
+RERUN_HINT="Move it out of Applications, then run the install command again:
+  curl -fsSL https://arc.axu.dev/install | bash"
+mkdir -p "$DEST/Contents"
+plutil -create xml1 "$DEST/Contents/Info.plist"
+plutil -insert CFBundleIdentifier -string com.example.NotArc "$DEST/Contents/Info.plist"
+if printf '\n' | ARC_ALIVE_LAUNCHED_BY=curl "$PKG/Install Arc Alive.command" >"$WORK/curl-fail.out" 2>&1; then
+  echo "installer replaced an app that is not Arc" >&2; exit 1
+fi
+grep -qF "$RERUN_HINT" "$WORK/curl-fail.out" || { cat "$WORK/curl-fail.out"; echo "curl-mode failure did not show the command" >&2; exit 1; }
+if grep -q "close this window\|open this installer" "$WORK/curl-fail.out"; then cat "$WORK/curl-fail.out"; echo "curl-mode failure has Finder text" >&2; exit 1; fi
+if printf '\n' | ARC_ALIVE_LAUNCHED_BY=curl "$PKG/Install Arc Alive.command" --app "$WORK/My Arc.app" >"$WORK/curl-fail-args.out" 2>&1; then
+  echo "installer replaced an app that is not Arc" >&2; exit 1
+fi
+grep -qF "  curl -fsSL https://arc.axu.dev/install | bash -s -- --app $(printf %q "$WORK/My Arc.app")" "$WORK/curl-fail-args.out" ||
+  { cat "$WORK/curl-fail-args.out"; echo "curl-mode failure did not repeat the options" >&2; exit 1; }
+if printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/finder-fail.out" 2>&1; then
+  echo "installer replaced an app that is not Arc" >&2; exit 1
+fi
+grep -qF "Move it out of Applications, then open this installer again." "$WORK/finder-fail.out" &&
+  grep -qF "Press Return to close this window." "$WORK/finder-fail.out" || { cat "$WORK/finder-fail.out"; echo "Finder-mode failure text changed" >&2; exit 1; }
+if grep -qF "arc.axu.dev" "$WORK/finder-fail.out"; then cat "$WORK/finder-fail.out"; echo "Finder-mode failure shows the install command" >&2; exit 1; fi
+rm -rf "$DEST"
+
+printf '\n' | ARC_ALIVE_LAUNCHED_BY=curl "$PKG/Install Arc Alive.command" >"$WORK/install.out" 2>&1
 [ -d "$DEST/Contents" ] || { cat "$WORK/install.out"; echo "missing installed shell" >&2; exit 1; }
+grep -qF "Press Return to install, or press Control-C to cancel." "$WORK/install.out" || { cat "$WORK/install.out"; echo "curl-mode confirmation missing" >&2; exit 1; }
+[ "$(tail -n 1 "$WORK/install.out")" = "Done. Open Arc as usual." ] || { cat "$WORK/install.out"; echo "curl-mode install did not end with Done" >&2; exit 1; }
+if grep -q "close this window" "$WORK/install.out"; then cat "$WORK/install.out"; echo "curl-mode install has Finder text" >&2; exit 1; fi
 [ "$(sed -n 's/^format: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = 2 ]
 [ "$(sed -n 's/^store: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = "$STORE" ]
 [ "$(readlink "$DEST/Contents/Frameworks/ArcCore.framework")" = "$STORE/Active/ArcCore.framework" ]
@@ -320,10 +346,12 @@ if printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/downgrade.out" 2>&1; t
   echo "migration onto an older engine was not refused" >&2; exit 1
 fi
 grep -q "newer engine" "$WORK/downgrade.out" || { cat "$WORK/downgrade.out"; exit 1; }
+grep -qF "Press Return to close this window." "$WORK/downgrade.out" || { cat "$WORK/downgrade.out"; echo "Finder-mode close prompt missing" >&2; exit 1; }
 [ "$(sed -n 's/^format: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = 1 ]
 rm -rf "$DEST"
 mv "$WORK/format1.app" "$DEST"
 printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/migrate.out" 2>&1
+grep -qF "Press Return to install, or close this window to cancel." "$WORK/migrate.out" || { cat "$WORK/migrate.out"; echo "Finder-mode confirmation changed" >&2; exit 1; }
 [ "$(sed -n 's/^format: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = 2 ]
 codesign --verify --deep --strict=sideband "$DEST"
 [ "$(cdhash "$DEST")" = "$FIRST_CDHASH" ]
@@ -339,6 +367,7 @@ IMPORT_ASIDE="$SUPPORT_TEST/Arc profile before import 2026-11-27-120000"
 mkdir -p "$IMPORT_ASIDE/User Data"
 printf '{\n  "state" : "imported",\n  "aside" : "%s"\n}\n' "$IMPORT_ASIDE" > "$SUPPORT_TEST/import-pending.json"
 printf '\n' | "$PKG/Uninstall Arc Alive.command" >"$WORK/uninstall.out" 2>&1
+grep -qF "Press Return to uninstall, or close this window to cancel." "$WORK/uninstall.out" || { cat "$WORK/uninstall.out"; echo "uninstall confirmation changed" >&2; exit 1; }
 [ ! -e "$SUPPORT_TEST/config.json" ] && [ ! -e "$SUPPORT_TEST/config.json.before-sparse" ] || { echo "config files were not removed" >&2; exit 1; }
 grep -qF "Your Arc data from before the import is still in ~/Library/Application Support/Arc Alive/Arc profile before import 2026-11-27-120000." "$WORK/uninstall.out" ||
   { cat "$WORK/uninstall.out"; echo "kept import profile not reported" >&2; exit 1; }
@@ -355,8 +384,12 @@ printf 'backup\n' > "$SUPPORT_TEST/Profile Backups/backup"
 [ -f "$SUPPORT_TEST/Profile Backups/backup" ] || { echo "a real profile backup was removed" >&2; exit 1; }
 
 echo "shell format sandbox test passed"
-echo "install output:"
+echo "curl-mode install output:"
 cat "$WORK/install.out"
+echo "curl-mode failure output:"
+cat "$WORK/curl-fail.out"
+echo "Finder-mode failure output:"
+cat "$WORK/finder-fail.out"
 echo "rerun output:"
 cat "$WORK/rerun.out"
 echo "Dia import output:"

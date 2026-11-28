@@ -17,6 +17,9 @@ LOG=/dev/null
 EXPLAINED=0
 WORK=""
 DL_PID=""
+# Set by Install Arc Alive.command when docs/install started it: the installer then
+# runs in the user's own Terminal window, which stays open after it exits.
+RERUN_COMMAND=""
 
 start_log() {
   local name="$LOG_DIR/$1-$STAMP.log"
@@ -50,17 +53,31 @@ fail() {
   exit 1
 }
 
+rerun() {
+  if [ -n "$RERUN_COMMAND" ]; then
+    printf '%s\n  %s' "$2" "$RERUN_COMMAND"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+cancel_hint() {
+  if [ -n "$RERUN_COMMAND" ]; then printf 'press Control-C'; else printf 'close this window'; fi
+}
+
 finish() {
   local st=$?
   if [ -n "$DL_PID" ]; then kill "$DL_PID" 2>/dev/null || true; fi
   if [ -n "$WORK" ] && [ -d "$WORK" ]; then rm -rf "$WORK"; fi
   if [ "$st" != 0 ] && [ "$EXPLAINED" != 1 ]; then
-    say "Something went wrong. Open this file again to retry."
+    say "Something went wrong. $(rerun "Open this file again to retry." "Run the install command again to retry:")"
     [ "$LOG" = /dev/null ] || say "Details: $(pretty_path "$LOG")"
   fi
   log "exit status $st"
-  printf '\nPress Return to close this window.' >&3
-  IFS= read -r _ 2>/dev/null </dev/tty || true
+  if [ -z "$RERUN_COMMAND" ]; then
+    printf '\nPress Return to close this window.' >&3
+    IFS= read -r _ 2>/dev/null </dev/tty || true
+  fi
   exit "$st"
 }
 
@@ -248,9 +265,9 @@ run_dia_import() {
   log "arc-alive-import exit status $st"
   case "$st" in
     0) say "Your Dia tabs and logins are now in Arc." ; return 0 ;;
-    3) say "Dia or Arc was still open, so nothing was brought over from Dia; quit both and open this installer again." ;;
+    3) say "Dia or Arc was still open, so nothing was brought over from Dia; quit both and $(rerun "open this installer again." "run the install command again:")" ;;
     4) say "Dia's saved logins could not be read, so nothing was brought over from Dia and your Arc data is unchanged." ;;
-    6) say "Bringing your data over from Dia did not work, and your earlier Arc data could not be put back yet. It is safe in $(pretty_path "$SUPPORT") and is put back the next time you open this installer." ;;
+    6) say "Bringing your data over from Dia did not work, and your earlier Arc data could not be put back yet. It is safe in $(pretty_path "$SUPPORT") and is put back the next time you $(rerun "open this installer." "run the install command:")" ;;
     *) say "Bringing your data over from Dia did not work, so your Arc data is unchanged." ;;
   esac
   [ "$LOG" = /dev/null ] || say "Details: $(pretty_path "$LOG")"
@@ -286,7 +303,7 @@ preflight_app_management() {
   fi
   rm -f "$probe" 2>/dev/null || true
   open 'x-apple.systempreferences:com.apple.preference.security?Privacy_AppManagement' 2>/dev/null || true
-  fail "macOS needs your permission first: in the System Settings window that opened, turn on Terminal, choose Quit & Reopen, then open this file again."
+  fail "macOS needs your permission first: in the System Settings window that opened, turn on Terminal, choose Quit & Reopen, then $(rerun "open this file again." "run the install command again:")"
 }
 
 ensure_work() {

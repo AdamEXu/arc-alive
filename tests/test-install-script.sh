@@ -19,6 +19,7 @@ cat >"$TMPBASE/stage/Arc Alive Installer/Install Arc Alive.command" <<'EOF'
 IFS= read -r line
 echo "stub args: $*"
 echo "stub line: $line"
+echo "stub launched by: ${ARC_ALIVE_LAUNCHED_BY:-Finder}"
 exit "${STUB_STATUS:-0}"
 EOF
 chmod 755 "$TMPBASE/stage/Arc Alive Installer/Install Arc Alive.command"
@@ -58,6 +59,7 @@ export ARC_ALIVE_INSTALL_TEST=1 ARC_ALIVE_INSTALL_TEST_URL="$ZIP_URL"
 pipe_to_bash "$TMPBASE/install" --offline || { cat "$TMPBASE/out.txt" >&2; echo "verified install failed" >&2; exit 1; }
 expect "stub args: --offline" "verified install"
 expect "stub line: hello" "verified install"
+expect "stub launched by: curl" "verified install"
 no_leftovers "verified install"
 
 status=0

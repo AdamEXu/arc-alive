@@ -82,7 +82,7 @@ HAD_ENGINE=0
 log "installed: $(cat "$DESTAPP/$MARKER_PATH" | tr '\n' ' ')"
 
 say ""
-ask_to_continue "Press Return to uninstall, or close this window to cancel."
+ask_to_continue "Press Return to uninstall, or $(cancel_hint) to cancel."
 
 OFFICIAL=""
 LEGACY_ORIGINAL="$SUPPORT/Arc-original.app"

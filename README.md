@@ -26,7 +26,7 @@ Prefer not to pipe a download into bash? In order of convenience:
 2. Use the zip: download `Arc-Alive-Installer.zip` from the [latest release](https://github.com/AdamEXu/arc-alive/releases/latest), check it with `shasum -a 256 Arc-Alive-Installer.zip` against the SHA-256 in the release notes, unzip it and open `Install Arc Alive.command` (macOS 15 needs the Open Anyway step described below).
 3. Build it from source: clone this repository and build the installer zip yourself with `scripts/make-installer.sh`, see [Building a release zip](#building-a-release-zip).
 
-The script is [`docs/install`](https://github.com/AdamEXu/arc-alive/blob/main/docs/install) in this repository, so anyone can review the exact file; CI publishes it unchanged to arc.axu.dev only after checking that it passes `bash -n`, is exactly what `scripts/make-install-script.sh` generates, and that the zip it names matches its size and SHA-256. It checks for a Mac with Apple silicon, downloads `Arc-Alive-Installer.zip` over HTTPS from one pinned installer release (not `/releases/latest`) into a private temporary folder, checks the SHA-256 written into the script, unzips it with `ditto`, runs `Install Arc Alive.command` with input from the terminal so its prompts work, deletes the temporary folder and exits with the installer's status. It never uses sudo. The whole script is one function called on its last line, so a cut-off download runs nothing. Installer options go after `bash -s --`, for example `curl -fsSL https://arc.axu.dev/install | bash -s -- --offline`. For tests only, `ARC_ALIVE_INSTALL_TEST=1` together with `ARC_ALIVE_INSTALL_TEST_URL` downloads the zip from another URL, `file://` included; the SHA-256 is still checked.
+The script is [`docs/install`](https://github.com/AdamEXu/arc-alive/blob/main/docs/install) in this repository, so anyone can review the exact file; CI publishes it unchanged to arc.axu.dev only after checking that it passes `bash -n`, is exactly what `scripts/make-install-script.sh` generates, and that the zip it names matches its size and SHA-256. It checks for a Mac with Apple silicon, downloads `Arc-Alive-Installer.zip` over HTTPS from one pinned installer release (not `/releases/latest`) into a private temporary folder, checks the SHA-256 written into the script, unzips it with `ditto`, runs `Install Arc Alive.command` with input from the terminal so its prompts work and with `ARC_ALIVE_LAUNCHED_BY=curl`, so the installer does not ask to close a window that stays open and its failure messages show the command to run again, deletes the temporary folder and exits with the installer's status. It never uses sudo. The whole script is one function called on its last line, so a cut-off download runs nothing. Installer options go after `bash -s --`, for example `curl -fsSL https://arc.axu.dev/install | bash -s -- --offline`. For tests only, `ARC_ALIVE_INSTALL_TEST=1` together with `ARC_ALIVE_INSTALL_TEST_URL` downloads the zip from another URL, `file://` included; the SHA-256 is still checked.
 
 ### The installer
 
@@ -46,11 +46,13 @@ Either way, the Terminal window shows a header, one confirmation, and short prog
 ```
 Arc Alive installer
 
-Press Return to install, or close this window to cancel.
+Press Return to install, or press Control-C to cancel.
 Downloading Arc... 100%
 Installing...
 Done. Open Arc as usual.
 ```
+
+That is the one-line install, whose failure messages end with the command to run again. Opened from the zip, the confirmation says "close this window" instead of Control-C, the run ends with "Press Return to close this window." and failure messages say to open the installer again.
 
 Everything else (versions, hashes, paths, engine versions, tree hashes, `apply.sh` output) goes to `~/Library/Logs/Arc Alive/install-<date>.log`; the newest 20 logs are kept. The log path is shown only when something fails, together with one sentence saying what to do. A line appears before each password prompt (see [Signing](#signing) and [Keychain](#keychain)); a wrong password is asked for again, up to three times.
 

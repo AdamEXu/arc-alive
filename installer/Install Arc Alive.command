@@ -1,6 +1,7 @@
 #!/bin/bash
 set -Eeuo pipefail
 
+LAUNCH_ARGS=("$@")
 OFFLINE=0
 APP_OVERRIDE=""
 while [ $# -gt 0 ]; do
@@ -26,10 +27,15 @@ else
   echo "The installer folder is incomplete. Unzip it again and keep all its files together."
   exit 1
 fi
+if [ "${ARC_ALIVE_LAUNCHED_BY:-}" = curl ]; then
+  RERUN_COMMAND="curl -fsSL https://arc.axu.dev/install | bash"
+  [ ${#LAUNCH_ARGS[@]} = 0 ] || RERUN_COMMAND="$RERUN_COMMAND -s --$(printf ' %q' "${LAUNCH_ARGS[@]}")"
+fi
 start_log install
 trap finish EXIT
 
 say "Arc Alive installer"
+log "launched by ${ARC_ALIVE_LAUNCHED_BY:-Finder}"
 
 for required in \
   "$PAYLOAD/apply.sh" "$PAYLOAD/check-engine.sh" "$PAYLOAD/signing-identity.sh" \
@@ -37,14 +43,14 @@ for required in \
   "$PAYLOAD/ArcKeepAlive.dylib" "$ROOT/.installer/seed-manifest.json" \
   "$PAYLOAD/bin/arc-alive-update" "$PAYLOAD/bin/inject" "$PAYLOAD/bin/macho-scan" "$PAYLOAD/bin/keychain-grant" "$PAYLOAD/bin/app-swap" \
   "$PAYLOAD/bin/arc-alive-import"; do
-  [ -e "$required" ] || fail "The installer folder is incomplete. Unzip it again and keep all its files together."
+  [ -e "$required" ] || fail "$(rerun "The installer folder is incomplete. Unzip it again and keep all its files together." "The Arc Alive download is incomplete. Run the install command again:")"
 done
-read_pinned_release || fail "The installer folder is damaged. Download Arc Alive again."
+read_pinned_release || fail "$(rerun "The installer folder is damaged. Download Arc Alive again." "The Arc Alive download is damaged. Run the install command again:")"
 [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ] ||
   fail "This Arc Alive package works only on Macs with Apple silicon."
 xattr -dr com.apple.quarantine "$ROOT" 2>/dev/null || true
 
-[ -n "$(canonical_store_root 2>/dev/null || true)" ] || fail "The installer folder is damaged. Download Arc Alive again."
+[ -n "$(canonical_store_root 2>/dev/null || true)" ] || fail "$(rerun "The installer folder is damaged. Download Arc Alive again." "The Arc Alive download is damaged. Run the install command again:")"
 choose_store_root
 log "package $ROOT, pinned Arc $PIN_VERSION ($PIN_BUILD), store $STORE_ROOT, destination $DESTAPP"
 if [ "${STORE_SHARED:-1}" != 1 ]; then
@@ -62,7 +68,7 @@ elif [ -e "$DESTAPP" ]; then
 else
   MODE=fresh
   if [ "$(app_value "$HOME/Applications/Arc.app" CFBundleIdentifier)" = "company.thebrowser.Browser" ]; then
-    fail "Arc is in the Applications folder inside your home folder. Drag it to the main Applications folder, then open this installer again."
+    fail "Arc is in the Applications folder inside your home folder. Drag it to the main Applications folder, then $(rerun "open this installer again." "run the install command again:")"
   fi
 fi
 log "mode $MODE"
@@ -70,10 +76,10 @@ log "mode $MODE"
 INSTALLED_BUILD=""
 if [ "$MODE" != fresh ]; then
   [ "$(app_value "$DESTAPP" CFBundleIdentifier)" = "company.thebrowser.Browser" ] ||
-    fail "$(pretty_path "$DESTAPP") is not Arc. Move it out of Applications, then open this installer again."
+    fail "$(pretty_path "$DESTAPP") is not Arc. Move it out of Applications, then $(rerun "open this installer again." "run the install command again:")"
   INSTALLED_BUILD="$(app_value "$DESTAPP" CFBundleVersion)"
   log "installed Arc $(app_value "$DESTAPP" CFBundleShortVersionString) ($INSTALLED_BUILD)"
-  case "$INSTALLED_BUILD" in *[!0-9]*|"") fail "Arc in Applications could not be read. Reinstall Arc, then open this installer again." ;; esac
+  case "$INSTALLED_BUILD" in *[!0-9]*|"") fail "Arc in Applications could not be read. Reinstall Arc, then $(rerun "open this installer again." "run the install command again:")" ;; esac
 fi
 
 # Never replace Arc with an older build: a newer Arc is usable only if it is
@@ -129,7 +135,7 @@ install_store() {
   log "seeding store with arc-alive-update ${args[*]}"
   if "$PAYLOAD/bin/arc-alive-update" "${args[@]}"; then return 0; fi
   if [ -L "$STORE_ROOT" ] || { [ -e "$STORE_ROOT" ] && [ "$(stat -f %u "$STORE_ROOT")" != "$(id -u)" ]; }; then
-    fail "Another Mac account owns $(pretty_path "$STORE_ROOT"). Do not open Arc until an administrator deletes that folder, then open this installer again."
+    fail "Another Mac account owns $(pretty_path "$STORE_ROOT"). Do not open Arc until an administrator deletes that folder, then $(rerun "open this installer again." "run the install command again:")"
   fi
   return 1
 }
@@ -168,10 +174,10 @@ NEED_MB=3000
 FREE_MB=$(($(df -kP "$SUPPORT" | awk 'NR==2 {print $4}') / 1024))
 log "free ${FREE_MB} MB, need ${NEED_MB} MB"
 [ "$FREE_MB" -ge "$NEED_MB" ] ||
-  fail "Not enough free disk space. Free up $(((NEED_MB - FREE_MB + 1023) / 1024)) GB more, then open this installer again."
+  fail "Not enough free disk space. Free up $(((NEED_MB - FREE_MB + 1023) / 1024)) GB more, then $(rerun "open this installer again." "run the install command again:")"
 
 say ""
-ask_to_continue "Press Return to install, or close this window to cancel."
+ask_to_continue "Press Return to install, or $(cancel_hint) to cancel."
 
 SOURCE=""
 LEGACY_ORIGINAL="$SUPPORT/Arc-original.app"
@@ -193,9 +199,9 @@ else
   else
     [ -z "$FALLBACK" ] || log "fallback $FALLBACK unusable: $CHECK_REASON"
     case "$PINNED_PROBLEM" in
-      verify) fail "The Arc download could not be verified. Open this installer again to retry." ;;
-      disk) fail "Not enough free disk space. Free up some space, then open this installer again." ;;
-      *) fail "Could not download Arc. Check your internet connection, then open this installer again." ;;
+      verify) fail "The Arc download could not be verified. $(rerun "Open this installer again to retry." "Run the install command again to retry:")" ;;
+      disk) fail "Not enough free disk space. Free up some space, then $(rerun "open this installer again." "run the install command again:")" ;;
+      *) fail "Could not download Arc. Check your internet connection, then $(rerun "open this installer again." "run the install command again:")" ;;
     esac
   fi
 fi

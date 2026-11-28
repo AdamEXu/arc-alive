@@ -118,7 +118,7 @@ arc_alive_install() {
   fi
 
   local status=0
-  /bin/bash "$command" "$@" <"$input" || status=$?
+  ARC_ALIVE_LAUNCHED_BY=curl /bin/bash "$command" "$@" <"$input" || status=$?
   return "$status"
 }
 
