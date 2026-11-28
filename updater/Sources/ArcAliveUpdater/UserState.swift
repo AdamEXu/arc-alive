@@ -260,6 +260,17 @@ public enum UserStateStore {
         defaultSupportDirectory().appendingPathComponent("user-state.json")
     }
 
+    /// Chromium keeps a profile's disk caches under ~/Library/Caches/<name> when the profile is
+    /// ~/Library/Application Support/<name>; other profile locations have no known cache directory.
+    public static func engineCacheDirectory(forProfile profile: URL) -> URL? {
+        let components = profile.standardizedFileURL.pathComponents
+        guard components.count >= 4,
+              components[components.count - 2] == "Application Support",
+              components[components.count - 3] == "Library" else { return nil }
+        let library = URL(fileURLWithPath: NSString.path(withComponents: Array(components.dropLast(2))), isDirectory: true)
+        return library.appendingPathComponent("Caches", isDirectory: true).appendingPathComponent(components[components.count - 1], isDirectory: true)
+    }
+
     public static func defaultBackupRoot() -> URL {
         defaultSupportDirectory().appendingPathComponent("Profile Backups", isDirectory: true)
     }

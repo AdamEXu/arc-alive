@@ -8,6 +8,7 @@ public struct LifecycleOptions {
     public var profileDirectory: URL
     public var userStateFile: URL
     public var backupRoot: URL
+    public var engineCacheDirectory: URL?
     public var arcApplication: URL
     public var openExecutable: URL
     public var relaunchTimeout: TimeInterval
@@ -36,6 +37,7 @@ public struct LifecycleOptions {
         profileDirectory: URL = UserStateStore.defaultProfileDirectory(),
         userStateFile: URL = UserStateStore.defaultUserStateFile(),
         backupRoot: URL = UserStateStore.defaultBackupRoot(),
+        engineCacheDirectory: URL? = nil,
         arcApplication: URL = URL(fileURLWithPath: "/Applications/Arc.app"),
         openExecutable: URL = URL(fileURLWithPath: "/usr/bin/open"),
         relaunchTimeout: TimeInterval = 600,
@@ -63,6 +65,7 @@ public struct LifecycleOptions {
         self.profileDirectory = profileDirectory
         self.userStateFile = userStateFile
         self.backupRoot = backupRoot
+        self.engineCacheDirectory = engineCacheDirectory ?? UserStateStore.engineCacheDirectory(forProfile: profileDirectory)
         self.arcApplication = arcApplication
         self.openExecutable = openExecutable
         self.relaunchTimeout = relaunchTimeout
@@ -368,10 +371,12 @@ public final class UpdateLifecycle {
         try prepareBackupRoot()
         try removeUnmanagedBackups(referencedPath: nil)
         let fingerprint = try ProfileFingerprinter.capture(profileRoot: profile)
-        try preflightProfileCopy(profile: profile)
+        let copier = ProfileTreeCopier(skipping: ProfileBackupScope.skippedPaths(under: profile))
+        try preflightProfileCopy(profile: profile, copier: copier)
         let finalURL = try uniqueBackupDestination(engineName: active.engineName)
         let temporary = options.backupRoot.appendingPathComponent(".arc-alive-profile-backup-\(UUID().uuidString).tmp", isDirectory: true)
-        try copyTree(from: profile, to: temporary)
+        let started = Date()
+        let copied = try copyTree(from: profile, to: temporary, copier: copier)
         try injectFault(.afterBackupCopy)
         do {
             try FileManager.default.moveItem(at: temporary, to: finalURL)
@@ -397,7 +402,13 @@ public final class UpdateLifecycle {
                 userState.lastEngineSerial = activation.fromEngineSerial
             }
         }
-        options.logger?.log("profile_backup_created", details: ["generation": String(activeGeneration), "engine": String(active.engineSerial)])
+        options.logger?.log("profile_backup_created", details: [
+            "generation": String(activeGeneration),
+            "engine": String(active.engineSerial),
+            "skipped": String(copied.skippedEntries),
+            "fallback_copies": String(copied.copiedEntries),
+            "milliseconds": String(Int(Date().timeIntervalSince(started) * 1000)),
+        ])
         return LifecycleOutput(command: "backup-profile", result: "created", state: state.phase, generation: activeGeneration, backupPath: finalURL.path)
     }
 
@@ -973,7 +984,7 @@ public final class UpdateLifecycle {
             if FileManager.default.fileExists(atPath: temporaryURL.path) {
                 try FileManager.default.removeItem(at: temporaryURL)
             }
-            try copyTree(from: backupURL, to: temporaryURL)
+            try copyTree(from: backupURL, to: temporaryURL, copier: ProfileTreeCopier(skipping: []))
             restore.copyComplete = true
             try persistRestore(restore)
         }
@@ -1001,6 +1012,7 @@ public final class UpdateLifecycle {
             restore.restored = true
             try persistRestore(restore)
         }
+        removeEngineCaches()
 
         if FileManager.default.fileExists(atPath: backupURL.path) {
             try removeBackupDirectory(at: backupURL)
@@ -1485,13 +1497,13 @@ public final class UpdateLifecycle {
     private func preflightProfileBackup() throws {
         guard let profile = try? resolvedProfileDirectory() else { return }
         try prepareBackupRoot()
-        try preflightProfileCopy(profile: profile)
+        try preflightProfileCopy(profile: profile, copier: ProfileTreeCopier(skipping: ProfileBackupScope.skippedPaths(under: profile)))
     }
 
-    private func preflightProfileCopy(profile: URL) throws {
+    private func preflightProfileCopy(profile: URL, copier: ProfileTreeCopier) throws {
         let clones = options.cloneSupported?(profile) ?? volumeSupportsClone(profile: profile)
         guard !clones else { return }
-        let size = try FileUtilities.directorySize(at: profile)
+        let size = try copier.size(of: profile)
         let required = size + 64 * 1024 * 1024
         let available = options.availableCapacity?(options.backupRoot) ?? FileUtilities.volumeAvailableCapacity(at: options.backupRoot)
         guard available >= required else {
@@ -1518,13 +1530,27 @@ public final class UpdateLifecycle {
         return nil
     }
 
-    private func copyTree(from source: URL, to destination: URL) throws {
+    @discardableResult
+    private func copyTree(from source: URL, to destination: URL, copier: ProfileTreeCopier) throws -> ProfileTreeCopier.Result {
         try FileUtilities.removeItemIfExists(at: destination)
-        let flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_CLONE | COPYFILE_EXCL | COPYFILE_NOFOLLOW)
-        if copyfile(source.path, destination.path, nil, flags) != 0 {
-            let number = errno
-            try? FileManager.default.removeItem(at: destination)
-            throw POSIXError(POSIXErrorCode(rawValue: number) ?? .EIO)
+        return try copier.copy(from: source, to: destination)
+    }
+
+    /// The disk caches Chromium keeps outside the profile were migrated by the newer engine, and
+    /// the restored profile is about to run on the older one.
+    private func removeEngineCaches() {
+        guard let cacheRoot = options.engineCacheDirectory?.standardizedFileURL else { return }
+        var removed = 0
+        for relative in ProfileBackupScope.skippedPaths(under: cacheRoot).sorted() {
+            do {
+                try FileManager.default.removeItem(at: cacheRoot.appendingPathComponent(relative))
+                removed += 1
+            } catch {
+                options.logger?.log("engine_cache_removal_failed", details: ["path": relative, "error": String(describing: error)])
+            }
+        }
+        if removed > 0 {
+            options.logger?.log("engine_caches_removed", details: ["count": String(removed)])
         }
     }
 
