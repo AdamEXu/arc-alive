@@ -3,6 +3,7 @@ import argparse
 import base64
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import urllib.error
@@ -15,6 +16,8 @@ SMALL_ASSET_HASH_LIMIT = 32 * 1024 * 1024
 ROLLBACK_ENGINE_SAMPLE_MODULUS = 4
 GITHUB_RELEASE_PREFIX = "/AdamEXu/arc-alive/releases/download/"
 USER_AGENT = "arc-alive-publish-verification/1"
+INSTALL_SCRIPT_GENERATOR = Path(__file__).resolve().parent / "make-install-script.sh"
+INSTALLER_ASSET_PATH = re.compile(r"^/AdamEXu/arc-alive/releases/download/(installer-[0-9]+\.[0-9]+\.[0-9]+)/Arc-Alive-Installer\.zip$")
 
 
 class CheckFailure(Exception):
@@ -312,6 +315,49 @@ def check_notes(docs, payload):
     return str(path)
 
 
+def install_script_value(text, pattern, label):
+    matches = re.findall(pattern, text, flags=re.MULTILINE)
+    if len(matches) != 1:
+        fail(f"install script check failed: expected exactly one {label} line")
+    return matches[0]
+
+
+def check_install_script(docs, previous_docs, asset_root, skip_assets):
+    path = docs / "install"
+    if not path.is_file():
+        if previous_docs is not None and (previous_docs / "install").is_file():
+            fail("published install script removed: install")
+        return None
+    data = path.read_bytes()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        fail("install script check failed: not UTF-8")
+    syntax = subprocess.run(["/bin/bash", "-n", str(path)], capture_output=True, text=True, check=False)
+    if syntax.returncode != 0:
+        fail(f"install script check failed: bash -n rejected it: {syntax.stderr.strip()}")
+    url = install_script_value(text, r'^  local installer_url="([^"]*)"$', "installer_url")
+    sha256 = install_script_value(text, r'^  local installer_sha256="([0-9a-f]{64})"$', "installer_sha256")
+    size = int(install_script_value(text, r"^  local installer_size=([1-9][0-9]*)$", "installer_size"))
+    parsed = validate_github_asset_url(url, "install script")
+    match = INSTALLER_ASSET_PATH.match(parsed.path)
+    if not match or parsed.query or parsed.fragment:
+        fail(f"install script check failed: {url} is not Arc-Alive-Installer.zip of a pinned installer release")
+    tag = match.group(1)
+    generated = subprocess.run(
+        [str(INSTALL_SCRIPT_GENERATOR), "--tag", tag, "--sha256", sha256, "--size", str(size), "--output", "-"],
+        capture_output=True, check=False,
+    )
+    if generated.returncode != 0:
+        fail(f"install script check failed: generator refused it: {generated.stderr.decode(errors='replace').strip()}")
+    if generated.stdout != data:
+        fail("install script check failed: docs/install does not match the output of scripts/make-install-script.sh")
+    if not skip_assets:
+        head_asset(url, size, asset_root, "install script", {})
+        sha256_asset(url, size, sha256, asset_root, "install script")
+    return {"tag": tag, "size": size, "sha256": sha256, "assets_checked": not skip_assets}
+
+
 def compare_previous(channel, payload, delegation_version, previous_docs, current_envelope_path=None, current_docs=None):
     if previous_docs is None:
         return "not checked"
@@ -433,10 +479,17 @@ def verify_docs(args):
         combined["large_asset_hash_rule"] = "assets up to 32 MiB and the current engine or runtime target are always downloaded and hashed; rollback-only large engines are fully hashed on a deterministic one-in-four daily sample and otherwise receive HEAD size checks; the owner upload flow fully hashes every asset before publication, and later sampled hashes detect inconsistent immutable storage"
         asset_summary = combined
 
+    install_script = None
+    if not args.expiry_scan:
+        install_script = check_install_script(
+            docs, args.previous_docs.resolve() if args.previous_docs else None,
+            args.asset_root.resolve() if args.asset_root else None, args.skip_assets)
+
     output = {
         "ok": True,
         "channels": results,
         "assets": asset_summary,
+        "install_script": install_script,
     }
     if args.expiry_scan:
         output["reminders"] = [

@@ -7,6 +7,8 @@ on:
     paths:
       - docs/update/**
       - docs/release-notes/**
+      - docs/install
+      - docs/_headers
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:

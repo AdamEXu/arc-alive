@@ -51,4 +51,17 @@ grep -q "test-build controls are present" "$TMPBASE/run.log" || { cat "$TMPBASE/
 printf 'not json' > "$TMPBASE/bad-seed.json"
 if run "$TMPBASE/bad-seed.json" "$TMPBASE/good.zip"; then echo "unreadable seed manifest was accepted" >&2; exit 1; fi
 
+if SEED_MANIFEST="$TMPBASE/good-seed.json" RUNTIME_ZIP="$TMPBASE/good.zip" OUT="$TMPBASE/out.zip" \
+  INSTALL_SCRIPT_OUT="$TMPBASE/install" "$ROOT/scripts/make-installer.sh" >"$TMPBASE/run.log" 2>&1; then
+  echo "a full build without INSTALLER_TAG was accepted" >&2; exit 1
+fi
+SEED_MANIFEST="$TMPBASE/good-seed.json" RUNTIME_ZIP="$TMPBASE/good.zip" OUT="$TMPBASE/out.zip" INSTALLER_TAG=installer-2026.1.0 \
+  INSTALL_SCRIPT_OUT="$TMPBASE/install" "$ROOT/scripts/make-installer.sh" >"$TMPBASE/run.log" 2>&1 ||
+  { cat "$TMPBASE/run.log" >&2; echo "full build with INSTALLER_TAG failed" >&2; exit 1; }
+bash -n "$TMPBASE/install"
+grep -qF "local installer_sha256=\"$(shasum -a 256 "$TMPBASE/out.zip" | awk '{print $1}')\"" "$TMPBASE/install" ||
+  { echo "install script does not carry the zip SHA-256" >&2; exit 1; }
+grep -qF 'local installer_url="https://github.com/AdamEXu/arc-alive/releases/download/installer-2026.1.0/Arc-Alive-Installer.zip"' "$TMPBASE/install" ||
+  { echo "install script does not pin the installer release" >&2; exit 1; }
+
 echo "make-release tests passed"

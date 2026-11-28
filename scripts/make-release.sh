@@ -5,17 +5,21 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${OUT:-$ROOT/dist/Arc-Alive-Installer.zip}"
 SEED_MANIFEST="${SEED_MANIFEST:-}"
 RUNTIME_ZIP="${RUNTIME_ZIP:-}"
+INSTALLER_TAG="${INSTALLER_TAG:-}"
+INSTALL_SCRIPT_OUT="${INSTALL_SCRIPT_OUT:-$ROOT/docs/install}"
 STAGE="$ROOT/build/release-stage"
 FOLDER="$STAGE/Arc Alive Installer"
 
 usage() {
-  echo "usage: SEED_MANIFEST=/path/to/stable.json RUNTIME_ZIP=/path/to/ArcAliveRuntime-V-N.zip scripts/make-installer.sh" >&2
+  echo "usage: INSTALLER_TAG=installer-V SEED_MANIFEST=/path/to/stable.json RUNTIME_ZIP=/path/to/ArcAliveRuntime-V-N.zip scripts/make-installer.sh" >&2
   echo "       RUNTIME_ZIP is the runtime asset the seed manifest names; it becomes Payload/ unchanged." >&2
+  echo "       INSTALLER_TAG is the GitHub release the zip will be uploaded to; docs/install is written for it." >&2
   exit 2
 }
 [ $# -eq 0 ] || usage
 [ -f "$SEED_MANIFEST" ] || usage
 [ -f "$RUNTIME_ZIP" ] || usage
+[ -n "${STAGE_ONLY:-}" ] || [[ "$INSTALLER_TAG" =~ ^installer-[0-9]+\.[0-9]+\.[0-9]+$ ]] || usage
 
 echo "[*] Checking the runtime zip against the seed manifest"
 python3 -I - "$SEED_MANIFEST" "$RUNTIME_ZIP" <<'PY' || exit 1
@@ -71,4 +75,5 @@ rm -f "$OUT"
   TZ=UTC find . -mindepth 1 -print | LC_ALL=C sort | TZ=UTC zip -qyX "$OUT" -@
 )
 shasum -a 256 "$OUT"
+"$ROOT/scripts/make-install-script.sh" --tag "$INSTALLER_TAG" --zip "$OUT" --output "$INSTALL_SCRIPT_OUT"
 echo "[*] Done: $OUT"

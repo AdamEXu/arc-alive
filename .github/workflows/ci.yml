@@ -33,6 +33,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - run: tests/test-updategate.sh
       - run: tests/test-make-release.sh
+      - run: tests/test-install-script.sh
       - run: tests/test-import-cleanup.sh
 
   importer:
@@ -60,4 +61,4 @@ jobs:
       - name: Run shellcheck
         run: |
           set -euo pipefail
-          git ls-files -z '*.sh' '*.command' | xargs -0 shellcheck -x --exclude=SC1091,SC2012,SC2015,SC2034,SC2088
+          git ls-files -z '*.sh' '*.command' docs/install | xargs -0 shellcheck -x --exclude=SC1091,SC2012,SC2015,SC2034,SC2088
