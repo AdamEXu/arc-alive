@@ -44,6 +44,7 @@ void KAUpdateDecideUIMode(void);
 BOOL KAUpdateNativeUISelected(void);
 void KAInstallUpdateUI(void);
 NSString *KAUpdateInstalledReleaseID(void);
+NSNumber *KAUpdateInstalledReleaseBuild(void);
 void KAInstallVersionLine(void);
 void KAInstallSparkleStubs(void);
 void KAInstallArgs(void);

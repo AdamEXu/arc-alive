@@ -193,12 +193,21 @@ static void KAReadHelperEvents(KAUpdateHelperProcess *process, int fd, void (^on
 
 @end
 
-NSString *KAUpdateInstalledReleaseID(void) {
+static NSDictionary *KAActiveGeneration(void) {
     NSString *root = KAUpdateGateStoreRoot() ?: ARC_ALIVE_STORE_ROOT;
     NSData *data = [NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:@"Active/generation.json"]];
     NSDictionary *generation = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    NSString *release = [generation isKindOfClass:[NSDictionary class]] ? generation[@"release_id"] : nil;
+    return [generation isKindOfClass:[NSDictionary class]] ? generation : nil;
+}
+
+NSString *KAUpdateInstalledReleaseID(void) {
+    NSString *release = KAActiveGeneration()[@"release_id"];
     return [release isKindOfClass:[NSString class]] && release.length ? release : nil;
+}
+
+NSNumber *KAUpdateInstalledReleaseBuild(void) {
+    NSNumber *build = KAActiveGeneration()[@"release_build"];
+    return [build isKindOfClass:[NSNumber class]] && build.longLongValue > 0 ? build : nil;
 }
 
 static NSURL *KARewrittenURL(NSURL *url) {

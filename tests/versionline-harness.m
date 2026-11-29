@@ -92,6 +92,12 @@ static void TestReleaseText(void) {
     Check(KAVersionLineText(@"2026.48.1\nExtra") == nil, @"release id with a newline shows nothing");
     Check(KAVersionLineText((id)@48) == nil, @"non-string release id shows nothing");
     Check(KAVersionLineText([@"" stringByPaddingToLength:41 withString:@"1" startingAtIndex:0]) == nil, @"overlong release id shows nothing");
+    Check([KAVersionWithBuild(@"2026.48.4", @100005) isEqualToString:@"2026.48.4 (100005)"], @"release and numeric build");
+    Check([KAVersionWithBuild(@"1.174.3", @"91540") isEqualToString:@"1.174.3 (91540)"], @"bundle version and string build");
+    Check(KAVersionWithBuild(@"2026.48.4", nil) == nil, @"missing build gives no version");
+    Check(KAVersionWithBuild(@"2026.48.4", @0) == nil, @"zero build gives no version");
+    Check(KAVersionWithBuild(nil, @100005) == nil, @"missing release gives no version");
+    Check(KAVersionWithBuild(@"2026.48.4 (1)", @100005) == nil, @"release with spaces gives no version");
 }
 
 static void TestAboutWindow(void) {
@@ -139,44 +145,112 @@ static void TestAboutWindowFailure(void) {
     Check(NSEqualRects(window.frame, before), @"failure leaves the window size as built");
 }
 
-static void TestUpdateWindow(void) {
+static Class UpdaterViewClass(void) {
     Class viewClass = NSClassFromString(kUpdaterWindowViewClass);
     if (!viewClass) {
         viewClass = objc_allocateClassPair([NSView class], kUpdaterWindowViewClass.UTF8String, 0);
         objc_registerClassPair(viewClass);
     }
-    NSWindow *(^make)(NSTextField **) = ^NSWindow *(NSTextField **out) {
-        NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 256, 320) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
-        window.releasedWhenClosed = NO;
-        NSView *container = [viewClass new];
-        container.frame = window.contentView.bounds;
-        [window.contentView addSubview:container];
-        NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
-        paragraph.alignment = NSTextAlignmentCenter;
-        paragraph.lineSpacing = 2;
-        NSTextField *label = [NSTextField labelWithString:@""];
-        label.attributedStringValue = [[NSAttributedString alloc] initWithString:@"Your browser is up to date" attributes:@{
-            NSFontAttributeName : [NSFont systemFontOfSize:13],
-            NSParagraphStyleAttributeName : paragraph,
-        }];
-        [label sizeToFit];
-        [container addSubview:label];
-        *out = label;
-        return window;
-    };
-    NSTextField *shownLabel, *hiddenLabel;
-    NSWindow *shown = make(&shownLabel);
-    NSWindow *hidden = make(&hiddenLabel);
+    return viewClass;
+}
+
+static NSTextField *CenteredLabel(NSString *text, NSView *parent, CGFloat y) {
+    NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
+    paragraph.alignment = NSTextAlignmentCenter;
+    paragraph.lineSpacing = 2;
+    NSTextField *label = [NSTextField labelWithString:@""];
+    label.attributedStringValue = [[NSAttributedString alloc] initWithString:text attributes:@{
+        NSFontAttributeName : [NSFont systemFontOfSize:13],
+        NSParagraphStyleAttributeName : paragraph,
+        NSForegroundColorAttributeName : NSColor.secondaryLabelColor,
+    }];
+    [label sizeToFit];
+    label.frameOrigin = NSMakePoint(10, y);
+    [parent addSubview:label];
+    return label;
+}
+
+static NSWindow *UpdaterLikeWindow(NSArray<NSString *> *texts, NSArray<NSTextField *> **labels) {
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 256, 320) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO;
+    NSView *container = [UpdaterViewClass() new];
+    container.frame = window.contentView.bounds;
+    [window.contentView addSubview:container];
+    NSMutableArray *made = [NSMutableArray array];
+    CGFloat y = 260;
+    for (NSString *text in texts) {
+        [made addObject:CenteredLabel(text, container, y)];
+        y -= 70;
+    }
+    *labels = made;
+    return window;
+}
+
+static void TestUpdateWindow(void) {
+    NSArray<NSTextField *> *shownLabels, *hiddenLabels;
+    NSWindow *shown = UpdaterLikeWindow(@[ @"Your browser is up to date" ], &shownLabels);
+    NSWindow *hidden = UpdaterLikeWindow(@[ @"Your browser is up to date" ], &hiddenLabels);
+    NSTextField *shownLabel = shownLabels[0], *hiddenLabel = hiddenLabels[0];
     [shown orderFrontRegardless];
     NSRect before = shown.frame;
-    Check(KADecorateUpdateWindows(@[ hidden, shown ], @"Arc Alive 2026.48.1"), @"update window decorated");
+    Check(KADecorateUpdateWindows(@[ hidden, shown ], @"Arc Alive 2026.48.1", nil, nil), @"update window decorated");
     Check([shownLabel.stringValue isEqualToString:@"Your browser is up to date\nArc Alive 2026.48.1"], @"line added under the up-to-date text");
     NSParagraphStyle *paragraph = [shownLabel.attributedStringValue attribute:NSParagraphStyleAttributeName atIndex:shownLabel.attributedStringValue.length - 1 effectiveRange:NULL];
     Check(paragraph.alignment == NSTextAlignmentCenter && paragraph.lineSpacing == 2, @"up-to-date paragraph style kept");
     Check(NSHeight(shown.frame) > NSHeight(before) && NSMaxY(shown.frame) == NSMaxY(before), @"update window grew downward");
     Check([hiddenLabel.stringValue isEqualToString:@"Your browser is up to date"], @"hidden window left alone");
-    Check(!KADecorateUpdateWindows(@[ shown ], @"Arc Alive 2026.48.1"), @"update window second pass is a no-op");
+    Check(!KADecorateUpdateWindows(@[ shown ], @"Arc Alive 2026.48.1", nil, nil), @"update window second pass is a no-op");
     [shown orderOut:nil];
+}
+
+static void TestUpToDateVersion(void) {
+    NSArray<NSTextField *> *labels;
+    NSWindow *window = UpdaterLikeWindow(@[ @"Arc", @"1.174.3 (91540)", @"Your browser is up to date" ], &labels);
+    [window orderFrontRegardless];
+    NSDictionary *style = [labels[1].attributedStringValue attributesAtIndex:0 effectiveRange:NULL];
+    Check(KADecorateUpdateWindows(@[ window ], @"Arc Alive 2026.48.4", @"1.174.3 (91540)", @"2026.48.4 (100005)"), @"up-to-date window decorated");
+    Check([labels[0].stringValue isEqualToString:@"Arc"], @"app name unchanged");
+    Check([labels[1].stringValue isEqualToString:@"2026.48.4 (100005)"], [NSString stringWithFormat:@"current version is Arc Alive's (%@)", labels[1].stringValue]);
+    Check([[labels[1].attributedStringValue attributesAtIndex:0 effectiveRange:NULL] isEqual:style], @"version label style kept");
+    Check([labels[2].stringValue isEqualToString:@"Your browser is up to date\nArc Alive 2026.48.4"], @"Arc Alive line still added");
+    Check(!KADecorateUpdateWindows(@[ window ], @"Arc Alive 2026.48.4", @"1.174.3 (91540)", @"2026.48.4 (100005)"), @"up-to-date second pass is a no-op");
+    [window orderOut:nil];
+}
+
+static void TestUpdateOfferVersion(void) {
+    NSString *offer = @"You have v1.174.3 (91540).\nWould you like to download\nv2026.48.5 (100006) now?";
+    NSArray<NSTextField *> *labels;
+    NSWindow *window = UpdaterLikeWindow(@[ @"Arc", @"2026.48.5 (100006)", offer ], &labels);
+    [window orderFrontRegardless];
+    NSRect before = window.frame;
+    Check(KADecorateUpdateWindows(@[ window ], @"Arc Alive 2026.48.4", @"1.174.3 (91540)", @"2026.48.4 (100005)"), @"update offer decorated");
+    Check([labels[2].stringValue isEqualToString:@"You have v2026.48.4 (100005).\nWould you like to download\nv2026.48.5 (100006) now?"],
+          [NSString stringWithFormat:@"offer names the installed Arc Alive version (%@)", labels[2].stringValue]);
+    Check([labels[1].stringValue isEqualToString:@"2026.48.5 (100006)"], @"offered version label unchanged");
+    NSParagraphStyle *paragraph = [labels[2].attributedStringValue attribute:NSParagraphStyleAttributeName atIndex:0 effectiveRange:NULL];
+    Check(paragraph.alignment == NSTextAlignmentCenter && paragraph.lineSpacing == 2, @"offer paragraph style kept");
+    Check(NSWidth(window.frame) == NSWidth(before) && NSMaxY(window.frame) == NSMaxY(before), @"offer window keeps its top and width");
+    Check(!KADecorateUpdateWindows(@[ window ], @"Arc Alive 2026.48.4", @"1.174.3 (91540)", @"2026.48.4 (100005)"), @"offer second pass is a no-op");
+    [window orderOut:nil];
+
+    NSArray<NSTextField *> *plain;
+    NSWindow *unknown = UpdaterLikeWindow(@[ @"Arc", @"2026.48.5 (100006)", offer ], &plain);
+    [unknown orderFrontRegardless];
+    Check(!KADecorateUpdateWindows(@[ unknown ], @"Arc Alive 2026.48.4", @"1.174.3 (91540)", nil), @"unknown installed build changes nothing");
+    Check([plain[2].stringValue isEqualToString:offer], @"unknown installed build keeps Arc's text");
+    Check(!KADecorateUpdateWindows(@[ unknown ], @"Arc Alive 2026.48.4", @"1.174.4 (91541)", @"2026.48.4 (100005)"), @"other host version changes nothing");
+    Check([plain[2].stringValue isEqualToString:offer], @"other host version keeps Arc's text");
+    [unknown orderOut:nil];
+}
+
+static void TestOutsideUpdaterView(void) {
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 256, 120) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO;
+    NSTextField *label = CenteredLabel(@"1.174.3 (91540)", window.contentView, 40);
+    [window orderFrontRegardless];
+    Check(!KADecorateUpdateWindows(@[ window ], @"Arc Alive 2026.48.4", @"1.174.3 (91540)", @"2026.48.4 (100005)"), @"window without the updater view is left alone");
+    Check([label.stringValue isEqualToString:@"1.174.3 (91540)"], @"version outside the update window unchanged");
+    [window orderOut:nil];
 }
 
 int main(void) {
@@ -187,6 +261,9 @@ int main(void) {
         TestAboutWindow();
         TestAboutWindowFailure();
         TestUpdateWindow();
+        TestUpToDateVersion();
+        TestUpdateOfferVersion();
+        TestOutsideUpdaterView();
         if (gFailures) {
             fprintf(stderr, "%d versionline check(s) failed\n", gFailures);
             return 1;

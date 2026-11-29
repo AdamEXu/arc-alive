@@ -8,6 +8,7 @@ static NSString *const kUpdaterUserDriverClass = @"_TtC21SoftwareUpdaterClient16
 static NSString *const kUpdaterWindowViewClass = @"_TtC21SoftwareUpdaterClient17UpdaterWindowView";
 static NSString *const kEngineLinePrefix = @"Chromium Engine Version ";
 static NSString *const kUpToDateText = @"Your browser is up to date";
+static NSString *const kYouHavePrefix = @"You have v";
 static const NSUInteger kViewSearchDepth = 8;
 
 static id KASend(id target, NSString *selector) {
@@ -57,11 +58,20 @@ static BOOL KAUpToDateLabel(id view) {
     return [text isKindOfClass:[NSString class]] && [text isEqualToString:kUpToDateText];
 }
 
-static NSString *KAVersionLineText(NSString *releaseID) {
-    if (![releaseID isKindOfClass:[NSString class]] || !releaseID.length || releaseID.length > 40) return nil;
+static BOOL KAPlainVersion(id text) {
+    if (![text isKindOfClass:[NSString class]] || ![text length] || [text length] > 40) return NO;
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-+"];
-    if ([releaseID rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return nil;
-    return [@"Arc Alive " stringByAppendingString:releaseID];
+    return [text rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+}
+
+static NSString *KAVersionLineText(NSString *releaseID) {
+    return KAPlainVersion(releaseID) ? [@"Arc Alive " stringByAppendingString:releaseID] : nil;
+}
+
+static NSString *KAVersionWithBuild(id version, id build) {
+    if ([build isKindOfClass:[NSNumber class]]) build = [build longLongValue] > 0 ? [build stringValue] : nil;
+    if (!KAPlainVersion(version) || !KAPlainVersion(build)) return nil;
+    return [NSString stringWithFormat:@"%@ (%@)", version, build];
 }
 
 // Returns the height the label gained, or a negative value when it was left
@@ -80,6 +90,31 @@ static CGFloat KAAppendLine(id field, NSString *line) {
     return after > before ? ceil(after - before) : 0;
 }
 
+// Arc writes the bundle's own "<short> (<build>)" into the update window: alone
+// under the app name when up to date, and after "You have v" when an update is
+// offered.
+static NSRange KAHostVersionRange(NSString *text, NSString *hostVersion) {
+    if ([text hasPrefix:hostVersion]) return NSMakeRange(0, hostVersion.length);
+    NSRange sentence = [text rangeOfString:[kYouHavePrefix stringByAppendingString:hostVersion]];
+    if (sentence.location == NSNotFound) return sentence;
+    return NSMakeRange(sentence.location + kYouHavePrefix.length, hostVersion.length);
+}
+
+static CGFloat KAReplaceHostVersion(id field, NSString *hostVersion, NSString *installedVersion) {
+    if (!KAIsTextField(field)) return -1;
+    NSAttributedString *current = KASend(field, @"attributedStringValue");
+    if (![current isKindOfClass:[NSAttributedString class]] || !current.length) return -1;
+    NSRange range = KAHostVersionRange(current.string, hostVersion);
+    if (range.location == NSNotFound) return -1;
+    NSMutableAttributedString *text = [current mutableCopy];
+    [text replaceCharactersInRange:range withString:installedVersion];
+    CGFloat before = KAIntrinsicHeight(field);
+    ((void (*)(id, SEL, id))objc_msgSend)(field, NSSelectorFromString(@"setAttributedStringValue:"), text);
+    KASendVoid(field, @"invalidateIntrinsicContentSize");
+    CGFloat after = KAIntrinsicHeight(field);
+    return after > before ? ceil(after - before) : 0;
+}
+
 static void KAGrowWindow(id window, CGFloat delta, BOOL display) {
     if (delta <= 0) return;
     NSRect frame = [[window valueForKey:@"frame"] rectValue];
@@ -88,11 +123,11 @@ static void KAGrowWindow(id window, CGFloat delta, BOOL display) {
     ((void (*)(id, SEL, NSRect, BOOL))objc_msgSend)(window, NSSelectorFromString(@"setFrame:display:"), frame, display);
 }
 
-static BOOL KAAddVersionLine(id window, id field, NSString *line, BOOL visible) {
+static BOOL KAChangeLabel(id window, id field, BOOL visible, CGFloat (^change)(void)) {
     NSAttributedString *original = KASend(field, @"attributedStringValue");
     NSRect frame = [[window valueForKey:@"frame"] rectValue];
     @try {
-        CGFloat delta = KAAppendLine(field, line);
+        CGFloat delta = change();
         if (delta < 0) return NO;
         KAGrowWindow(window, delta, visible);
         return YES;
@@ -105,6 +140,19 @@ static BOOL KAAddVersionLine(id window, id field, NSString *line, BOOL visible) 
         }
         return NO;
     }
+}
+
+static BOOL KAAddVersionLine(id window, id field, NSString *line, BOOL visible) {
+    return KAChangeLabel(window, field, visible, ^CGFloat {
+        return KAAppendLine(field, line);
+    });
+}
+
+static void KACollectTextFields(id view, NSUInteger depth, NSMutableArray *fields) {
+    if (!view) return;
+    if (KAIsTextField(view)) [fields addObject:view];
+    if (!depth) return;
+    for (id subview in KASend(view, @"subviews")) KACollectTextFields(subview, depth - 1, fields);
 }
 
 static BOOL KADecorateAboutWindow(id window, NSString *line) {
@@ -121,7 +169,7 @@ static BOOL KADecorateAboutWindow(id window, NSString *line) {
     }
 }
 
-static BOOL KADecorateUpdateWindows(NSArray *windows, NSString *line) {
+static BOOL KADecorateUpdateWindows(NSArray *windows, NSString *line, NSString *hostVersion, NSString *installedVersion) {
     Class updaterView = NSClassFromString(kUpdaterWindowViewClass);
     if (!updaterView) return NO;
     BOOL changed = NO;
@@ -131,9 +179,20 @@ static BOOL KADecorateUpdateWindows(NSArray *windows, NSString *line) {
             id container = KAFindView(KASend(window, @"contentView"), kViewSearchDepth, ^BOOL(id view) {
                 return [view isKindOfClass:updaterView];
             });
-            id field = KAFindView(container, kViewSearchDepth, ^BOOL(id view) {
+            if (!container) continue;
+            if (hostVersion && installedVersion) {
+                NSMutableArray *fields = [NSMutableArray array];
+                KACollectTextFields(container, kViewSearchDepth, fields);
+                for (id field in fields) {
+                    if (KAChangeLabel(window, field, YES, ^CGFloat {
+                            return KAReplaceHostVersion(field, hostVersion, installedVersion);
+                        }))
+                        changed = YES;
+                }
+            }
+            id field = line ? KAFindView(container, kViewSearchDepth, ^BOOL(id view) {
                 return KAUpToDateLabel(view);
-            });
+            }) : nil;
             if (field && KAAddVersionLine(window, field, line, YES)) changed = YES;
         } @catch (NSException *exception) {
             KALog(@"version line: update window not changed (%@: %@)", exception.name, exception.reason);
@@ -144,6 +203,8 @@ static BOOL KADecorateUpdateWindows(NSArray *windows, NSString *line) {
 
 #ifndef KA_VERSION_LINE_TESTING
 static NSString *gVersionLine;
+static NSString *gHostVersion;
+static NSString *gInstalledVersion;
 
 static NSArray *KAApplicationWindows(void) {
     id app = KASend(objc_getClass("NSApplication"), @"sharedApplication");
@@ -165,32 +226,58 @@ static void KAInstallAboutLine(void) {
     }, &origShow);
 }
 
-static void KAInstallUpToDateLine(void) {
+static NSString *KAMethodShape(Class cls, SEL selector) {
+    Method method = cls ? class_getInstanceMethod(cls, selector) : NULL;
+    if (!method) return nil;
+    return [[@(method_getTypeEncoding(method) ?: "") componentsSeparatedByCharactersInSet:NSCharacterSet.decimalDigitCharacterSet] componentsJoinedByString:@""];
+}
+
+static void KADecorateUpdateWindowsSoon(void) {
+    KADecorateUpdateWindows(KAApplicationWindows(), gVersionLine, gHostVersion, gInstalledVersion);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        KADecorateUpdateWindows(KAApplicationWindows(), gVersionLine, gHostVersion, gInstalledVersion);
+    });
+}
+
+static void KAInstallUpdateWindowLines(void) {
     Class driver = NSClassFromString(kUpdaterUserDriverClass);
     SEL notFound = NSSelectorFromString(@"showUpdateNotFoundWithError:acknowledgement:");
-    Method method = driver ? class_getInstanceMethod(driver, notFound) : NULL;
-    NSString *types = method ? [[@(method_getTypeEncoding(method) ?: "") componentsSeparatedByCharactersInSet:NSCharacterSet.decimalDigitCharacterSet] componentsJoinedByString:@""] : nil;
-    if (![types isEqualToString:@"v@:@@?"]) {
+    if ([KAMethodShape(driver, notFound) isEqualToString:@"v@:@@?"]) {
+        static IMP origNotFound;
+        KASwizzle(driver, notFound, ^(id self, id error, id acknowledgement) {
+            ((void (*)(id, SEL, id, id))origNotFound)(self, notFound, error, acknowledgement);
+            KADecorateUpdateWindowsSoon();
+        }, &origNotFound);
+    } else {
         KALog(@"version line: update window line not installed");
+    }
+    if (!gHostVersion || !gInstalledVersion) {
+        KALog(@"version line: no installed Arc Alive build, the update window keeps Arc's version");
         return;
     }
-    static IMP origNotFound;
-    KASwizzle(driver, notFound, ^(id self, id error, id acknowledgement) {
-        ((void (*)(id, SEL, id, id))origNotFound)(self, notFound, error, acknowledgement);
-        if (KADecorateUpdateWindows(KAApplicationWindows(), gVersionLine)) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            KADecorateUpdateWindows(KAApplicationWindows(), gVersionLine);
-        });
-    }, &origNotFound);
+    SEL found = NSSelectorFromString(@"showUpdateFoundWithAppcastItem:state:reply:");
+    if (![KAMethodShape(driver, found) isEqualToString:@"v@:@@@?"]) {
+        KALog(@"version line: update offer version not installed");
+        return;
+    }
+    static IMP origFound;
+    KASwizzle(driver, found, ^(id self, id item, id state, id reply) {
+        ((void (*)(id, SEL, id, id, id))origFound)(self, found, item, state, reply);
+        KADecorateUpdateWindowsSoon();
+    }, &origFound);
 }
 
 void KAInstallVersionLine(void) {
-    gVersionLine = KAVersionLineText(KAUpdateInstalledReleaseID());
+    NSString *releaseID = KAUpdateInstalledReleaseID();
+    gVersionLine = KAVersionLineText(releaseID);
     if (!gVersionLine) {
         KALog(@"version line: no active release id, Arc's windows stay as built");
         return;
     }
+    NSDictionary *info = [NSBundle mainBundle].infoDictionary;
+    gHostVersion = KAVersionWithBuild(info[@"CFBundleShortVersionString"], info[@"CFBundleVersion"]);
+    gInstalledVersion = KAVersionWithBuild(releaseID, KAUpdateInstalledReleaseBuild());
     KAInstallAboutLine();
-    KAInstallUpToDateLine();
+    KAInstallUpdateWindowLines();
 }
 #endif
