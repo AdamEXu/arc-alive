@@ -61,7 +61,7 @@ export ARC_MIN_T9_FREE_GB=1
 export ARC_MIN_ROOT_FREE_GB=1
 export ARC_ARC_BINARIES="$WORK/arc-binaries"
 export ARC_ARC_ARCHIVE="$WORK/no-arc-archive"
-export ARC_SIGN_KEYCHAIN="$WORK/signing.keychain-db"
+export ARC_SIGN_KEYCHAIN="$REAL_HOME/Library/Keychains/login.keychain-db"
 export ARC_SIGN_KEYCHAIN_PASS_FILE="$WORK/signing-password"
 export ARC_RELEASE_KEY_DIR="$REAL_HOME/.arc-alive-release"
 export ARC_SKIP_TOKEN_CHECK=1
@@ -74,9 +74,19 @@ export CTL
 export FAKE_GITHUB_STATE="$WORK/github.json"
 export FAKE_GITHUB_ORIGIN="$WORK/origin.git"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+identity_lines="$(security find-identity -p codesigning -v "$ARC_SIGN_KEYCHAIN" 2>/dev/null || true)"
+cert_line="$(printf '%s\n' "$identity_lines" | awk '/"Arc Alive Release Signing"/ { print; exit }')"
+if [[ -z "$cert_line" ]]; then
+  cert_line="$(printf '%s\n' "$identity_lines" | awk '/^ *[0-9]+\)/ { print; exit }')"
+fi
+if [[ -z "$cert_line" ]]; then
+  echo "no codesigning identity is available for the package step" >&2
+  exit 1
+fi
+ARC_SIGN_IDENTITY="$(printf '%s\n' "$cert_line" | sed -E 's/^[^\"]+\"([^\"]+)\".*$/\1/')"
+export ARC_SIGN_IDENTITY
 : > "$WORK/notify.log"
 printf 'test-password\n' > "$ARC_SIGN_KEYCHAIN_PASS_FILE"
-: > "$ARC_SIGN_KEYCHAIN"
 
 mkdir -p "$WORK/bin/ghbin" "$WORK/bin/curlbin"
 cp "$ROOT/autorelease/tests/publish/fake-github.py" "$WORK/bin/ghbin/gh"
@@ -112,15 +122,6 @@ if [[ "$url" == file://* ]]; then
 fi
 exec "$(dirname "$0")/curlbin/curl" "${orig[@]}"
 SH
-cat > "$WORK/bin/security" <<'SH'
-#!/bin/bash
-case "${1:-}" in
-  find-identity)
-    echo '  1) 0123456789abcdef0123456789abcdef01234567 "Arc Alive Release Signing"'
-    ;;
-esac
-exit 0
-SH
 cat > "$WORK/bin/codesign" <<'SH'
 #!/bin/bash
 exit 0
@@ -133,9 +134,9 @@ cat > "$HOME/.local/bin/claude" <<'SH'
 #!/bin/bash
 echo '{"type":"result","is_error":false,"result":"OK"}'
 SH
-chmod +x "$WORK/bin/gh" "$WORK/bin/curl" "$WORK/bin/security" "$WORK/bin/codesign" "$WORK/bin/pmset" "$WORK/bin/ghbin/gh" "$WORK/bin/curlbin/curl" "$HOME/.local/bin/claude"
+chmod +x "$WORK/bin/gh" "$WORK/bin/curl" "$WORK/bin/codesign" "$WORK/bin/pmset" "$WORK/bin/ghbin/gh" "$WORK/bin/curlbin/curl" "$HOME/.local/bin/claude"
 mkdir -p "$HOME/.local/bin/ghbin" "$HOME/.local/bin/curlbin"
-cp "$WORK/bin/gh" "$WORK/bin/curl" "$WORK/bin/security" "$WORK/bin/codesign" "$WORK/bin/pmset" "$HOME/.local/bin/"
+cp "$WORK/bin/gh" "$WORK/bin/curl" "$WORK/bin/codesign" "$WORK/bin/pmset" "$HOME/.local/bin/"
 cp "$WORK/bin/ghbin/gh" "$HOME/.local/bin/ghbin/gh"
 cp "$WORK/bin/curlbin/curl" "$HOME/.local/bin/curlbin/curl"
 
