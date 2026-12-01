@@ -124,6 +124,7 @@ with open(sys.argv[1],"w") as handle:
     handle.write("\n")
 PY
 
+RELEASE_JSON_BEFORE="$(shasum -a 256 "$RUN_DIR/release.json")"
 echo "running publish.sh --dry-run"
 ARC_DIST_REPO="$WORK/dist" \
 ARC_GH_REPO="AdamEXu/arc-alive" \
@@ -135,7 +136,9 @@ OUTPUT="$RUN_DIR/dry-run-work/docs"
 [ -f "$OUTPUT/update/v1/stable.json" ] || { echo "stable manifest missing" >&2; exit 1; }
 [ -f "$OUTPUT/update/v1/beta.payload.json" ] || { echo "beta payload sidecar missing" >&2; exit 1; }
 [ -f "$OUTPUT/update/v1/stable.payload.json" ] || { echo "stable payload sidecar missing" >&2; exit 1; }
-RELEASE_ID="$(jq -r '.release_id' "$RUN_DIR/release.json")"
+[ "$(shasum -a 256 "$RUN_DIR/release.json")" = "$RELEASE_JSON_BEFORE" ] || { echo "dry run modified release.json" >&2; exit 1; }
+EFFECTIVE="$RUN_DIR/work/release.dry-run.json"
+RELEASE_ID="$(jq -r '.release_id' "$EFFECTIVE")"
 [ -f "$OUTPUT/release-notes/$RELEASE_ID.html" ] || { echo "release notes page missing" >&2; exit 1; }
 
 for channel in beta stable; do
@@ -144,7 +147,7 @@ for channel in beta stable; do
     --channel "$channel" > "$WORK/verified-$channel.json" 2>"$WORK/verify-$channel.log"
 done
 
-python3 - "$OUTPUT" "$RUN_DIR/release.json" "$EXPECTED_SHA" <<'PY'
+python3 - "$OUTPUT" "$EFFECTIVE" "$EXPECTED_SHA" <<'PY'
 import base64, json, sys
 output, release_path, expected_sha = sys.argv[1:]
 release_info=json.load(open(release_path))

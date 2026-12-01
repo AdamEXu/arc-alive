@@ -59,7 +59,6 @@ json_field() {
 TARGET_JSON="$RUN_DIR/target.json"
 [ -f "$TARGET_JSON" ] || fail "target.json is missing in $RUN_DIR"
 TARGET_VERSION="$(json_field "$TARGET_JSON" '.version // empty')"
-PREVIOUS_VERSION="$(json_field "$TARGET_JSON" '.previous_version // empty')"
 MILESTONE="$(json_field "$TARGET_JSON" '.milestone // empty')"
 CHROMIUM_HASH="$(json_field "$TARGET_JSON" '.chromium_hash // empty')"
 TARGET_TIME="$(json_field "$TARGET_JSON" '.time // empty')"
@@ -160,9 +159,11 @@ else
   if git -C "$ARC_ENGINE_REPO" rev-parse --git-dir >/dev/null 2>&1; then
     git -C "$ARC_ENGINE_REPO" log --all --format=%B >> "$SCAN_FILE" 2>/dev/null || true
   fi
-  if [ -f "$ARC_ENGINE_REPO/RELEASE-NOTES.md" ]; then
-    cat "$ARC_ENGINE_REPO/RELEASE-NOTES.md" >> "$SCAN_FILE"
-  fi
+  for notes_file in "$ARC_ENGINE_REPO/RELEASE-NOTES.md" "$ARC_ENGINE_REPO/out/dist/RELEASE-NOTES.md"; do
+    if [ -f "$notes_file" ]; then
+      cat "$notes_file" >> "$SCAN_FILE"
+    fi
+  done
   printf '%s\n' "$CURRENT_ENGINE_NAME" >> "$SCAN_FILE"
   ENGINE_REVISION="$(release_meta_next_engine_revision "$MILESTONE" < "$SCAN_FILE")"
   ENGINE_NAME="$(release_meta_engine_name "$TARGET_VERSION" "$ENGINE_REVISION")"
@@ -211,11 +212,15 @@ fi
 FRAMEWORK_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$FRAMEWORK/Versions/A/Resources/Info.plist" 2>/dev/null || true)"
 [ "$FRAMEWORK_VERSION" = "$TARGET_VERSION" ] || fail "framework Chromium version $FRAMEWORK_VERSION does not match target $TARGET_VERSION"
 
-log "re-signing $FRAMEWORK with $ARC_SIGN_IDENTITY"
+log "re-signing $FRAMEWORK with $ARC_SIGN_IDENTITY ($CERT_SHA1)"
+lock_signing_keychain() {
+  security lock-keychain "$ARC_SIGN_KEYCHAIN" >/dev/null 2>&1 || true
+}
+trap lock_signing_keychain EXIT
 KEYCHAIN_PASSWORD="$(cat "$ARC_SIGN_KEYCHAIN_PASS_FILE")"
 security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$ARC_SIGN_KEYCHAIN"
 unset KEYCHAIN_PASSWORD
-python3 - "$FRAMEWORK" "$ARC_SIGN_IDENTITY" "$ARC_SIGN_KEYCHAIN" >> "$LOG" 2>&1 <<'PY'
+python3 - "$FRAMEWORK" "$CERT_SHA1" "$ARC_SIGN_KEYCHAIN" >> "$LOG" 2>&1 <<'PY'
 import os, subprocess, sys, tempfile
 
 framework, identity, keychain = sys.argv[1:]
@@ -243,6 +248,7 @@ def entitlements(path, directory, index):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
+        timeout=120,
     )
     if result.returncode == 0 and os.path.isfile(output) and os.path.getsize(output) > 0:
         return output
@@ -260,7 +266,7 @@ def sign(path, entitlements_path=None):
     if entitlements_path:
         command.extend(["--entitlements", entitlements_path])
     command.append(path)
-    subprocess.run(command, check=True)
+    subprocess.run(command, check=True, stdin=subprocess.DEVNULL, timeout=600)
 
 files = []
 apps = []
@@ -294,26 +300,50 @@ with tempfile.TemporaryDirectory() as temporary:
     for path in apps:
         sign(path, app_entitlements.get(path))
     sign(framework, framework_entitlements)
-subprocess.run(["codesign", "--verify", "--deep", "--strict", framework], check=True)
+subprocess.run(["codesign", "--verify", "--deep", "--strict", framework], check=True, timeout=1800)
 print(f"re-signed {len(files)} Mach-O files, {len(apps)} app bundles and the framework")
 PY
+lock_signing_keychain
+trap - EXIT
 
 log "building macho-scan for compatibility checks"
 make -C "$ARC_DIST_REPO" build/macho-scan >> "$LOG" 2>&1
 
-ARCHIVE_DIR="${ARC_ARC_ARCHIVE:-/Volumes/arc-update-owner-keys/arc-release-archive}"
-ARC_BINARIES="$RUN_DIR/arc-binaries"
-mkdir -p "$ARC_BINARIES"
-known_count="$(grep -cve '^[[:space:]]*$' "$ARC_DIST_REPO/known-releases.txt")"
-binary_count="$(find "$ARC_BINARIES" -type f -name 'Arc-*' | wc -l | tr -d ' ')"
-if [ "$binary_count" != "$known_count" ]; then
-  [ -d "$ARCHIVE_DIR" ] || fail "Arc release archive is missing at $ARCHIVE_DIR"
-  log "extracting verified archived Arc binaries"
+ARCHIVE_DIR="${ARC_ARC_ARCHIVE:-$HOME/.arc-autorelease/arc-release-archive}"
+ARC_BINARIES="${ARC_ARC_BINARIES:-$HOME/.arc-autorelease/arc-binaries}"
+verified_arc_binaries() {
+  python3 -I - "$ARC_DIST_REPO/known-releases.txt" "$ARC_BINARIES" <<'PY'
+import hashlib, os, sys
+known, directory = sys.argv[1:]
+paths = []
+for line in open(known):
+    fields = line.split()
+    if not fields:
+        continue
+    _version, build, expected = fields
+    path = os.path.join(directory, f"Arc-{build}")
+    try:
+        with open(path, "rb") as handle:
+            digest = hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        raise SystemExit(1)
+    if digest != expected:
+        raise SystemExit(1)
+    paths.append(path)
+print("\n".join(paths))
+PY
+}
+if ! ARC_BINARY_LIST="$(verified_arc_binaries)"; then
+  [ -d "$ARCHIVE_DIR" ] || fail "verified Arc binaries are missing from $ARC_BINARIES and there is no Arc release archive at $ARCHIVE_DIR"
+  log "extracting verified archived Arc binaries into $ARC_BINARIES"
+  mkdir -p "$ARC_BINARIES"
   "$ARC_DIST_REPO/scripts/fetch-arc-binaries.sh" --archive-dir "$ARCHIVE_DIR" --output-dir "$ARC_BINARIES" >> "$LOG" 2>&1
+  ARC_BINARY_LIST="$(verified_arc_binaries)" || fail "Arc binaries in $ARC_BINARIES do not match known-releases.txt"
 fi
 
 PACKAGE_DIR="$RUN_DIR/package/engine-$ENGINE_SERIAL"
 ASSET_NAME="ArcCore-$ENGINE_NAME-arm64.zip"
+rm -f "${PACKAGE_DIR:?}/${ASSET_NAME:?}" "${PACKAGE_DIR:?}/engine.json"
 mkdir -p "$PACKAGE_DIR"
 package_args=(
   --framework "$FRAMEWORK"
@@ -333,7 +363,7 @@ if [ -n "$SAME_PROFILE_CSV" ]; then
 fi
 while IFS= read -r binary; do
   package_args+=(--arc-binary "$binary")
-done < <(find "$ARC_BINARIES" -type f -name 'Arc-*' | sort)
+done <<<"$ARC_BINARY_LIST"
 
 log "packaging engine $ENGINE_SERIAL as $ENGINE_NAME"
 "$ARC_DIST_REPO/scripts/make-engine-asset.sh" "${package_args[@]}" >> "$LOG" 2>&1
@@ -351,9 +381,9 @@ ln -f "$RUN_DIR/engine-asset.zip" "$RUN_DIR/assets/$ASSET_NAME" 2>/dev/null || c
 
 NOTES_MARKDOWN="## What's new
 
-- **Chromium security and stability update $PREVIOUS_VERSION -> $TARGET_VERSION.** Arc Alive matches the latest Chrome stable. See the [Chrome Releases blog](https://chromereleases.googleblog.com/) for Chrome's release notes."
+- **Chromium security and stability update $CURRENT_ENGINE_CHROMIUM -> $TARGET_VERSION.** Arc Alive matches the latest Chrome stable. See the [Chrome Releases blog](https://chromereleases.googleblog.com/) for Chrome's release notes."
 export ARC_META_TARGET_VERSION="$TARGET_VERSION"
-export ARC_META_PREVIOUS_VERSION="$PREVIOUS_VERSION"
+export ARC_META_PREVIOUS_VERSION="$CURRENT_ENGINE_CHROMIUM"
 export ARC_META_MILESTONE="$MILESTONE"
 export ARC_META_CHROMIUM_HASH="$CHROMIUM_HASH"
 export ARC_META_TARGET_TIME="$TARGET_TIME"

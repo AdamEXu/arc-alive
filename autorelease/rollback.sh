@@ -17,6 +17,7 @@ fi
 if [ -n "${ARC_DEVELOPER_DIR:-}" ]; then
   export DEVELOPER_DIR="$ARC_DEVELOPER_DIR"
 fi
+export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
 
 fail() {
   echo "error: $*" >&2
@@ -90,8 +91,13 @@ log "fetching $ARC_DIST_REPO"
 git -C "$ARC_DIST_REPO" fetch origin >> "$LOG" 2>&1
 branch="$(git -C "$ARC_DIST_REPO" symbolic-ref --short HEAD 2>/dev/null || true)"
 [ "$branch" = "main" ] || fail "$ARC_DIST_REPO is on ${branch:-no branch}, not main"
-HEAD_NOW="$(git -C "$ARC_DIST_REPO" rev-parse HEAD)"
 ORIGIN_MAIN="$(git -C "$ARC_DIST_REPO" rev-parse origin/main)"
+if [ "$(git -C "$ARC_DIST_REPO" rev-parse HEAD)" != "$ORIGIN_MAIN" ] && [ -z "$(git -C "$ARC_DIST_REPO" status --porcelain)" ] \
+  && git -C "$ARC_DIST_REPO" merge-base --is-ancestor HEAD origin/main; then
+  log "fast-forwarding $ARC_DIST_REPO to origin/main"
+  git -C "$ARC_DIST_REPO" merge --ff-only origin/main >> "$LOG" 2>&1
+fi
+HEAD_NOW="$(git -C "$ARC_DIST_REPO" rev-parse HEAD)"
 DIST_CLEAN=0
 if git -C "$ARC_DIST_REPO" diff-index --quiet HEAD -- && [ -z "$(git -C "$ARC_DIST_REPO" status --porcelain)" ]; then
   DIST_CLEAN=1
@@ -126,7 +132,7 @@ if [ "$HEAD_NOW" != "$ORIGIN_MAIN" ]; then
   fi
 elif [ "$(payload_rollback_matches "$ARC_DIST_REPO/docs/update/v1/stable.json")" = yes ] && [ "$(payload_rollback_matches "$ARC_DIST_REPO/docs/update/v1/beta.json")" = yes ]; then
   MODE="already-written"
-  ROLLBACK_COMMIT="$HEAD_NOW"
+  ROLLBACK_COMMIT="$(git -C "$ARC_DIST_REPO" log -1 --format=%H HEAD -- docs/update/v1/beta.json docs/update/v1/stable.json)"
 fi
 
 if [ "$MODE" = "fresh" ]; then
@@ -253,7 +259,7 @@ fi
 
 if [ "$MODE" = "fresh" ] || [ "$MODE" = "resume-push" ]; then
   log "pushing rollback commit"
-  git -C "$ARC_DIST_REPO" push origin main >> "$LOG" 2>&1
+  git -C "$ARC_DIST_REPO" push origin "$ROLLBACK_COMMIT:refs/heads/main" >> "$LOG" 2>&1
 fi
 
 [ -n "$ROLLBACK_COMMIT" ] || ROLLBACK_COMMIT="$(git -C "$ARC_DIST_REPO" rev-parse HEAD)"
