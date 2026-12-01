@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck source=lib/common.sh
+# shellcheck disable=SC1091
+source "$(cd "$(dirname "$0")" && pwd)/lib/common.sh"
+
+usage() {
+  echo "usage: $0 [--no-load] [--no-ntfy]" >&2
+}
+
+no_load=0
+no_ntfy=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --no-load) no_load=1 ;;
+    --no-ntfy) no_ntfy=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage; exit 2 ;;
+  esac
+  shift
+done
+
+config_dir="$HOME/.arc-autorelease"
+config_file="$config_dir/config.env"
+launch_agents="$HOME/Library/LaunchAgents"
+dist_repo="$(cd "$ARC_AUTORELEASE_ROOT/.." && pwd)"
+
+mkdir -p "$config_dir" "$ARC_STATE_DIR/runs" "$ARC_STATE_DIR/pending" "$config_dir/logs" "$launch_agents"
+chmod 700 "$config_dir" 2>/dev/null || true
+
+if [[ ! -f "$config_file" ]]; then
+  cp "$ARC_AUTORELEASE_ROOT/config.example.env" "$config_file"
+  chmod 600 "$config_file"
+  python3 - "$config_file" "$dist_repo" <<'PY'
+import sys
+path, repo = sys.argv[1:3]
+text = open(path, encoding='utf-8').read()
+lines = [('ARC_DIST_REPO=' + repo) if line.startswith('ARC_DIST_REPO=') else line for line in text.splitlines()]
+open(path, 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
+PY
+  echo "created $config_file"
+else
+  echo "kept existing $config_file"
+fi
+
+# shellcheck disable=SC1090
+source "$config_file"
+mkdir -p "$ARC_STATE_DIR/runs" "$ARC_STATE_DIR/pending" "$config_dir/logs"
+
+render_plist() {
+  local template="$1" target="$2" tmp
+  tmp="$target.tmp.$$"
+  python3 - "$template" "$tmp" "$HOME" "$ARC_AUTORELEASE_ROOT" <<'PY'
+import sys
+src, dst, home, root = sys.argv[1:5]
+text = open(src, encoding='utf-8').read()
+text = text.replace('__HOME__', home).replace('__ARC_AUTORELEASE_ROOT__', root)
+open(dst, 'w', encoding='utf-8').write(text)
+PY
+  mv "$tmp" "$target"
+}
+
+render_plist "$ARC_AUTORELEASE_ROOT/launchd/com.arcalive.autorelease.poll.plist" "$launch_agents/com.arcalive.autorelease.poll.plist"
+render_plist "$ARC_AUTORELEASE_ROOT/launchd/com.arcalive.autorelease.awake.plist" "$launch_agents/com.arcalive.autorelease.awake.plist"
+
+load_agent() {
+  local plist="$1" label attempt
+  label="$(basename "$plist" .plist)"
+  if launchctl print "gui/$UID/$label" >/dev/null 2>&1; then
+    launchctl bootout "gui/$UID/$label" >/dev/null 2>&1 || true
+  fi
+  for attempt in 1 2 3 4 5; do
+    if launchctl bootstrap "gui/$UID" "$plist" 2>/dev/null; then
+      return 0
+    fi
+    sleep "$attempt"
+  done
+  return 1
+}
+
+load_failed=0
+if [[ "$no_load" == 0 ]]; then
+  load_agent "$launch_agents/com.arcalive.autorelease.poll.plist" || load_failed=$((load_failed + 1))
+  load_agent "$launch_agents/com.arcalive.autorelease.awake.plist" || load_failed=$((load_failed + 1))
+  if (( load_failed == 0 )); then
+    echo "loaded launchd jobs"
+  else
+    echo "launchd load failed for $load_failed job(s); self-check continues"
+  fi
+else
+  echo "skipped launchd load"
+fi
+
+failures=0
+report() {
+  local status="$1" name="$2" detail="${3:-}"
+  if [[ "$status" == PASS ]]; then
+    printf 'PASS  %s\n' "$name"
+  elif [[ "$status" == SKIP ]]; then
+    printf 'SKIP  %s\n' "$name"
+  else
+    printf 'FAIL  %s%s\n' "$name" "${detail:+: $detail}"
+    failures=$((failures + 1))
+  fi
+}
+
+check_file() {
+  local name="$1" path="$2"
+  if [[ -e "$path" ]]; then report PASS "$name"; else report FAIL "$name" "$path missing"; fi
+}
+
+check_exec() {
+  local name="$1" path="$2"
+  if [[ -x "$path" ]]; then report PASS "$name"; else report FAIL "$name" "$path not executable"; fi
+}
+
+check_git_tree() {
+  local name="$1" path="$2"
+  if [[ -d "$path" ]] && git -C "$path" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    report PASS "$name"
+  else
+    report FAIL "$name" "$path is not a git worktree"
+  fi
+}
+
+echo
+echo "self-check:"
+check_file "config file" "$config_file"
+missing_vars=""
+for var in ARC_T9 ARC_ENGINE_REPO ARC_CHROMIUM_SRC ARC_DIST_REPO ARC_DEVELOPER_DIR ARC_STATE_DIR ARC_NTFY_TOPIC ARC_RELEASE_KEY_DIR ARC_SIGN_KEYCHAIN ARC_SIGN_KEYCHAIN_PASS_FILE ARC_SIGN_IDENTITY ARC_VM_HOST TART_HOME ARC_GH_REPO ARC_ENGINE_GH_REPO; do
+  if [[ -z "${!var:-}" ]]; then
+    missing_vars="${missing_vars:+$missing_vars }$var"
+  fi
+done
+if [[ -z "$missing_vars" ]]; then report PASS "config variables"; else report FAIL "config variables" "$missing_vars unset"; fi
+
+check_exec "poll.sh" "$ARC_AUTORELEASE_ROOT/poll.sh"
+check_exec "run.sh" "$ARC_AUTORELEASE_ROOT/run.sh"
+check_exec "notify.sh" "$ARC_AUTORELEASE_ROOT/notify.sh"
+check_exec "package-engine.sh" "$ARC_AUTORELEASE_ROOT/package-engine.sh"
+check_exec "publish.sh" "$ARC_AUTORELEASE_ROOT/publish.sh"
+check_file "gates REQUIRED" "$ARC_AUTORELEASE_ROOT/gates/REQUIRED"
+check_file "release key" "$ARC_RELEASE_KEY_DIR/release.ed25519.json"
+check_file "release delegation" "$ARC_RELEASE_KEY_DIR/delegation.json"
+check_file "signing keychain" "$ARC_SIGN_KEYCHAIN"
+check_file "signing keychain password file" "$ARC_SIGN_KEYCHAIN_PASS_FILE"
+check_file "Xcode 26.3 developer dir" "$ARC_DEVELOPER_DIR"
+check_git_tree "distribution repository" "$ARC_DIST_REPO"
+check_git_tree "release engine worktree" "$ARC_ENGINE_REPO"
+check_git_tree "release Chromium checkout" "$ARC_CHROMIUM_SRC"
+if [[ -d "$ARC_ENGINE_REPO" ]] && git -C "$ARC_ENGINE_REPO" var GIT_COMMITTER_IDENT >/dev/null 2>&1; then
+  report PASS "engine git committer identity"
+else
+  report FAIL "engine git committer identity" "git cannot determine a committer identity"
+fi
+check_exec "jq" /opt/homebrew/bin/jq
+check_exec "tart" /opt/homebrew/bin/tart
+check_exec "claude" "$ARC_CLAUDE"
+if command -v python3 >/dev/null 2>&1; then report PASS "python3"; else report FAIL "python3" "not on PATH"; fi
+
+if gh auth status >/dev/null 2>&1; then
+  report PASS "gh authentication"
+else
+  report FAIL "gh authentication" "gh auth status failed"
+fi
+
+claude_status="$(mktemp "${TMPDIR:-/tmp}/arc-claude-status.XXXXXX")"
+if [[ -x "$ARC_CLAUDE" ]] && "$ARC_CLAUDE" auth status > "$claude_status" 2>&1 && jq -e '.loggedIn == true' "$claude_status" >/dev/null 2>&1; then
+  report PASS "claude authentication"
+else
+  report FAIL "claude authentication" "claude auth status did not report loggedIn true"
+fi
+rm -f "$claude_status"
+
+if [[ -w "$ARC_STATE_DIR" ]]; then
+  report PASS "state directory writable"
+else
+  report FAIL "state directory writable" "$ARC_STATE_DIR is not writable"
+fi
+
+if [[ "$no_ntfy" == 1 ]]; then
+  report SKIP "ntfy test message"
+else
+  if [[ -n "${ARC_NTFY_TOPIC:-}" ]] && "$ARC_AUTORELEASE_ROOT/notify.sh" default "Arc Alive autorelease installer self-check" "Installer self-check sent at $(date -u '+%Y-%m-%dT%H:%M:%SZ')." >/dev/null 2>&1; then
+    report PASS "ntfy test message"
+  else
+    report FAIL "ntfy test message" "could not post to the configured topic"
+  fi
+fi
+
+if [[ "$no_load" == 0 ]]; then
+  if launchctl print "gui/$UID/com.arcalive.autorelease.poll" >/dev/null 2>&1; then report PASS "poll launchd job"; else report FAIL "poll launchd job" "not loaded"; fi
+  if launchctl print "gui/$UID/com.arcalive.autorelease.awake" >/dev/null 2>&1; then report PASS "awake launchd job"; else report FAIL "awake launchd job" "not loaded"; fi
+fi
+
+echo
+if (( failures == 0 )); then
+  echo "self-check passed"
+  exit 0
+fi
+echo "self-check failed: $failures check(s) failed"
+exit 1
