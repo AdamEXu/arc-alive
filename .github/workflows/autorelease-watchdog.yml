@@ -1,0 +1,41 @@
+name: autorelease-watchdog
+
+on:
+  schedule:
+    - cron: '11 */2 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: autorelease-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Restore watchdog state
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/watchdog-state
+          key: watchdog-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: watchdog-state-
+
+      - name: Run watchdog
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          AUTORELEASE_HEARTBEAT: ${{ vars.AUTORELEASE_HEARTBEAT }}
+          STATE_DIR: ${{ runner.temp }}/watchdog-state
+        run: ./autorelease/watchdog/check.sh
+
+      - name: Save watchdog state
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/watchdog-state
+          key: watchdog-state-${{ github.run_id }}-${{ github.run_attempt }}
