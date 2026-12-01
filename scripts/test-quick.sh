@@ -34,6 +34,7 @@ DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" swift buil
 export ARC_ALIVE_SKIP_SWIFT_BUILD=1
 "$ROOT/scripts/check-shell.sh"
 "$ROOT/tests/test-config.sh"
+"$ROOT/tests/test-autorelease-watchdog.sh"
 (
   cd "$ROOT/updater"
   DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" swift test --skip-build --parallel \
