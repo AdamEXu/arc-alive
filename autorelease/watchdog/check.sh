@@ -147,7 +147,7 @@ parse_live_manifest() {
     | current_engine
     | if ((.name | type) == "string" and (.serial | type) == "number") then
         (.name | sub("-r[0-9]+$"; "")) as $chromium
-        | [(.serial | tostring), .name, $chromium, ($chromium | split(".")[0])] | @tsv
+        | [$chromium, ($chromium | split(".")[0])] | @tsv
       else
         error("invalid live engine")
       end
@@ -220,7 +220,7 @@ check_heartbeat() {
 main() {
   local chrome_file live_file chrome_line live_line
   local chrome_version chrome_milestone chrome_time
-  local live_serial live_name live_version live_milestone
+  local live_version live_milestone
   local chrome_ready=0 live_ready=0
 
   mkdir -p "$STATE_DIR"
@@ -253,7 +253,7 @@ main() {
 
   if fetch_source manifest "$LIVE_MANIFEST_URL" "$FIXTURE_LIVE_MANIFEST" "$live_file"; then
     if live_line=$(parse_live_manifest "$live_file"); then
-      read -r live_serial live_name live_version live_milestone <<< "$live_line"
+      read -r live_version live_milestone <<< "$live_line"
       if valid_version "$live_version" && is_integer "$live_milestone"; then
         live_ready=1
         record_fetch_success manifest
