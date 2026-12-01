@@ -78,7 +78,7 @@ verify_source() {
   release_id="$(payload_value "$verified" '.payload.release.id')"
   if [ -f "$WORK_DIR/expected-$channel.json" ]; then
     if cmp -s "$manifest" "$WORK_DIR/expected-$channel.json"; then
-      :
+      release_id="$RELEASE_ID"
     else
       expected_serial="$(python3 -c 'import base64, json, sys; print(json.loads(base64.b64decode(json.load(open(sys.argv[1]))["payload"]))["serial"])' "$WORK_DIR/expected-$channel.json")"
       if [ -n "$serial" ] && [ "$serial" -gt "$expected_serial" ] && [ -n "$engine" ] && [ "$engine" -ge "$ENGINE_SERIAL" ]; then

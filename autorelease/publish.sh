@@ -118,27 +118,29 @@ ASSET_SIZE="$(wc -c < "$ASSET_PATH" | tr -d ' ')"
 [ "$(jq -r '.asset.size // empty' "$RUN_DIR/engine.json")" = "$ASSET_SIZE" ] || fail "engine.json size does not match the gated asset"
 
 REQUIRED_FILE="$PIPELINE_ROOT/gates/REQUIRED"
-[ -f "$REQUIRED_FILE" ] || refuse "gate list $REQUIRED_FILE is missing"
-gate_count=0
-while IFS= read -r gate_line || [ -n "$gate_line" ]; do
-  gate="$(printf '%s' "$gate_line" | tr -d '[:space:]')"
-  [ -n "$gate" ] || continue
-  gate="$(basename "$gate")"
-  gate="${gate%.sh}"
-  gate="${gate%.pass}"
-  gate_count=$((gate_count + 1))
-  pass_file="$RUN_DIR/gates/$gate.pass"
-  [ -f "$pass_file" ] || refuse "required gate $gate has no pass file"
-  pass_value="$(tr -d '[:space:]' < "$pass_file")"
-  case "$gate" in
-    1[0-9]-*) expected="pre" ;;
-    *) expected="$BUILD_ID" ;;
-  esac
-  [ "$pass_value" = "$expected" ] || refuse "required gate $gate passed for $pass_value, not $expected"
-done < "$REQUIRED_FILE"
-[ "$gate_count" -gt 0 ] || refuse "gate list $REQUIRED_FILE is empty"
-
-log "all $gate_count required gates match the package build"
+check_gates() {
+  local gate_line gate pass_file pass_value expected gate_count=0
+  [ -f "$REQUIRED_FILE" ] || refuse "gate list $REQUIRED_FILE is missing"
+  while IFS= read -r gate_line || [ -n "$gate_line" ]; do
+    gate="$(printf '%s' "$gate_line" | tr -d '[:space:]')"
+    [ -n "$gate" ] || continue
+    gate="$(basename "$gate")"
+    gate="${gate%.sh}"
+    gate="${gate%.pass}"
+    gate_count=$((gate_count + 1))
+    pass_file="$RUN_DIR/gates/$gate.pass"
+    [ -f "$pass_file" ] || refuse "required gate $gate has no pass file"
+    pass_value="$(tr -d '[:space:]' < "$pass_file")"
+    case "$gate" in
+      1[0-9]-*) expected="pre" ;;
+      *) expected="$BUILD_ID" ;;
+    esac
+    [ "$pass_value" = "$expected" ] || refuse "required gate $gate passed for $pass_value, not $expected"
+  done < "$REQUIRED_FILE"
+  [ "$gate_count" -gt 0 ] || refuse "gate list $REQUIRED_FILE is empty"
+  log "all $gate_count required gates match the package build"
+}
+check_gates
 
 MANIFEST_PATHS=(
   "docs/update/v1/beta.json"
@@ -200,6 +202,7 @@ print(json.dumps({
     "engine": int(release["engine"]),
     "runtime": int(release["runtime"]),
     "our_engine_sha256": entry["asset"]["sha256"] if entry else "",
+    "rollback_from": int((payload.get("rollback") or {}).get("from", 0)),
 }, sort_keys=True))
 PY
 }
@@ -271,6 +274,7 @@ else
   fi
 fi
 
+check_gates
 for channel in beta stable; do
   git -C "$ARC_DIST_REPO" show "origin/main:docs/update/v1/$channel.json" > "$BASELINE_DIR/$channel.json"
 done
@@ -291,6 +295,8 @@ if [ "$MODE" = "fresh" ]; then
     published_engine="$(jq -r '.engine' <<<"$info")"
     published_sha="$(jq -r '.our_engine_sha256' <<<"$info")"
     [ "$published_engine" -le "$ENGINE_SERIAL" ] || fail "$channel already targets newer engine $published_engine than this run's $ENGINE_SERIAL"
+    rollback_from="$(jq -r '.rollback_from' <<<"$info")"
+    [ "$rollback_from" = 0 ] || fail "$channel carries a rollback directive from engine $rollback_from; autonomous publishing stays paused until the owner clears it with \"rollback\": null"
     if [ -n "$published_sha" ] && [ "$published_sha" != "$BUILD_ID" ]; then
       fail "$channel already describes engine $ENGINE_SERIAL with a different asset"
     fi
