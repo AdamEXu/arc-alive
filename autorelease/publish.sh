@@ -38,6 +38,11 @@ refuse() {
   exit 2
 }
 
+burned() {
+  echo "error: $*" >&2
+  exit 5
+}
+
 require_var() {
   local name="$1"
   [ -n "${!name:-}" ] || fail "$name is not set"
@@ -298,7 +303,7 @@ if [ "$MODE" = "fresh" ]; then
     rollback_from="$(jq -r '.rollback_from' <<<"$info")"
     [ "$rollback_from" = 0 ] || fail "$channel carries a rollback directive from engine $rollback_from; autonomous publishing stays paused until the owner clears it with \"rollback\": null"
     if [ -n "$published_sha" ] && [ "$published_sha" != "$BUILD_ID" ]; then
-      fail "$channel already describes engine $ENGINE_SERIAL with a different asset"
+      burned "$channel already describes engine $ENGINE_SERIAL with a different asset; the serial is immutable and the run must be repackaged"
     fi
   done
 
@@ -395,9 +400,9 @@ ensure_engine_release() {
   [ "$(jq -r '.[0].immutable' "$records")" = "true" ] || fail "GitHub release $GITHUB_TAG is not immutable"
   digest="$(asset_value "$records" digest)"
   if [ -z "$digest" ]; then
-    fail "published release $GITHUB_TAG has no $ASSET_NAME asset; it is immutable, so engine serial $ENGINE_SERIAL cannot be used and the run must be repackaged"
+    burned "published release $GITHUB_TAG has no $ASSET_NAME asset; it is immutable, so engine serial $ENGINE_SERIAL cannot be used and the run must be repackaged"
   fi
-  [ "$digest" = "sha256:$BUILD_ID" ] || fail "published asset $ASSET_NAME has digest $digest, expected sha256:$BUILD_ID"
+  [ "$digest" = "sha256:$BUILD_ID" ] || burned "published asset $ASSET_NAME has digest $digest, expected sha256:$BUILD_ID; the immutable asset cannot be replaced and the run must be repackaged"
 }
 
 verify_public_asset() {

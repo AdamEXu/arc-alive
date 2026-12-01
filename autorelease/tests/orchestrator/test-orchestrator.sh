@@ -138,6 +138,7 @@ fi
 SH
 chmod +x "$HOME/.local/bin/gh" "$HOME/.local/bin/claude" "$HOME/.local/bin/pmset"
 
+rm -rf "$P/gates"
 mkdir -p "$P/gates"
 cat > "$P/gates/10-scope.sh" <<'SH'
 #!/bin/bash
@@ -184,6 +185,17 @@ done < "$(dirname "$0")/gates/REQUIRED"
 case "$(cat "$CTL/publish-mode" 2>/dev/null || echo ok)" in
   fail) exit 1 ;;
   refuse) exit 2 ;;
+  burn) exit 5 ;;
+  burn-once)
+    if [[ ! -f "$CTL/publish-burned" ]]; then
+      touch "$CTL/publish-burned"
+      exit 5
+    fi
+    ;;
+  rollback)
+    echo "error: beta carries a rollback directive from engine 7; autonomous publishing stays paused until the owner clears it" >&2
+    exit 1
+    ;;
 esac
 echo "2026.49.0" > "$1/publish-release-id"
 SH
@@ -550,7 +562,29 @@ echo refuse > "$CTL/publish-mode"
 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
 check "publish refusal is urgent" grep -q $'^urgent\tArc Alive autorelease failed at publish' "$WORK/notify.log"
 check "publish refusal reruns the post-build gates" bash -c '! grep -q "postbuild_gates" <<<"$(sed -n "s/^completed_steps=//p" "$1/state")"' _ "$RUN"
+
+fresh
+echo rollback > "$CTL/publish-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "rollback pause is urgent with the exact reason" test "$(notify_count "publishing paused by active rollback; Chrome $VERSION not shipped")" = 2
+check "rollback pause notifies on every retry" test "$(count "$CTL/publish-calls")" = 2
+
+fresh
+echo burn-once > "$CTL/publish-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "one burned serial repackages and finishes" test "$(run_state status)" = "done"
+check "one burned serial caused one repackage" test "$(count "$CTL/package-calls")/$(count "$CTL/publish-calls")" = "2/2"
+check "repackage reran the post-build gates" test "$(count "$CTL/gate-20")" = 2
+
+fresh
+echo burn > "$CTL/publish-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "burned serials stop after two repackages" test "$(run_state status)/$(run_state failed_step)" = "failed/publish"
+check "at most two repackages ran" test "$(count "$CTL/package-calls")/$(count "$CTL/publish-calls")" = "3/3"
+check "repackage exhaustion notifies high" grep -q $'^high\tArc Alive autorelease failed at publish' "$WORK/notify.log"
 rm -f "$CTL/publish-mode"
+
 fresh
 chmod -x "$P/gates/20-post.sh"
 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true

@@ -300,7 +300,7 @@ write_vm_ssh_config() {
       echo "  IdentitiesOnly yes"
     fi
   } > "$ARC_VM_SSH_CONFIG"
-  ARC_VM_HOST="$VM_SSH_ALIAS"
+  VM_SSH_HOST="$VM_SSH_ALIAS"
 }
 
 vm_start_clone() {
@@ -353,7 +353,7 @@ vm_cleanup_clone() {
 }
 
 vm_ssh() {
-  ssh -F "$ARC_VM_SSH_CONFIG" "$ARC_VM_HOST" "$@"
+  ssh -F "$ARC_VM_SSH_CONFIG" "$VM_SSH_HOST" "$@"
 }
 
 vm_scp() {
@@ -398,13 +398,13 @@ HTML
 
 sync_engine_test_stage_vm() {
   vm_ssh "mkdir -p '$VM_REMOTE_STAGE'" || die "could not create $VM_REMOTE_STAGE in the VM"
-  vm_rsync -a --delete "$ENGINE_TEST_STAGE/" "$ARC_VM_HOST:$VM_REMOTE_STAGE/" || die "could not copy the test stage to the VM"
+  vm_rsync -a --delete "$ENGINE_TEST_STAGE/" "$VM_SSH_HOST:$VM_REMOTE_STAGE/" || die "could not copy the test stage to the VM"
 }
 
 fetch_vm_log() {
   local remote_log="$1" local_log="$2"
   mkdir -p "$(dirname "$local_log")"
-  vm_rsync -a "$ARC_VM_HOST:$remote_log" "$local_log" >/dev/null 2>&1 || return 1
+  vm_rsync -a "$VM_SSH_HOST:$remote_log" "$local_log" >/dev/null 2>&1 || return 1
   [ -s "$local_log" ]
 }
 

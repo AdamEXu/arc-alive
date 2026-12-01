@@ -132,7 +132,7 @@ install_current_release() {
   [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "could not parse the installer sha256 from the published install script"
   [[ "$size" =~ ^[0-9]+$ ]] || die "could not parse the installer size from the published install script"
   write_install_script
-  vm_scp "$VM_WORK/install-current.sh" "$ARC_VM_HOST:/tmp/arc-alive-install-current.sh" >/dev/null || die "could not copy the installer driver to the VM"
+  vm_scp "$VM_WORK/install-current.sh" "$VM_SSH_HOST:/tmp/arc-alive-install-current.sh" >/dev/null || die "could not copy the installer driver to the VM"
   set +e
   run_bounded 1800 vm_ssh "bash /tmp/arc-alive-install-current.sh '$url' '$sha' '$size' < /dev/null"
   status=$?
@@ -169,7 +169,7 @@ PY
 
 start_vm_server() {
   local i
-  vm_rsync -a "$VM_WORK/serve/" "$ARC_VM_HOST:$SERVER_ROOT/" || die "could not copy the local update server to the VM"
+  vm_rsync -a "$VM_WORK/serve/" "$VM_SSH_HOST:$SERVER_ROOT/" || die "could not copy the local update server to the VM"
   vm_ssh "chmod 600 $SERVER_ROOT/key.pem && cd $SERVER_ROOT && nohup python3 server.py $SERVER_ROOT >server.log 2>&1 </dev/null & echo \$! > $SERVER_ROOT/server.pid" ||
     die "could not start the local HTTPS update server in the VM"
   for i in $(seq 1 30); do

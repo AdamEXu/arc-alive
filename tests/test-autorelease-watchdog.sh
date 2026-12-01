@@ -108,8 +108,14 @@ out="$(run_check "$(fresh_state older)" "$dash" "$live")"
 expect_none 'live newer than stable sends nothing' "$out" 'alert'
 
 make_dash "$dash" "$next_milestone:$((lm + 1)):1"
-out="$(run_check "$(fresh_state milestone)" "$dash" "$live")"
-expect 'new milestone asks for a manual update' "$out" "DRY_RUN alert key=milestone-$((lm + 1)) priority=high"
+state="$(fresh_state milestone)"
+out="$(run_check "$state" "$dash" "$live")"
+expect 'new milestone asks for a manual update' "$out" "DRY_RUN alert key=milestone-$((lm + 1))-high priority=high"
+make_dash "$dash" "$next_milestone:$((lm + 1)):49"
+out="$(run_check "$state" "$dash" "$live")"
+expect 'new milestone escalates to urgent after 48h' "$out" "DRY_RUN alert key=milestone-$((lm + 1))-urgent priority=urgent"
+out="$(NOW=$((NOW_S + HOUR)) run_check "$state" "$dash" "$live")"
+expect 'urgent new milestone repeat is suppressed' "$out" 'suppressed alert key=milestone-.*-urgent'
 
 make_dash "$dash" "$prev_milestone:$((lm - 1)):1" "$newer_patch:$lm:20"
 out="$(run_check "$(fresh_state order)" "$dash" "$live")"
@@ -159,6 +165,10 @@ expect_none 'recent heartbeat is quiet' "$out" 'alert'
 
 out="$(COMMIT_TIME=$((NOW_S - 55 * 24 * HOUR)) run_check "$(fresh_state keepalive)" "$dash" "$live")"
 expect 'old default branch warns before the schedule is disabled' "$out" 'key=schedule-keepalive'
+
+workflow_text="$(cat "$ROOT/.github/workflows/autorelease-watchdog.yml")"
+expect 'workflow reports watchdog failure' "$workflow_text" 'if: failure\(\)'
+expect 'watchdog failure alert has the required title' "$workflow_text" 'Title: Arc Alive watchdog itself failed'
 
 if (( failures > 0 )); then
   printf '%d watchdog test(s) failed\n' "$failures"

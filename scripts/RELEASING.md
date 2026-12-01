@@ -127,7 +127,7 @@ scripts/make-engine-asset.sh \
   --arc-binary /path/to/archived/Arc-91540
 ```
 
-Fetch and verify every archived known Arc binary first. The owner keeps the original `releases.arc.net` zips in the offline archive folder `/Volumes/arc-update-owner-keys/arc-release-archive` (copy that folder somewhere readable before packaging). The archive zip for a release is `Arc-<version>-<build>.zip`, or `Arc-<version>.zip` for archives made before the build suffix was added. Run:
+Fetch and verify every archived known Arc binary first. A readable copy of the original `releases.arc.net` zips is at `/Volumes/T9/arc-archive/releases`; the owner's offline backup is `/Volumes/arc-update-owner-keys/arc-release-archive`. The archive zip for a release is `Arc-<version>-<build>.zip`, or `Arc-<version>.zip` for archives made before the build suffix was added. Run:
 
 ```sh
 scripts/fetch-arc-binaries.sh \

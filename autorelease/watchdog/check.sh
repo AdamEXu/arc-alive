@@ -210,9 +210,15 @@ check_versions() {
     note=" The newest release is not fully shipped: $live_status."
   fi
   if (( chrome_milestone > live_milestone )); then
+    priority=high
+    interval=86400
+    if (( age > 172800 )); then
+      priority=urgent
+      interval=7200
+    fi
     title="Chrome milestone $chrome_milestone is out; Arc needs a manual milestone update"
     body="Chrome Stable is milestone $chrome_milestone at $chrome_version (${age_hours}h), while Arc Alive is on $live_version.$note"
-    send_alert "milestone-$chrome_milestone" high "$title" "$body" 86400
+    send_alert "milestone-$chrome_milestone-$priority" "$priority" "$title" "$body" "$interval"
     return 0
   fi
   if (( chrome_milestone == live_milestone )) && version_lt "$live_version" "$chrome_version" && (( age > 43200 )); then

@@ -140,11 +140,14 @@ t9_present() {
 }
 
 record_failure() {
-  local step="$1" logfile="$2" exit_code="$3" delay="${4:-$ARC_RETRY_DELAY}" level="${5:-high}"
+  local step="$1" logfile="$2" exit_code="$3" delay="${4:-$ARC_RETRY_DELAY}" level="${5:-high}" custom_title="${6:-}"
   local now retry_after count details notify_message publish_note title
   failure_recorded=1
   now="$(date +%s)"
   title="Arc Alive autorelease failed at $step"
+  if [[ -n "$custom_title" ]]; then
+    title="$custom_title"
+  fi
   if ! t9_present; then
     delay=0
     level=default
@@ -612,16 +615,44 @@ check_superseded() {
 }
 
 run_publish_step() {
-  local step=publish logfile="$logs_dir/publish.log" status=0
+  local step=publish logfile="$logs_dir/publish.log" status=0 repackages
   begin_step "$step"
   current_log="$logfile"
   require_executable "$ARC_AUTORELEASE_ROOT/publish.sh" "$step"
   arc_run_with_timeout "$ARC_PUBLISH_TIMEOUT" "$ARC_AUTORELEASE_ROOT/publish.sh" "$run_dir" >> "$logfile" 2>&1 || status=$?
   if [[ "$status" == 2 ]]; then
     printf 'publish.sh refused: the gate evidence does not cover this build\n' >> "$logfile"
+    unmark_step prebuild_gates
     unmark_step postbuild_gates
     fail_run "$step" "$logfile" "$status" "$ARC_RETRY_DELAY" urgent
+  elif [[ "$status" == 5 ]]; then
+    repackages="$(arc_state_get "$state_file" repackage_count)"
+    [[ "$repackages" =~ ^[0-9]+$ ]] || repackages=0
+    if (( repackages >= 2 )); then
+      printf 'publish.sh still reports a burned engine serial after two repackages\n' >> "$logfile"
+      fail_run "$step" "$logfile" "$status" "$ARC_RETRY_DELAY" high
+    fi
+    repackages=$((repackages + 1))
+    arc_state_set "$state_file" repackage_count "$repackages"
+    printf 'publish.sh reports a burned engine serial; discarding the package and repackaging (%s of 2)\n' "$repackages" >> "$logfile"
+    python3 - "$run_dir" <<'PY'
+import os, shutil, sys
+run_dir = sys.argv[1]
+for name in ("release.json", "build-id", "engine-asset.zip", "engine.json", "publish-state", "publish-result.json", "publish-release-id"):
+    try:
+        os.unlink(os.path.join(run_dir, name))
+    except FileNotFoundError:
+        pass
+shutil.rmtree(os.path.join(run_dir, "assets"), ignore_errors=True)
+PY
+    unmark_step package
+    unmark_step postbuild_gates
+    return 0
   elif [[ "$status" != 0 ]]; then
+    if grep -q 'carries a rollback directive' "$logfile"; then
+      printf 'publish.sh refused: autonomous publishing is paused by an active rollback directive\n' >> "$logfile"
+      fail_run "$step" "$logfile" "$status" "$ARC_RETRY_DELAY" urgent "publishing paused by active rollback; Chrome $version not shipped"
+    fi
     fail_run "$step" "$logfile" "$status"
   fi
   mark_done "$step"

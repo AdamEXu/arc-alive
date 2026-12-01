@@ -95,6 +95,12 @@ run_publish() {
   return "$status"
 }
 
+run_publish_status() {
+  local status=0
+  run_publish "$1" || status=$?
+  printf '%s\n' "$status"
+}
+
 failures=0
 check() {
   if eval "$2"; then
@@ -113,6 +119,16 @@ origin_engine() {
 RUN1="$WORK/run1"
 make_run "$RUN1" 2026120190 90
 START_BUILD="$(git -C "$WORK/origin.git" show main:docs/update/v1/stable.payload.json | jq -r '.release.build')"
+
+echo "scenario: burned immutable engine serial"
+python3 - "$FAKE_GITHUB_STATE" <<'PY'
+import json, sys
+with open(sys.argv[1], "w") as handle:
+    json.dump({"next_id": 2, "releases": [{"id": 1, "tag_name": "engine-2026120190", "draft": False, "immutable": True, "assets": []}]}, handle)
+PY
+check "an immutable release without the asset exits 5" '[ "$(run_publish_status "$RUN1")" = 5 ]'
+check "the burned serial error asks for repackaging" 'grep -q "must be repackaged" "$WORK/last-publish.log"'
+rm -f "$FAKE_GITHUB_STATE"
 
 echo "scenario: fresh publish"
 check "fresh publish exits 0" 'run_publish "$RUN1"'

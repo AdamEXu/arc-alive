@@ -40,6 +40,10 @@ def gh(args):
     if args[:2] == ["run", "list"]:
         print(json.dumps([{"databaseId": 1, "status": "completed", "conclusion": "success"}]))
         return
+    if args[:2] == ["release", "list"]:
+        for release in state["releases"]:
+            print(release["tag_name"])
+        return
     if args[:2] == ["release", "create"]:
         tag = args[2]
         draft = "--draft" in args

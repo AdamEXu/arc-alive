@@ -50,6 +50,68 @@ fi
 source "$config_file"
 mkdir -p "$ARC_STATE_DIR/runs" "$ARC_STATE_DIR/pending" "$config_dir/logs"
 
+arc_cache_matches() {
+  python3 -I - "$dist_repo/known-releases.txt" "$ARC_ARC_BINARIES" <<'PY' >/dev/null 2>&1
+import hashlib, os, sys
+known, directory = sys.argv[1:]
+for line in open(known):
+    fields = line.split()
+    if not fields:
+        continue
+    _version, build, expected = fields
+    path = os.path.join(directory, f"Arc-{build}")
+    try:
+        with open(path, "rb") as handle:
+            digest = hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        raise SystemExit(1)
+    if digest != expected:
+        raise SystemExit(1)
+PY
+}
+
+arc_cache_detail=""
+fill_arc_binary_cache() {
+  local archive="$ARC_ARC_ARCHIVE" staging log_file
+  if arc_cache_matches; then
+    echo "verified Arc binary cache in $ARC_ARC_BINARIES"
+    return 0
+  fi
+  if [[ ! -d "$archive" ]]; then
+    arc_cache_detail="archive $archive missing; put the ten Arc release zips in an archive directory and run: ARC_ARC_ARCHIVE=/path/to/arc-release-archive autorelease/install-sideb.sh --no-load --no-ntfy"
+    return 1
+  fi
+  staging="$config_dir/arc-binaries.staging.$$"
+  log_file="$config_dir/logs/arc-binaries-install.log"
+  mkdir -p "$staging"
+  echo "filling the Arc binary cache from $archive"
+  if ! "$dist_repo/scripts/fetch-arc-binaries.sh" --archive-dir "$archive" --output-dir "$staging" > "$log_file" 2>&1; then
+    python3 - "$staging" <<'PY'
+import shutil, sys
+shutil.rmtree(sys.argv[1], ignore_errors=True)
+PY
+    arc_cache_detail="extraction or hash verification failed; see $log_file, fix the archive, then run: autorelease/install-sideb.sh --no-load --no-ntfy"
+    return 1
+  fi
+  python3 - "$staging" "$ARC_ARC_BINARIES" <<'PY'
+import os, shutil, sys
+staging, cache = sys.argv[1:]
+if os.path.isdir(cache):
+    shutil.rmtree(cache)
+os.makedirs(os.path.dirname(cache), exist_ok=True)
+os.replace(staging, cache)
+PY
+  if arc_cache_matches; then
+    echo "filled and verified Arc binary cache in $ARC_ARC_BINARIES"
+    return 0
+  fi
+  arc_cache_detail="cache verification failed after extraction; fix the archive, then run: autorelease/install-sideb.sh --no-load --no-ntfy"
+  return 1
+}
+
+arc_cache_status=0
+fill_arc_binary_cache || arc_cache_status=$?
+
 render_plist() {
   local template="$1" target="$2" tmp
   tmp="$target.tmp.$$"
@@ -130,12 +192,13 @@ echo
 echo "self-check:"
 check_file "config file" "$config_file"
 missing_vars=""
-for var in ARC_T9 ARC_ENGINE_REPO ARC_CHROMIUM_SRC ARC_DIST_REPO ARC_DEVELOPER_DIR ARC_STATE_DIR ARC_NTFY_TOPIC ARC_RELEASE_KEY_DIR ARC_SIGN_KEYCHAIN ARC_SIGN_KEYCHAIN_PASS_FILE ARC_SIGN_IDENTITY ARC_VM_HOST TART_HOME ARC_GH_REPO ARC_ENGINE_GH_REPO; do
+for var in ARC_T9 ARC_ENGINE_REPO ARC_CHROMIUM_SRC ARC_DIST_REPO ARC_DEVELOPER_DIR ARC_STATE_DIR ARC_NTFY_TOPIC ARC_RELEASE_KEY_DIR ARC_SIGN_KEYCHAIN ARC_SIGN_KEYCHAIN_PASS_FILE ARC_SIGN_IDENTITY ARC_VM_BASE ARC_ARC_BINARIES ARC_ARC_ARCHIVE TART_HOME ARC_GH_REPO ARC_ENGINE_GH_REPO; do
   if [[ -z "${!var:-}" ]]; then
     missing_vars="${missing_vars:+$missing_vars }$var"
   fi
 done
 if [[ -z "$missing_vars" ]]; then report PASS "config variables"; else report FAIL "config variables" "$missing_vars unset"; fi
+if [[ "$arc_cache_status" == 0 ]]; then report PASS "Arc binary cache"; else report FAIL "Arc binary cache" "$arc_cache_detail"; fi
 
 check_exec "poll.sh" "$ARC_AUTORELEASE_ROOT/poll.sh"
 check_exec "run.sh" "$ARC_AUTORELEASE_ROOT/run.sh"

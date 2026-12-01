@@ -40,3 +40,15 @@ jobs:
         with:
           path: ${{ runner.temp }}/watchdog-state
           key: watchdog-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Report watchdog failure
+        if: failure()
+        run: |
+          curl -fsS --max-time 20 --retry 2 --retry-all-errors -o /dev/null \
+            -H "Title: Arc Alive watchdog itself failed" \
+            -H "Priority: urgent" \
+            -H "Tags: rotating_light" \
+            -d "The autorelease watchdog workflow failed. Open the workflow run in AdamEXu/arc-alive and fix the watchdog." \
+            "https://ntfy.sh/${NTFY_TOPIC}"
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}

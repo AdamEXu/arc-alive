@@ -87,9 +87,16 @@ CERT_LINE="$(security find-identity -p codesigning -v "$ARC_SIGN_KEYCHAIN" 2>/de
 CERT_SHA1="$(printf '%s\n' "$CERT_LINE" | sed -E 's/^ *[0-9]+\) +([0-9A-Fa-f]{40}).*/\1/' | tr '[:upper:]' '[:lower:]')"
 printf '%s' "$CERT_SHA1" | grep -Eq '^[0-9a-f]{40}$' || fail "could not parse the signing certificate SHA-1"
 
-DIST_STABLE="$ARC_DIST_REPO/docs/update/v1/stable.json"
-DIST_BETA="$ARC_DIST_REPO/docs/update/v1/beta.json"
-[ -f "$DIST_STABLE" ] && [ -f "$DIST_BETA" ] || fail "published beta and stable manifests are missing in $ARC_DIST_REPO"
+DIST_ORIGIN_DIR="$RUN_DIR/work/dist-origin-main"
+rm -rf "$DIST_ORIGIN_DIR"
+mkdir -p "$DIST_ORIGIN_DIR"
+log "fetching $ARC_DIST_REPO to compute release serials from origin/main"
+git -C "$ARC_DIST_REPO" fetch origin >> "$LOG" 2>&1 || fail "git fetch of $ARC_DIST_REPO failed"
+git -C "$ARC_DIST_REPO" rev-parse --verify --quiet "origin/main^{commit}" >/dev/null || fail "origin/main is missing in $ARC_DIST_REPO"
+DIST_STABLE="$DIST_ORIGIN_DIR/stable.json"
+DIST_BETA="$DIST_ORIGIN_DIR/beta.json"
+git -C "$ARC_DIST_REPO" show "origin/main:docs/update/v1/stable.json" > "$DIST_STABLE" || fail "published stable manifest is missing at origin/main"
+git -C "$ARC_DIST_REPO" show "origin/main:docs/update/v1/beta.json" > "$DIST_BETA" || fail "published beta manifest is missing at origin/main"
 
 MANIFEST_INFO="$(python3 - "$DIST_STABLE" "$DIST_BETA" <<'PY'
 import base64, json, sys
@@ -169,10 +176,11 @@ else
   ENGINE_NAME="$(release_meta_engine_name "$TARGET_VERSION" "$ENGINE_REVISION")"
 
   RELEASE_IDS=()
-  for notes_file in "$ARC_DIST_REPO"/docs/release-notes/*.html; do
-    [ -e "$notes_file" ] || continue
-    RELEASE_IDS+=("$(basename "$notes_file" .html)")
-  done
+  while IFS= read -r notes_file; do
+    case "$notes_file" in
+      *.html) RELEASE_IDS+=("$(basename "$notes_file" .html)") ;;
+    esac
+  done < <(git -C "$ARC_DIST_REPO" ls-tree --name-only origin/main docs/release-notes/)
   RELEASE_IDS+=("$(jq -r '.stable.release_id' <<<"$MANIFEST_INFO")" "$(jq -r '.beta.release_id' <<<"$MANIFEST_INFO")")
   RELEASE_ID="$(release_meta_next_release_id "$NOW_EPOCH" "${RELEASE_IDS[@]}")"
   RELEASE_SEQUENCE="$(release_meta_next_release_sequence "$STABLE_BUILD" "$BETA_BUILD")"
@@ -309,7 +317,7 @@ trap - EXIT
 log "building macho-scan for compatibility checks"
 make -C "$ARC_DIST_REPO" build/macho-scan >> "$LOG" 2>&1
 
-ARCHIVE_DIR="${ARC_ARC_ARCHIVE:-$HOME/.arc-autorelease/arc-release-archive}"
+ARCHIVE_DIR="${ARC_ARC_ARCHIVE:-${ARC_T9:-/Volumes/T9}/arc-archive/releases}"
 ARC_BINARIES="${ARC_ARC_BINARIES:-$HOME/.arc-autorelease/arc-binaries}"
 verified_arc_binaries() {
   python3 -I - "$ARC_DIST_REPO/known-releases.txt" "$ARC_BINARIES" <<'PY'
@@ -411,6 +419,7 @@ def env(name):
     value = os.environ.get(name, "")
     if not value:
         raise SystemExit(f"missing metadata value {name}")
+    return value
 
 same_profile = [int(value) for value in os.environ.get("ARC_META_SAME_PROFILE_CSV", "").split(",") if value]
 asset_name = env("ARC_META_ASSET_NAME")
