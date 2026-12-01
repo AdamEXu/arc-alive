@@ -25,6 +25,9 @@ message="${message:0:3500}"
 
 if [[ "${ARC_NOTIFY_DRY_RUN:-0}" == 1 ]]; then
   printf '[dry-run] notify %s: %s\n%s\n' "$level" "$title" "$message"
+  if [[ -n "${ARC_NOTIFY_LOG:-}" ]]; then
+    printf '%s\t%s\t%s\n' "$level" "$title" "$(printf '%s' "$message" | tr '\n' ' ')" >> "$ARC_NOTIFY_LOG"
+  fi
   exit 0
 fi
 

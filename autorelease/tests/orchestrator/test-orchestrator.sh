@@ -1,0 +1,575 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016
+set -euo pipefail
+
+SRC="$(cd "$(dirname "$0")/../.." && pwd)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/arc-orchestrator-test.XXXXXX")"
+WORK="$(cd "$WORK" && pwd -P)"
+VERSION=159.0.8154.35
+LIVE=159.0.8154.34
+HASH=0123456789abcdef0123456789abcdef01234567
+
+cleanup() {
+  local pids
+  pids="$(ps -ax -o pid=,args= | awk -v w="$WORK" 'index($0, w) { print $1 }')"
+  if [[ -n "$pids" ]]; then
+    # shellcheck disable=SC2086
+    kill -KILL $pids 2>/dev/null || true
+  fi
+  if [[ "${KEEP_WORK:-0}" != 1 ]]; then
+    rm -rf "$WORK"
+  else
+    echo "kept $WORK"
+  fi
+}
+trap cleanup EXIT
+
+failures=0
+passes=0
+pass() { passes=$((passes + 1)); printf 'ok    %s\n' "$1"; }
+fail() { failures=$((failures + 1)); printf 'FAIL  %s\n' "$1"; [[ -z "${2:-}" ]] || printf '      %s\n' "$2"; }
+check() {
+  local name="$1"
+  shift
+  if "$@"; then pass "$name"; else fail "$name"; fi
+}
+
+P="$WORK/pipeline/autorelease"
+CTL="$WORK/ctl"
+STATE="$WORK/state"
+RUN="$STATE/runs/$VERSION"
+mkdir -p "$WORK/pipeline" "$CTL" "$WORK/home/.local/bin" "$WORK/tmp" "$WORK/bin"
+cp -R "$SRC" "$P"
+rm -rf "$P/tests"
+
+if [[ "${ARC_TEST_BASH32:-0}" == 1 ]]; then
+  ln -s /bin/bash "$WORK/bin/bash"
+fi
+
+export HOME="$WORK/home"
+export PATH="$WORK/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export ARC_CONFIG="$WORK/no-config.env"
+export ARC_T9="$WORK/T9"
+export ARC_ENGINE_REPO="$WORK/T9/projects/arc-alive-release"
+export ARC_CHROMIUM_SRC="$WORK/T9/chromium-release/src"
+export ARC_DIST_REPO="$WORK/dist"
+export ARC_DEVELOPER_DIR="$WORK/T9/Xcode-26.3.app/Contents/Developer"
+export ARC_STATE_DIR="$STATE"
+export ARC_NOTIFY_DRY_RUN=1
+export ARC_NOTIFY_LOG="$WORK/notify.log"
+export ARC_LIVE_MANIFEST_URL="file://$WORK/live.json"
+export ARC_CHROME_RELEASES_URL="file://$WORK/releases.json"
+export ARC_ENGINE_ORIGIN_OVERRIDE="$WORK/engine-remote.git"
+export ARC_MIN_T9_FREE_GB=1
+export ARC_MIN_ROOT_FREE_GB=1
+export TMPDIR="$WORK/tmp"
+export CTL
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+unset CLAUDE_CODE_OAUTH_TOKEN ARC_RELEASES_JSON_FILE ARC_LIVE_JSON_FILE ARC_SKIP_HEARTBEAT ARC_SKIP_TOKEN_CHECK ARC_SKIP_WATCHDOG_CHECK 2>/dev/null || true
+
+write_releases() {
+  jq -n --arg v "$1" --arg prev "$LIVE" --arg h "$HASH" \
+    '[{version:$v, previous_version:$prev, milestone:($v|split(".")[0]|tonumber), hashes:{chromium:$h}, time:1764547200000}]' > "$WORK/releases.json"
+}
+
+write_live() {
+  local v="$1" body
+  body="$(jq -nc --arg v "$v" '{serial:5, release:{id:"2026.48.7", engine:7}, engines:[{serial:7, name:($v + "-r13"), chromium:$v}]}')"
+  if [[ "${2:-plain}" == envelope ]]; then
+    jq -n --arg p "$(printf '%s' "$body" | base64)" '{payload:$p, signatures:[]}' > "$WORK/live.json"
+  else
+    printf '%s\n' "$body" > "$WORK/live.json"
+  fi
+}
+
+cat > "$HOME/.local/bin/gh" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$CTL/gh-calls"
+case "$1 $2" in
+  "variable set") exit "$(cat "$CTL/gh-variable-rc" 2>/dev/null || echo 0)" ;;
+  "workflow enable") exit 0 ;;
+  "auth status") exit 0 ;;
+esac
+if [[ "$1" == api ]]; then
+  case "$2" in
+    */runs\?*) cat "$CTL/gh-runs" 2>/dev/null; exit 0 ;;
+    */workflows/*)
+      if [[ -f "$CTL/gh-wf-missing" ]]; then echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi
+      cat "$CTL/gh-wf-state" 2>/dev/null || echo active
+      exit 0
+      ;;
+  esac
+fi
+exit 0
+SH
+
+cat > "$HOME/.local/bin/claude" <<'SH'
+#!/bin/bash
+printf '%s|%s\n' "$PWD" "$*" >> "$CTL/claude-calls"
+if [[ -t 0 ]]; then echo tty >> "$CTL/claude-stdin"; fi
+data="$(cat)"
+[[ -z "$data" ]] || echo "stdin had data" >> "$CTL/claude-stdin"
+case "$*" in
+  *"Reply with the single word OK"*)
+    if [[ -f "$CTL/claude-broken" ]]; then echo '{"is_error":true,"result":"Invalid API key"}'; exit 1; fi
+    echo '{"type":"result","is_error":false,"result":"OK"}'
+    exit 0
+    ;;
+esac
+printf '%s\n' "${CLAUDE_CODE_OAUTH_TOKEN:-none}" >> "$CTL/claude-token-seen"
+if [[ -f "$CTL/fixer-noop" ]]; then
+  echo "could not fix this one"
+  exit 0
+fi
+echo "ported" >> chromium-patches/0001-test.patch
+git add chromium-patches/0001-test.patch
+git commit -qm "Port the test patch to the new point release"
+touch "$CTL/fixed"
+echo "fixed"
+SH
+
+cat > "$HOME/.local/bin/pmset" <<'SH'
+#!/bin/bash
+if [[ -f "$CTL/on-battery" ]]; then
+  echo "Now drawing from 'Battery Power'"
+else
+  echo "Now drawing from 'AC Power'"
+fi
+SH
+chmod +x "$HOME/.local/bin/gh" "$HOME/.local/bin/claude" "$HOME/.local/bin/pmset"
+
+mkdir -p "$P/gates"
+cat > "$P/gates/10-scope.sh" <<'SH'
+#!/bin/bash
+set -eu
+echo x >> "$CTL/gate-10"
+echo pre > "$1/gates/10-scope.pass"
+SH
+cat > "$P/gates/12-hygiene.sh" <<'SH'
+#!/bin/bash
+set -eu
+echo x >> "$CTL/gate-12"
+dirty="$(git -C "$ARC_ENGINE_REPO" status --porcelain --untracked-files=all)"
+if [[ -n "$dirty" ]]; then echo "FAIL 12-hygiene: release engine worktree is not clean: $dirty" >&2; exit 1; fi
+echo pre > "$1/gates/12-hygiene.pass"
+SH
+cat > "$P/gates/20-post.sh" <<'SH'
+#!/bin/bash
+set -eu
+echo x >> "$CTL/gate-20"
+[[ "$(shasum -a 256 "$1/engine-asset.zip" | awk '{print $1}')" == "$(cat "$1/build-id")" ]]
+cp "$1/build-id" "$1/gates/20-post.pass"
+SH
+printf '10-scope\n12-hygiene\n20-post\n' > "$P/gates/REQUIRED"
+cat > "$P/package-engine.sh" <<'SH'
+#!/bin/bash
+set -eu
+echo x >> "$CTL/package-calls"
+printf 'engine for %s %s\n' "$(jq -r .version "$1/target.json")" "$$" > "$1/engine-asset.zip"
+shasum -a 256 "$1/engine-asset.zip" | awk '{print $1}' > "$1/build-id"
+if [[ -f "$CTL/supersede-after-package" ]]; then
+  jq -nc --arg v "$(jq -r .version "$1/target.json")" '{release:{id:"owner", engine:9}, engines:[{serial:9, name:($v + "-r20"), chromium:$v}]}' > "$CTL/../live.json"
+fi
+SH
+cat > "$P/publish.sh" <<'SH'
+#!/bin/bash
+set -eu
+echo x >> "$CTL/publish-calls"
+build_id="$(tr -d '[:space:]' < "$1/build-id")"
+while IFS= read -r gate; do
+  [[ -n "$gate" ]] || continue
+  case "$gate" in 1[0-9]-*) expected=pre ;; *) expected="$build_id" ;; esac
+  [[ -f "$1/gates/$gate.pass" && "$(tr -d '[:space:]' < "$1/gates/$gate.pass")" == "$expected" ]] || { echo "refuse: $gate" >&2; exit 2; }
+done < "$(dirname "$0")/gates/REQUIRED"
+case "$(cat "$CTL/publish-mode" 2>/dev/null || echo ok)" in
+  fail) exit 1 ;;
+  refuse) exit 2 ;;
+esac
+echo "2026.49.0" > "$1/publish-release-id"
+SH
+chmod +x "$P"/gates/*.sh "$P/package-engine.sh" "$P/publish.sh"
+
+git init -q --bare -b main "$WORK/engine-remote.git"
+seed="$WORK/engine-seed"
+mkdir -p "$seed/scripts" "$seed/chromium-patches"
+printf '%s\n' "$LIVE" > "$seed/CHROMIUM_TAG"
+printf 'diff --git a/x b/x\n' > "$seed/chromium-patches/0001-test.patch"
+printf 'out/\nscripts/env.local.sh\n' > "$seed/.gitignore"
+cat > "$seed/scripts/update_chromium.sh" <<'SH'
+#!/bin/bash
+set -u
+root="$(cd "$(dirname "$0")/.." && pwd)"
+v="$1"
+mode="$(cat "$CTL/update-mode" 2>/dev/null || echo ok)"
+printf '%s|%s|%s|%s\n' "$*" "$mode" "$(git -C "$root" log -1 --format=%s)" "${DEVELOPER_DIR:-}" >> "$CTL/update-calls"
+mkdir -p "$root/out/update"
+echo "$v" > "$root/CHROMIUM_TAG"
+unfinished() { printf 'target=%s\nsteps=sync env\ncomplete=\n' "$v" > "$root/out/update/state"; }
+case "$mode" in
+  fail1-once)
+    if [[ ! -f "$CTL/failed-once" ]]; then touch "$CTL/failed-once"; unfinished; echo "error: transient fetch failure"; exit 1; fi ;;
+  fail3-until-fixed)
+    if [[ ! -f "$CTL/fixed" ]]; then unfinished; echo "CONFLICT in 0001-test.patch"; exit 3; fi ;;
+  fail4-until-fixed)
+    if [[ ! -f "$CTL/fixed" ]]; then unfinished; echo "FAIL check_framework"; exit 4; fi ;;
+  block)
+    unfinished
+    sleep 300 &
+    echo $! > "$CTL/orphan-pid"
+    touch "$CTL/blocking"
+    wait
+    exit 1 ;;
+  hang)
+    unfinished
+    sleep 300 &
+    echo $! > "$CTL/hang-pid"
+    wait
+    exit 1 ;;
+  vanish)
+    unfinished
+    mv "$ARC_T9" "$ARC_T9.gone"
+    exit 1 ;;
+  owner-push)
+    rm -rf "$CTL/owner-clone"
+    git clone -q -b chromium-159-stable "$ARC_ENGINE_ORIGIN_OVERRIDE" "$CTL/owner-clone"
+    echo owner >> "$CTL/owner-clone/OWNER-NOTES"
+    git -C "$CTL/owner-clone" add OWNER-NOTES
+    git -C "$CTL/owner-clone" commit -qm "Owner change pushed during the build"
+    git -C "$CTL/owner-clone" push -q origin HEAD:chromium-159-stable ;;
+esac
+printf 'target=%s\nsteps=sync env patches build_official package_official check_official\ncomplete=now\n' "$v" > "$root/out/update/state"
+exit 0
+SH
+chmod +x "$seed/scripts/update_chromium.sh"
+git -C "$seed" init -q -b chromium-159-stable
+git -C "$seed" add -A
+git -C "$seed" commit -qm "Seed engine"
+git -C "$seed" remote add origin "$WORK/engine-remote.git"
+git -C "$seed" push -q origin chromium-159-stable
+SEED_SHA="$(git -C "$seed" rev-parse HEAD)"
+mkdir -p "$WORK/T9/projects" "$ARC_CHROMIUM_SRC" "$(dirname "$ARC_DEVELOPER_DIR")"
+real_xcode=""
+for candidate in /Volumes/T9/Xcode-26.3.app/Contents/Developer /Applications/Xcode*.app/Contents/Developer "$(xcode-select -p)"; do
+  if [[ -f "$candidate/../Info.plist" ]]; then real_xcode="$candidate"; break; fi
+done
+[[ -n "$real_xcode" ]] || real_xcode="$(xcode-select -p)"
+ln -s "$real_xcode" "$ARC_DEVELOPER_DIR"
+git clone -q -b chromium-159-stable "$WORK/engine-remote.git" "$ARC_ENGINE_REPO"
+git -C "$ARC_ENGINE_REPO" checkout -q -b release-159 --track origin/chromium-159-stable
+printf 'CHROMIUM_SRC=%s\n' "$ARC_CHROMIUM_SRC" > "$ARC_ENGINE_REPO/scripts/env.local.sh"
+
+git init -q --bare -b main "$WORK/dist-remote.git"
+git clone -q "$WORK/dist-remote.git" "$ARC_DIST_REPO" 2>/dev/null
+git -C "$ARC_DIST_REPO" commit -q --allow-empty -m "Seed dist"
+git -C "$ARC_DIST_REPO" push -q origin HEAD:main
+
+recent_iso() { date -u -v-1H '+%Y-%m-%dT%H:%M:%SZ'; }
+reset_ctl() {
+  rm -rf "$CTL"
+  mkdir -p "$CTL"
+  printf 'completed\tsuccess\t%s\n' "$(recent_iso)" > "$CTL/gh-runs"
+}
+reset_state() {
+  rm -rf "$STATE"
+  : > "$WORK/notify.log"
+}
+mark_daily_checks_done() {
+  mkdir -p "$STATE"
+  date +%s > "$STATE/token-check-at"
+  date +%s > "$STATE/watchdog-check-at"
+}
+count() { [[ -f "$1" ]] && wc -l < "$1" | tr -d ' ' || echo 0; }
+notified() { grep -q -- "$1" "$WORK/notify.log" 2>/dev/null; }
+notify_count() { grep -c -- "$1" "$WORK/notify.log" 2>/dev/null || true; }
+run_state() { sed -n "s/^$1=//p" "$RUN/state" 2>/dev/null | tail -1; }
+poll() { "$P/poll.sh" "$@" > "$WORK/poll.out" 2> "$WORK/poll.err"; }
+heartbeat_sent() { grep -q '^variable set AUTORELEASE_HEARTBEAT' "$CTL/gh-calls" 2>/dev/null; }
+wait_run_end() {
+  local _
+  local launched started
+  for _ in $(seq 1 240); do
+    launched="$(cat "$RUN/launched-at" 2>/dev/null || echo 0)"
+    started="$(run_state started_at)"
+    if (( ${started:-0} >= launched )) && [[ ! -d "$STATE/run.lock" ]] && [[ "$(run_state status)" =~ ^(done|failed|superseded)$ ]]; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  echo "run did not finish; state:" >&2
+  cat "$RUN/state" >&2 2>/dev/null || true
+  tail -20 "$RUN/logs/launch.log" >&2 2>/dev/null || true
+  return 1
+}
+reset_engine() {
+  git --git-dir="$WORK/engine-remote.git" update-ref refs/heads/chromium-159-stable "$SEED_SHA"
+  git -C "$ARC_ENGINE_REPO" rebase --abort >/dev/null 2>&1 || true
+  rm -rf "$ARC_ENGINE_REPO/out"
+  git -C "$ARC_ENGINE_REPO" fetch -q origin
+  git -C "$ARC_ENGINE_REPO" reset -q --hard origin/chromium-159-stable
+  git -C "$ARC_ENGINE_REPO" clean -qfd
+}
+remote_log() { git --git-dir="$WORK/engine-remote.git" log --format=%s chromium-159-stable; }
+fresh() {
+  reset_ctl
+  reset_state
+  reset_engine
+  mark_daily_checks_done
+  write_releases "$VERSION"
+  write_live "$LIVE"
+}
+
+echo "== poll decisions"
+fresh
+write_live "$VERSION" envelope
+poll
+check "live manifest current (signed envelope) means no action" grep -q 'no action: Chrome Stable 159.0.8154.35 is not newer' "$WORK/poll.out"
+check "heartbeat sent on a no-action poll" heartbeat_sent
+
+fresh
+poll --dry-run
+check "dry run decides to launch" grep -q 'would launch' "$WORK/poll.out"
+check "dry run writes no state" test ! -e "$STATE/pending-target.json"
+check "dry run sends no heartbeat" test ! -e "$CTL/gh-calls"
+
+fresh
+mv "$WORK/T9" "$WORK/T9.away"
+poll
+check "T9 absent keeps the target pending" grep -q 'is absent' "$WORK/poll.out"
+check "heartbeat sent while T9 is absent" heartbeat_sent
+check "no T9 notification in the first 30 minutes" test "$(notify_count 'waiting for the T9 SSD')" = 0
+jq '.detected_at = "2020-01-01T00:00:00Z"' "$STATE/pending-target.json" > "$WORK/p.json" && mv "$WORK/p.json" "$STATE/pending-target.json"
+poll
+check "pending target notifies when T9 stays absent" test "$(notify_count 'waiting for the T9 SSD')" = 1
+poll
+check "T9 absence notification is throttled" test "$(notify_count 'waiting for the T9 SSD')" = 1
+check "detected_at survives later polls" grep -q '2020-01-01' "$STATE/pending-target.json"
+mv "$WORK/T9.away" "$WORK/T9"
+
+fresh
+mkdir -p "$WORK/fakerun"
+printf '#!/bin/bash\nsleep 60\n' > "$WORK/fakerun/run.sh"
+chmod +x "$WORK/fakerun/run.sh"
+"$WORK/fakerun/run.sh" &
+fake_pid=$!
+mkdir -p "$STATE/run.lock"
+echo "$fake_pid" > "$STATE/run.lock/pid"
+poll
+check "active run lock means no second launch" grep -q 'run already active' "$WORK/poll.out"
+check "heartbeat sent while a run is in progress" heartbeat_sent
+kill "$fake_pid" 2>/dev/null || true
+wait "$fake_pid" 2>/dev/null || true
+rm -rf "$STATE/run.lock"
+
+fresh
+ARC_MIN_T9_FREE_GB=999999 poll
+check "low disk space refuses to launch" grep -q 'not enough free disk space' "$WORK/poll.out"
+check "low disk space notifies" notified 'low disk space'
+check "low disk space launches nothing" test ! -e "$RUN/launched-at"
+
+fresh
+touch "$CTL/on-battery"
+write_live "$VERSION"
+poll
+poll
+check "battery power notifies once" test "$(notify_count 'running on battery')" = 1
+rm -f "$CTL/on-battery"
+poll
+check "AC power clears the battery flag" test ! -e "$STATE/on-battery-notified"
+
+echo "== daily checks"
+fresh
+write_live "$VERSION"
+rm -f "$STATE/token-check-at" "$STATE/watchdog-check-at"
+echo disabled_inactivity > "$CTL/gh-wf-state"
+printf 'completed\tsuccess\t2020-01-01T00:00:00Z\n' > "$CTL/gh-runs"
+poll
+check "disabled watchdog workflow is re-enabled" grep -q '^workflow enable autorelease-watchdog.yml' "$CTL/gh-calls"
+check "stale watchdog run notifies high" grep -q $'^high\tArc Alive watchdog is not running' "$WORK/notify.log"
+check "claude health check uses the fixer flags" grep -q -- '--model opus --effort medium --permission-mode bypassPermissions --permission-prompts none' "$CTL/claude-calls"
+check "claude health check has stdin closed" test ! -e "$CTL/claude-stdin"
+check "healthy claude does not notify" test "$(notify_count 'cannot run claude')" = 0
+poll
+check "watchdog check runs once per day" test "$(grep -c 'workflows/autorelease-watchdog' "$CTL/gh-calls")" = 2
+fresh
+write_live "$VERSION"
+rm -f "$STATE/token-check-at" "$STATE/watchdog-check-at"
+printf 'completed\tfailure\t%s\n' "$(recent_iso)" > "$CTL/gh-runs"
+touch "$CTL/claude-broken"
+poll
+check "failed watchdog run notifies high" grep -q $'^high\tArc Alive watchdog run failed' "$WORK/notify.log"
+check "broken claude notifies urgent" grep -q $'^urgent\tArc Alive autorelease cannot run claude' "$WORK/notify.log"
+fresh
+write_live "$VERSION"
+rm -f "$STATE/watchdog-check-at"
+touch "$CTL/gh-wf-missing"
+poll
+check "missing watchdog workflow notifies" notified 'watchdog workflow is missing'
+
+echo "== poll crash"
+fresh
+rm -rf "$STATE"
+printf 'not a directory\n' > "$STATE"
+set +e
+poll
+crash_rc=$?
+set -e
+check "unwritable state makes poll fail" test "$crash_rc" != 0
+check "crashing poll notifies" notified 'poll is crashing'
+check "crashing poll withholds the heartbeat" bash -c '! grep -q "^variable set" "$1/gh-calls" 2>/dev/null' _ "$CTL"
+rm -f "$STATE"
+
+echo "== happy path"
+fresh
+mkdir -p "$TMPDIR/arc-alive-build.lock"
+poll
+check "poll launches the run" grep -q 'launched run for Chromium' "$WORK/poll.out"
+wait_run_end || true
+check "run finishes done" test "$(run_state status)" = "done"
+check "steps ran in order" test "$(run_state completed_steps)" = "target build engine_commit prebuild_gates package postbuild_gates publish engine_push"
+check "pre-build gates ran before and after the build" test "$(count "$CTL/gate-12")" = 2
+check "publish ran once" test "$(count "$CTL/publish-calls")" = 1
+check "engine branch pushed with the target commit" test "$(remote_log | head -1)" = "Target Chromium $VERSION"
+check "update ran with the T9 Xcode and --official" grep -q "^$VERSION --official|ok|Seed engine|$ARC_DEVELOPER_DIR\$" "$CTL/update-calls"
+check "published notification sent" notified 'Arc Alive 2026.49.0 published'
+check "pending target cleared after publish" test ! -e "$STATE/pending-target.json"
+if pgrep -f 'update_chromium\.sh|scripts/build\.sh|scripts/package\.sh|run_vm_tests|(^|/)(autoninja|ninja|siso)( |$)' >/dev/null 2>&1; then
+  pass "stale build lock check skipped: a real build is running on this Mac"
+else
+  check "stale build lock from a killed build is removed" test ! -d "$TMPDIR/arc-alive-build.lock"
+fi
+poll
+check "done run waits for the manifest without relaunching" grep -q 'is done; waiting' "$WORK/poll.out"
+
+echo "== fixer"
+fresh
+echo fail4-until-fixed > "$CTL/update-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "exit 4 starts the fixer and the run completes" test "$(run_state status)" = "done"
+check "fixer ran once at effort medium in the release worktree" bash -c 'test "$(grep -c -- "--effort" "$1")" = 1 && grep -q "^$2|-p --model opus --effort medium --permission-mode bypassPermissions --permission-prompts none" "$1"' _ "$CTL/claude-calls" "$ARC_ENGINE_REPO"
+check "fixer had stdin closed" test ! -e "$CTL/claude-stdin"
+check "fixer prompt forbids weakening checks" grep -q 'Never weaken a check' "$RUN/logs/fixer-1.prompt.md"
+check "fixer prompt names exit 4" grep -q 'exit code: 4' "$RUN/logs/fixer-1.prompt.md"
+check "fixer commit and target commit pushed" bash -c 'remote_log() { git --git-dir="$1" log --format=%s chromium-159-stable; }; remote_log "$1" | head -2 | tr "\n" "|" | grep -q "^Target Chromium $2|Port the test patch"' _ "$WORK/engine-remote.git" "$VERSION"
+
+fresh
+echo fail3-until-fixed > "$CTL/update-mode"
+touch "$CTL/fixer-noop"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "two failed fixer attempts fail the build step" test "$(run_state status)/$(run_state failed_step)" = "failed/build"
+check "fixer efforts were medium then high" bash -c 'grep -o -- "--effort [a-z]*" "$1" | tr "\n" " " | grep -qx -- "--effort medium --effort high "' _ "$CTL/claude-calls"
+check "failure retries in two hours" test "$(( $(run_state retry_after) - $(run_state failed_at) ))" = 7200
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "a retried run gets a fresh fixer budget" test "$(grep -c -- '--effort' "$CTL/claude-calls")" = 4
+ARC_FIXER_MAX_TOTAL=4 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "exhausted fixer budget does not call claude again" test "$(grep -c -- '--effort' "$CTL/claude-calls")" = 4
+check "exhausted fixer budget notifies urgent" grep -q $'^urgent\tArc Alive autorelease failed at build' "$WORK/notify.log"
+touch "$CTL/fixed"
+ARC_FIXER_MAX_TOTAL=4 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "after the fixer budget a human-fixed tree still completes" test "$(run_state status)" = "done"
+
+fresh
+echo fail1-once > "$CTL/update-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "exit 1 is retried once without the fixer" test "$(run_state status)/$(count "$CTL/claude-calls")" = "done/0"
+
+echo "== kill -9 recovery"
+fresh
+echo block > "$CTL/update-mode"
+poll
+for _ in $(seq 1 120); do [[ -f "$CTL/blocking" ]] && break; sleep 0.25; done
+run_pid="$(cat "$STATE/run.lock/pid")"
+orphan_pid="$(cat "$CTL/orphan-pid")"
+check "run holds its own process group" test "$(cat "$STATE/run.lock/pgid")" = "$run_pid"
+kill -KILL "$run_pid"
+sleep 0.5
+check "killed run leaves an orphaned build process" kill -0 "$orphan_pid"
+check "killed run leaves a stale lock" test -d "$STATE/run.lock"
+echo ok > "$CTL/update-mode"
+gate12_before="$(count "$CTL/gate-12")"
+poll
+check "next poll launches a resumed run" grep -q 'launched run' "$WORK/poll.out"
+check "stale lock recovery notifies" notified 'run was interrupted'
+check "orphaned build process is stopped" bash -c '! kill -0 "$1" 2>/dev/null' _ "$orphan_pid"
+wait_run_end || true
+check "resumed run finishes" test "$(run_state status)" = "done"
+check "resume skipped the completed pre-build gates" test "$(( $(count "$CTL/gate-12") - gate12_before ))" = 1
+check "resume reran update_chromium.sh without --restart" bash -c 'tail -1 "$1" | grep -q "^$2 --official|ok|"' _ "$CTL/update-calls" "$VERSION"
+
+echo "== timeout, T9 removal, retry"
+fresh
+echo hang > "$CTL/update-mode"
+ARC_UPDATE_TIMEOUT=3 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+hang_pid="$(cat "$CTL/hang-pid" 2>/dev/null || echo 0)"
+check "hung update times out with 124" test "$(run_state last_exit_code)" = 124
+check "hung update process tree is killed" bash -c '! kill -0 "$1" 2>/dev/null' _ "$hang_pid"
+echo ok > "$CTL/update-mode"
+poll
+check "failed run waits for retry_after" grep -q 'waits [0-9]* more seconds' "$WORK/poll.out"
+sed -i '' 's/^retry_after=.*/retry_after=1/' "$RUN/state"
+poll
+check "failed run is retried after retry_after" grep -q 'launched run' "$WORK/poll.out"
+wait_run_end || true
+check "retried run finishes" test "$(run_state status)" = "done"
+
+fresh
+echo vanish > "$CTL/update-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "T9 removal mid-run pauses instead of failing for two hours" test "$(( $(run_state retry_after) - $(run_state failed_at) ))" = 0
+check "T9 removal pause is a default notification" grep -q $'^default\tArc Alive autorelease paused: T9 SSD is gone' "$WORK/notify.log"
+check "T9 removal does not start the fixer" test "$(count "$CTL/claude-calls")" = 0
+mv "$WORK/T9.gone" "$WORK/T9"
+
+echo "== owner coexistence"
+fresh
+seed_clone="$WORK/owner-pre"
+rm -rf "$seed_clone"
+git clone -q -b chromium-159-stable "$WORK/engine-remote.git" "$seed_clone"
+echo pre >> "$seed_clone/OWNER-PRE"
+git -C "$seed_clone" add OWNER-PRE
+git -C "$seed_clone" commit -qm "Owner change before the run"
+git -C "$seed_clone" push -q origin HEAD:chromium-159-stable
+echo owner-push > "$CTL/update-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "engine sync fast-forwards to the owner's earlier push before building" grep -q '|owner-push|Owner change before the run|' "$CTL/update-calls"
+check "run with an owner push during the build finishes" test "$(run_state status)" = "done"
+check "engine push rebased onto the owner's commit" test "$(remote_log | head -2 | tr '\n' '|')" = "Target Chromium $VERSION|Owner change pushed during the build|"
+check "owner commit kept (no force push)" git --git-dir="$WORK/engine-remote.git" merge-base --is-ancestor "$(git -C "$CTL/owner-clone" rev-parse HEAD)" chromium-159-stable
+
+fresh
+touch "$CTL/supersede-after-package"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "manual release elsewhere supersedes the run before publish" test "$(run_state status)" = superseded
+check "superseded run never publishes" test "$(count "$CTL/publish-calls")" = 0
+check "superseded run never pushes the engine" bash -c '! git --git-dir="$1" log --format=%s chromium-159-stable | grep -q "^Target Chromium"' _ "$WORK/engine-remote.git"
+poll
+check "poll sees the superseded target as current" grep -q 'no action' "$WORK/poll.out"
+
+echo "== publish gating"
+fresh
+echo refuse > "$CTL/publish-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "publish refusal is urgent" grep -q $'^urgent\tArc Alive autorelease failed at publish' "$WORK/notify.log"
+check "publish refusal reruns the post-build gates" bash -c '! grep -q "postbuild_gates" <<<"$(sed -n "s/^completed_steps=//p" "$1/state")"' _ "$RUN"
+rm -f "$CTL/publish-mode"
+fresh
+chmod -x "$P/gates/20-post.sh"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "non-executable required gate blocks publish" test "$(run_state failed_step)/$(count "$CTL/publish-calls")" = "postbuild_gates/0"
+chmod +x "$P/gates/20-post.sh"
+
+fresh
+echo > "$ARC_ENGINE_REPO/stray-untracked-file"
+echo fail4-until-fixed > "$CTL/update-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "untracked file in the release tree blocks the run" test "$(run_state status)/$(count "$CTL/publish-calls")" = "failed/0"
+rm -f "$ARC_ENGINE_REPO/stray-untracked-file"
+
+echo "== owner tree guard"
+fresh
+ARC_OWNER_ENGINE_REPO="$ARC_ENGINE_REPO" "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "run refuses an owner tree" test "$(run_state failed_step)/$(count "$CTL/update-calls")" = "guard/0"
+check "owner tree refusal is urgent" grep -q $'^urgent\tArc Alive autorelease failed at guard' "$WORK/notify.log"
+
+echo
+echo "$passes passed, $failures failed"
+[[ "$failures" == 0 ]]

@@ -4,29 +4,56 @@ This directory is the autonomous same-milestone Chromium point-release pipeline 
 
 ## Install on Side B
 
-Run from the Side B clone of this repository:
+Run from the Side B clone of this repository, checked out on `main` (publish.sh only publishes from `main`):
 
 ```sh
 autorelease/install-sideb.sh
 ```
 
-The installer creates `~/.arc-autorelease`, copies `config.example.env` to `config.env` only when missing, renders and loads the two launchd jobs, then prints a self-check. Edit `~/.arc-autorelease/config.env` before rerunning the installer if any path differs. Put the long-lived Claude OAuth token in `~/.arc-autorelease/claude-token` with mode 600, either as the raw token or as `CLAUDE_CODE_OAUTH_TOKEN=...`.
+The installer creates `~/.arc-autorelease`, copies `config.example.env` to `config.env` only when missing, renders and loads the two launchd jobs, then prints a self-check. Values in `config.env` are defaults: an environment variable of the same name overrides them. Put the long-lived Claude OAuth token from `claude setup-token` in `~/.arc-autorelease/claude-token` with mode 600, either as the raw token or as `CLAUDE_CODE_OAUTH_TOKEN=...`. It is only exported to the claude invocations.
 
-Do not run the installer on a laptop or the owner build Mac. It loads persistent jobs only when run without `--no-load`.
+Do not run the installer on a laptop or the owner build Mac. It loads persistent jobs only when run without `--no-load`, and it renders plists into `~/Library/LaunchAgents` even with `--no-load`.
+
+Release trees and toolchain:
+
+- Release engine worktree `/Volumes/T9/projects/arc-alive-release`, branch `release-159` with upstream `origin/chromium-159-stable` on `github.com/AdamEXu/arc-alive-engine`. Its ignored `scripts/env.local.sh` points at `/Volumes/T9/chromium-release/src`.
+- Builds use `ARC_DEVELOPER_DIR=/Volumes/T9/Xcode-26.3.app/Contents/Developer`.
+- The owner's live trees `/Volumes/T9/projects/arc-alive` and `/Volumes/T9/chromium/src` are never touched. `run.sh` refuses to start when a configured release tree resolves to, contains or sits inside an owner tree, or when the engine origin is not `github.com/AdamEXu/arc-alive-engine`.
 
 ## Normal operation
 
-`poll.sh` reads Chrome Stable from chromiumdash and the live engine from `https://arc.axu.dev/update/v1/stable.json`. A same-milestone newer point release is recorded in `~/.arc-autorelease/state/pending-target.json`. If the T9 release checkout is present and no run lock is active, the poll launches:
+`poll.sh` reads Chrome Stable from chromiumdash and the live engine from `https://arc.axu.dev/update/v1/stable.json`. A same-milestone newer point release is recorded in `~/.arc-autorelease/state/pending-target.json`. If the T9 release checkout is present, there is enough disk (100 GB free on T9 and 20 GB on the system disk) and no run lock is active, the poll launches `autorelease/run.sh <chromium-version>` in its own process group. The run holds a `caffeinate -i` assertion while it lives.
 
-```sh
-/usr/bin/caffeinate -i autorelease/run.sh <chromium-version>
-```
+A different milestone never builds automatically. It sends one high-priority notification per day. Network failures are quiet until six consecutive failures, then notify at most once per day.
 
-A different milestone never builds automatically. It sends one high-priority notification per day. Network failures are quiet until six consecutive failures, then notify at most once per day. The poll also refreshes the GitHub heartbeat variable at most every 30 minutes and checks Claude authentication once per day.
+Every poll that completes, whatever it decided (T9 absent, run in progress, nothing to do, network down), refreshes the `AUTORELEASE_HEARTBEAT` repository variable at most every 30 minutes, so a four-hour build never looks like a dead machine. A poll that crashes withholds the heartbeat and notifies at most every six hours. Once per day the poll also:
 
-`run.sh` is resumable. Its run directory is `~/.arc-autorelease/state/runs/<chromium-version>/` with `target.json`, `state`, `failure.txt`, `logs/` and `gates/`. The order is pre-build gates, `scripts/update_chromium.sh <version> --official`, packaging, post-build gates, publish, then the engine-branch commit, push and tag. When Chrome supersedes an unfinished older target, the runner adds `--restart` only for that target change; ordinary retries resume the existing engine update state. Gate pass files are deleted before every gate batch and after any fixer-agent attempt, so the agent cannot forge them.
+- runs one tiny unattended `claude -p` call with exactly the fixer's model alias, effort and flags, and notifies `urgent` if it fails (expired token, CLI flag change, model alias change);
+- checks the GitHub `autorelease-watchdog.yml` workflow: re-enables it if disabled, and notifies `high` if it is missing, its last run is older than six hours or its last run failed.
 
-A failed run records `retry_after` two hours later and sends a high-priority notification with the step and log tail. The next poll after that time resumes the same run directory. State is never reset automatically after a failure.
+The poll also notifies `high` when a pending target waits more than 30 minutes for the T9 SSD (repeated every 12 hours), when disk space blocks a build (every 6 hours), when a finished run is still not live after 3 hours, when `run.sh` repeatedly exits before taking its lock, and once whenever Side B switches to battery power.
+
+## Run steps
+
+`run.sh` is resumable. Its run directory is `~/.arc-autorelease/state/runs/<chromium-version>/` with `target.json`, `state`, `failure.txt`, `logs/` and `gates/`. The steps are:
+
+1. `engine_sync`: fetch `origin/chromium-<milestone>-stable`; when the release worktree is clean and no engine update is in progress, fast-forward or rebase onto it so owner pushes are built.
+2. Pre-build gates (`gates/1?-*.sh`). When the release trees hold an unfinished update for a superseded target, these are deferred until after the build.
+3. `scripts/update_chromium.sh <version> --official`, with a 12-hour bound. Exit 1 is retried once. Exit 1, 3 or 4 then starts the Claude fixer (`--model opus`, effort `medium`, then `high`, `--permission-mode bypassPermissions`, `--permission-prompts none`, stdin closed, 4-hour bound) and reruns the update. Each run invocation may use two fixer attempts, each target at most six in total; after that the failure is `urgent`. A stale `arc-alive-build.lock` left by a killed build is removed when no build process is running.
+4. `engine_commit`: commit tracked release-worktree changes as `Target Chromium <version>`, then rerun the pre-build gates against the committed tree. This catches a fixer that left unexported or uncommitted changes.
+5. `package-engine.sh`, then the post-build gates (`gates/[2-9]?-*.sh`). Every gate listed in `gates/REQUIRED` must exist and be executable.
+6. `publish.sh`. Before packaging and before publishing, the run stops as `superseded` (default-priority notification, no publish) if the live stable engine is already at or past the target, for example after a manual release from another checkout.
+7. `engine_push`: fetch, rebase onto `origin/chromium-<milestone>-stable` if the owner pushed meanwhile, and push `HEAD` to it without force, retrying up to three times on a rejected push. A rebase conflict stops the run with a notification and leaves the worktree at its previous commit.
+
+Gate pass files are deleted before every gate batch and after every fixer attempt, so the agent cannot forge them. Gates never run concurrently with the pipeline's own build because the steps are sequential, and the VM gates wait for any other ninja or siso build on the machine.
+
+A failed step records `retry_after` two hours later (30 minutes for low disk) and sends a notification with the step and log tail. The next poll after that time resumes the same run directory. If the T9 SSD disappears during a run, the failure is recorded as a pause that resumes as soon as T9 is mounted again. SIGTERM, SIGINT and SIGHUP stop the child processes and resume on the next poll. If the run is killed outright (`kill -9`, crash, power loss), the next poll finds the dead lock, stops any processes left in the run's process group, clears the lock, notifies and resumes from the last completed step.
+
+## Sleep, reboot and FileVault
+
+The `awake` job keeps `caffeinate -s` running, which prevents system sleep only on AC power. On battery Side B can sleep and the pipeline stalls; the poll notifies once when it sees battery power. Closing a laptop lid without an external display can still force sleep.
+
+Both launchd jobs are LaunchAgents with `RunAtLoad`, so they start again when the user logs in after a reboot. FileVault is on, so after a reboot nothing runs until someone logs in at the FileVault prompt: no polls, no heartbeat, no notifications from Side B. The GitHub `autorelease-watchdog` workflow covers that gap: it alerts when the heartbeat is more than three hours old and when Arc Alive falls behind Chrome Stable.
 
 ## Manual inspection
 
@@ -40,12 +67,10 @@ tail -100 ~/.arc-autorelease/state/runs/<version>/logs/run.log
 
 Dry runs print decisions and commands without writing state, building, publishing, sending notifications or updating the heartbeat.
 
-For local tests, `poll.sh` accepts fake input files through `ARC_RELEASES_JSON_FILE` and `ARC_LIVE_JSON_FILE`. Point `ARC_STATE_DIR` at a temporary directory and set `ARC_SKIP_HEARTBEAT=1` and `ARC_SKIP_TOKEN_CHECK=1`.
+For local tests, `poll.sh` accepts fake input files through `ARC_RELEASES_JSON_FILE` and `ARC_LIVE_JSON_FILE`. `autorelease/tests/orchestrator/test-orchestrator.sh` runs the sandbox suite with a fake engine repo, bare remote, gates, packager, publisher and claude; it never touches launchd or the network.
 
 ## Recovery
 
-Do not delete a run directory unless the target is abandoned. To retry immediately, remove only the `retry_after` line from the run's `state` file or wait for it to expire, then run `autorelease/run.sh <version>`. The engine update script has its own resumable state under the release engine worktree.
+Do not delete a run directory unless the target is abandoned. To retry immediately, remove only the `retry_after` line from the run's `state` file or wait for it to expire, then run `autorelease/run.sh <version>`. The engine update script has its own resumable state under the release engine worktree. To give the fixer a fresh budget, remove the `fixer_attempts` line.
 
-If the fixer agent cannot rebase a patch twice, inspect `logs/fixer-1.log`, `logs/fixer-2.log` and any `fixer-N-failure.md` in the run directory. Fix the release worktree manually, then rerun `autorelease/run.sh <version>`.
-
-The pipeline-owned trees are `/Volumes/T9/projects/arc-alive-release` and `/Volumes/T9/chromium-release/src`. The owner's live trees `/Volumes/T9/projects/arc-alive` and `/Volumes/T9/chromium/src` are never valid pipeline inputs or outputs.
+If the fixer cannot rebase a patch, inspect `logs/fixer-N.log` and any `fixer-N-failure.md` in the run directory. Fix the release worktree manually, commit there, then rerun `autorelease/run.sh <version>`.

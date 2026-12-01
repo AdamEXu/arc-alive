@@ -11,8 +11,10 @@ fi
 ARC_T9="${ARC_T9:-/Volumes/T9}"
 ARC_ENGINE_REPO="${ARC_ENGINE_REPO:-$ARC_T9/projects/arc-alive-release}"
 ARC_CHROMIUM_SRC="${ARC_CHROMIUM_SRC:-$ARC_T9/chromium-release/src}"
+ARC_OWNER_ENGINE_REPO="${ARC_OWNER_ENGINE_REPO:-$ARC_T9/projects/arc-alive}"
+ARC_OWNER_CHROMIUM_SRC="${ARC_OWNER_CHROMIUM_SRC:-$ARC_T9/chromium/src}"
 ARC_DIST_REPO="${ARC_DIST_REPO:-$(cd "$ARC_AUTORELEASE_ROOT/.." && pwd)}"
-ARC_DEVELOPER_DIR="${ARC_DEVELOPER_DIR:-/Applications/Xcode-26.3.app/Contents/Developer}"
+ARC_DEVELOPER_DIR="${ARC_DEVELOPER_DIR:-$ARC_T9/Xcode-26.3.app/Contents/Developer}"
 ARC_STATE_DIR="${ARC_STATE_DIR:-$HOME/.arc-autorelease/state}"
 ARC_NTFY_TOPIC="${ARC_NTFY_TOPIC:-}"
 ARC_RELEASE_KEY_DIR="${ARC_RELEASE_KEY_DIR:-$HOME/.arc-alive-release}"
@@ -24,26 +26,35 @@ TART_HOME="${TART_HOME:-$ARC_T9/tart}"
 ARC_GH_REPO="${ARC_GH_REPO:-AdamEXu/arc-alive}"
 ARC_ENGINE_GH_REPO="${ARC_ENGINE_GH_REPO:-AdamEXu/arc-alive-engine}"
 ARC_CLAUDE="${ARC_CLAUDE:-$HOME/.local/bin/claude}"
+ARC_CLAUDE_TOKEN_FILE="${ARC_CLAUDE_TOKEN_FILE:-$HOME/.arc-autorelease/claude-token}"
+ARC_MIN_T9_FREE_GB="${ARC_MIN_T9_FREE_GB:-100}"
+ARC_MIN_ROOT_FREE_GB="${ARC_MIN_ROOT_FREE_GB:-20}"
+ARC_WATCHDOG_WORKFLOW="${ARC_WATCHDOG_WORKFLOW:-autorelease-watchdog.yml}"
+ARC_LIVE_MANIFEST_URL="${ARC_LIVE_MANIFEST_URL:-https://arc.axu.dev/update/v1/stable.json}"
+ARC_CHROME_RELEASES_URL="${ARC_CHROME_RELEASES_URL:-https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Mac&num=1}"
 
-export ARC_T9 ARC_ENGINE_REPO ARC_CHROMIUM_SRC ARC_DIST_REPO ARC_DEVELOPER_DIR ARC_STATE_DIR
-export ARC_NTFY_TOPIC ARC_RELEASE_KEY_DIR ARC_SIGN_KEYCHAIN ARC_SIGN_KEYCHAIN_PASS_FILE ARC_SIGN_IDENTITY
-export ARC_VM_HOST TART_HOME ARC_GH_REPO ARC_ENGINE_GH_REPO ARC_CLAUDE
+export ARC_T9 ARC_ENGINE_REPO ARC_CHROMIUM_SRC ARC_OWNER_ENGINE_REPO ARC_OWNER_CHROMIUM_SRC ARC_DIST_REPO
+export ARC_DEVELOPER_DIR ARC_STATE_DIR ARC_NTFY_TOPIC ARC_RELEASE_KEY_DIR ARC_SIGN_KEYCHAIN
+export ARC_SIGN_KEYCHAIN_PASS_FILE ARC_SIGN_IDENTITY ARC_VM_HOST TART_HOME ARC_GH_REPO ARC_ENGINE_GH_REPO
+export ARC_CLAUDE ARC_CLAUDE_TOKEN_FILE ARC_LIVE_MANIFEST_URL ARC_CHROME_RELEASES_URL
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"
+export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
 
-if [[ -f "$HOME/.arc-autorelease/claude-token" ]]; then
-  token_mode="$(stat -f %Lp "$HOME/.arc-autorelease/claude-token" 2>/dev/null || echo unknown)"
-  if [[ "$token_mode" == 600 ]]; then
-    if grep -q '^CLAUDE_CODE_OAUTH_TOKEN=' "$HOME/.arc-autorelease/claude-token"; then
-      # shellcheck disable=SC1091
-      source "$HOME/.arc-autorelease/claude-token"
-    else
-      CLAUDE_CODE_OAUTH_TOKEN="$(cat "$HOME/.arc-autorelease/claude-token")"
-    fi
-    export CLAUDE_CODE_OAUTH_TOKEN
-  else
-    echo "warning: $HOME/.arc-autorelease/claude-token is not mode 600; ignoring it" >&2
+arc_load_claude_token() {
+  local file="$ARC_CLAUDE_TOKEN_FILE" mode
+  [[ -f "$file" ]] || return 0
+  mode="$(stat -f %Lp "$file" 2>/dev/null || echo unknown)"
+  if [[ "$mode" != 600 ]]; then
+    echo "warning: $file is not mode 600; ignoring it" >&2
+    return 0
   fi
-fi
+  if grep -q '^CLAUDE_CODE_OAUTH_TOKEN=' "$file"; then
+    CLAUDE_CODE_OAUTH_TOKEN="$(sed -n 's/^CLAUDE_CODE_OAUTH_TOKEN=//p' "$file" | tail -1 | tr -d "\"' \r\n")"
+  else
+    CLAUDE_CODE_OAUTH_TOKEN="$(tr -d " \r\n" < "$file")"
+  fi
+  export CLAUDE_CODE_OAUTH_TOKEN
+}
 
 arc_log() {
   printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
@@ -86,22 +97,23 @@ arc_state_unset() {
   mv "$tmp" "$file"
 }
 
+arc_is_version() {
+  [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+}
+
 arc_version_cmp() {
-  python3 - "$1" "$2" <<'PY'
-import sys
-
-def parts(v):
-    try:
-        p = [int(x) for x in v.split('.')]
-    except ValueError:
-        raise SystemExit(2)
-    if len(p) != 4:
-        raise SystemExit(2)
-    return p
-
-a, b = parts(sys.argv[1]), parts(sys.argv[2])
-print((a > b) - (a < b))
-PY
+  local a="$1" b="$2" i x y
+  arc_is_version "$a" && arc_is_version "$b" || return 2
+  local IFS=.
+  # shellcheck disable=SC2206
+  local pa=($a) pb=($b)
+  for i in 0 1 2 3; do
+    x=$((10#${pa[$i]}))
+    y=$((10#${pb[$i]}))
+    if (( x > y )); then echo 1; return 0; fi
+    if (( x < y )); then echo -1; return 0; fi
+  done
+  echo 0
 }
 
 arc_version_milestone() {
@@ -109,35 +121,70 @@ arc_version_milestone() {
 }
 
 arc_live_engine_info() {
-  python3 - "$1" <<'PY'
-import base64
-import json
-import sys
+  jq -er '
+    (if type == "object" and (.payload | type) == "string" then (.payload | @base64d | fromjson) else . end) as $o
+    | ($o.engines // []) as $engines
+    | if ($engines | length) == 0 then error("no engines") else . end
+    | (($o.release // {}).engine) as $sel
+    | ([$engines[] | select(.serial == $sel)] + $engines)[0] as $e
+    | ($e.name // "" | tostring) as $name
+    | (if ($e.chromium // "") != "" then ($e.chromium | tostring)
+       elif ($name | test("-r")) then ($name | sub("-r[^-]*$"; ""))
+       else error("no chromium version") end) as $chromium
+    | [$chromium, $name, ($e.serial // "" | tostring), (($o.release // {}).id // "" | tostring)] | @tsv
+  ' "$1"
+}
 
-with open(sys.argv[1], encoding='utf-8') as f:
-    outer = json.load(f)
-obj = outer
-if isinstance(outer, dict) and isinstance(outer.get('payload'), str):
-    obj = json.loads(base64.b64decode(outer['payload']).decode('utf-8'))
-engines = obj.get('engines') or []
-if not engines:
-    raise SystemExit(2)
-selected = None
-release_engine = (obj.get('release') or {}).get('engine')
-for engine in engines:
-    if engine.get('serial') == release_engine:
-        selected = engine
-        break
-if selected is None:
-    selected = engines[0]
-name = str(selected.get('name') or '')
-chromium = str(selected.get('chromium') or '')
-if not chromium and '-r' in name:
-    chromium = name.rsplit('-r', 1)[0]
-if not chromium:
-    raise SystemExit(2)
-print('%s\t%s\t%s' % (chromium, name, selected.get('serial') or ''))
-PY
+arc_free_gb() {
+  local kb
+  kb="$(df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+  [[ "$kb" =~ ^[0-9]+$ ]] || return 1
+  echo $((kb / 1048576))
+}
+
+arc_disk_shortage() {
+  local t9_free root_free problems=""
+  if t9_free="$(arc_free_gb "$ARC_T9")"; then
+    (( t9_free >= ARC_MIN_T9_FREE_GB )) || problems="$ARC_T9 has ${t9_free} GB free (needs ${ARC_MIN_T9_FREE_GB} GB)"
+  else
+    problems="could not read free space on $ARC_T9"
+  fi
+  if root_free="$(arc_free_gb /)"; then
+    (( root_free >= ARC_MIN_ROOT_FREE_GB )) || problems="${problems:+$problems; }the Side B system disk has ${root_free} GB free (needs ${ARC_MIN_ROOT_FREE_GB} GB)"
+  else
+    problems="${problems:+$problems; }could not read free space on /"
+  fi
+  [[ -n "$problems" ]] || return 1
+  printf '%s\n' "$problems"
+}
+
+arc_real_path() {
+  (cd "$1" 2>/dev/null && pwd -P)
+}
+
+arc_check_owned_trees() {
+  local engine chromium owner_engine owner_chromium
+  engine="$(arc_real_path "$ARC_ENGINE_REPO")" || { echo "release engine worktree missing: $ARC_ENGINE_REPO"; return 1; }
+  chromium="$(arc_real_path "$ARC_CHROMIUM_SRC")" || { echo "release Chromium checkout missing: $ARC_CHROMIUM_SRC"; return 1; }
+  owner_engine="$(arc_real_path "$ARC_OWNER_ENGINE_REPO" || printf '%s' "$ARC_OWNER_ENGINE_REPO")"
+  owner_chromium="$(arc_real_path "$ARC_OWNER_CHROMIUM_SRC" || printf '%s' "$ARC_OWNER_CHROMIUM_SRC")"
+  case "$engine/" in
+    "$owner_engine/"*) echo "ARC_ENGINE_REPO $engine is the owner's live engine tree"; return 1 ;;
+  esac
+  case "$chromium/" in
+    "$owner_chromium/"*) echo "ARC_CHROMIUM_SRC $chromium is the owner's live Chromium tree"; return 1 ;;
+  esac
+  case "$owner_engine/" in
+    "$engine/"*) echo "ARC_ENGINE_REPO $engine contains the owner's live engine tree"; return 1 ;;
+  esac
+  case "$owner_chromium/" in
+    "$chromium/"*) echo "ARC_CHROMIUM_SRC $chromium contains the owner's live Chromium tree"; return 1 ;;
+  esac
+  if [[ -f "$engine/scripts/env.local.sh" ]] && grep -qE "$owner_chromium([^/[:alnum:]_-]|$)" "$engine/scripts/env.local.sh"; then
+    echo "$engine/scripts/env.local.sh points at the owner's live Chromium tree"
+    return 1
+  fi
+  return 0
 }
 
 arc_lock_status() {
@@ -172,7 +219,7 @@ arc_lock_status() {
 
 arc_lock_cleanup_stale() {
   local lockdir="$1"
-  rm -f "$lockdir/pid"
+  rm -f "$lockdir/pid" "$lockdir/pgid" "$lockdir/version"
   rmdir "$lockdir" 2>/dev/null || return 1
 }
 
@@ -199,13 +246,53 @@ arc_lock_release() {
   [[ -d "$lockdir" ]] || return 0
   pid="$(cat "$lockdir/pid" 2>/dev/null || true)"
   if [[ "$pid" == "$$" ]]; then
-    rm -f "$lockdir/pid"
+    rm -f "$lockdir/pid" "$lockdir/pgid" "$lockdir/version"
     rmdir "$lockdir" 2>/dev/null || true
+  fi
+}
+
+arc_group_members() {
+  ps -ax -o pid=,pgid=,args= 2>/dev/null | awk -v g="$1" '$2 == g { print }'
+}
+
+arc_reap_process_group() {
+  local pgid="$1" members waited=0
+  [[ "$pgid" =~ ^[0-9]+$ ]] && (( pgid > 1 )) || return 0
+  members="$(arc_group_members "$pgid")"
+  [[ -n "$members" ]] || return 0
+  case "$members" in
+    *"$ARC_AUTORELEASE_ROOT"*|*"$ARC_ENGINE_REPO"*|*"$ARC_CHROMIUM_SRC"*|*"$ARC_STATE_DIR"*) ;;
+    *) return 0 ;;
+  esac
+  printf 'stopping processes left by the interrupted run (process group %s):\n%s\n' "$pgid" "$members"
+  kill -TERM -- "-$pgid" 2>/dev/null || true
+  while [[ -n "$(arc_group_members "$pgid")" ]] && (( waited < 30 )); do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if [[ -n "$(arc_group_members "$pgid")" ]]; then
+    kill -KILL -- "-$pgid" 2>/dev/null || true
   fi
 }
 
 arc_notify() {
   "$ARC_AUTORELEASE_ROOT/notify.sh" "$@" || true
+}
+
+arc_notify_throttled() {
+  local key="$1" interval="$2" level="$3" title="$4" message="$5" file now last
+  file="$ARC_STATE_DIR/notified-$key"
+  now="$(date +%s)"
+  last="$(cat "$file" 2>/dev/null || echo 0)"
+  [[ "$last" =~ ^[0-9]+$ ]] || last=0
+  (( now - last >= interval )) || return 0
+  arc_notify "$level" "$title" "$message"
+  mkdir -p "$ARC_STATE_DIR"
+  printf '%s\n' "$now" > "$file"
+}
+
+arc_clear_throttle() {
+  rm -f "$ARC_STATE_DIR/notified-$1"
 }
 
 arc_send_heartbeat() {
@@ -233,19 +320,53 @@ arc_tail_log() {
   fi
 }
 
-arc_run_with_timeout() {
-  local seconds="$1"
-  shift
-  python3 - "$seconds" "$@" <<'PY'
-import subprocess
-import sys
+arc_descendants() {
+  local child
+  for child in $(pgrep -P "$1" 2>/dev/null || true); do
+    arc_descendants "$child"
+    echo "$child"
+  done
+}
 
-timeout = float(sys.argv[1])
-command = sys.argv[2:]
-try:
-    result = subprocess.run(command, timeout=timeout)
-    raise SystemExit(result.returncode)
-except subprocess.TimeoutExpired:
-    raise SystemExit(124)
-PY
+arc_kill_tree() {
+  local root="$1" pids
+  pids="$(arc_descendants "$root") $root"
+  # shellcheck disable=SC2086
+  kill -TERM $pids 2>/dev/null || true
+  sleep 5
+  pids="$(arc_descendants "$root") $root"
+  # shellcheck disable=SC2086
+  kill -KILL $pids 2>/dev/null || true
+}
+
+arc_run_with_timeout() {
+  local seconds="$1" cmd_pid watcher_pid status marker
+  shift
+  marker="$(mktemp "${TMPDIR:-/tmp}/arc-timeout.XXXXXX")"
+  rm -f "$marker"
+  "$@" < /dev/null &
+  cmd_pid=$!
+  (
+    trap 'exit 0' TERM
+    waited=0
+    while (( waited < seconds )); do
+      sleep 1 &
+      wait $! || exit 0
+      waited=$((waited + 1))
+      kill -0 "$cmd_pid" 2>/dev/null || exit 0
+    done
+    : > "$marker"
+    arc_kill_tree "$cmd_pid"
+  ) &
+  watcher_pid=$!
+  status=0
+  wait "$cmd_pid" || status=$?
+  kill -TERM "$watcher_pid" 2>/dev/null || true
+  wait "$watcher_pid" 2>/dev/null || true
+  if [[ -e "$marker" ]]; then
+    rm -f "$marker"
+    echo "timed out after $seconds seconds: $1" >&2
+    return 124
+  fi
+  return "$status"
 }

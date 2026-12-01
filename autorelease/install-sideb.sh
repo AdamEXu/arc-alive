@@ -3,6 +3,9 @@ set -euo pipefail
 # shellcheck source=lib/common.sh
 # shellcheck disable=SC1091
 source "$(cd "$(dirname "$0")" && pwd)/lib/common.sh"
+# shellcheck source=lib/claude.sh
+# shellcheck disable=SC1091
+source "$ARC_AUTORELEASE_ROOT/lib/claude.sh"
 
 usage() {
   echo "usage: $0 [--no-load] [--no-ntfy]" >&2
@@ -35,7 +38,7 @@ if [[ ! -f "$config_file" ]]; then
 import sys
 path, repo = sys.argv[1:3]
 text = open(path, encoding='utf-8').read()
-lines = [('ARC_DIST_REPO=' + repo) if line.startswith('ARC_DIST_REPO=') else line for line in text.splitlines()]
+lines = [('ARC_DIST_REPO="${ARC_DIST_REPO:-' + repo + '}"') if line.startswith('ARC_DIST_REPO=') else line for line in text.splitlines()]
 open(path, 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
 PY
   echo "created $config_file"
@@ -146,8 +149,40 @@ check_file "signing keychain" "$ARC_SIGN_KEYCHAIN"
 check_file "signing keychain password file" "$ARC_SIGN_KEYCHAIN_PASS_FILE"
 check_file "Xcode 26.3 developer dir" "$ARC_DEVELOPER_DIR"
 check_git_tree "distribution repository" "$ARC_DIST_REPO"
+if [[ "$(git -C "$ARC_DIST_REPO" symbolic-ref --short HEAD 2>/dev/null || true)" == main ]]; then
+  report PASS "distribution repository on main"
+else
+  report FAIL "distribution repository on main" "publish.sh only publishes from main"
+fi
 check_git_tree "release engine worktree" "$ARC_ENGINE_REPO"
 check_git_tree "release Chromium checkout" "$ARC_CHROMIUM_SRC"
+if owned_problem="$(arc_check_owned_trees)"; then
+  report PASS "release trees are not the owner's live trees"
+else
+  report FAIL "release trees are not the owner's live trees" "$owned_problem"
+fi
+engine_upstream="$(git -C "$ARC_ENGINE_REPO" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
+if [[ "$engine_upstream" =~ ^origin/chromium-[0-9]+-stable$ ]]; then
+  report PASS "release engine upstream ($engine_upstream)"
+else
+  report FAIL "release engine upstream" "expected origin/chromium-<milestone>-stable, got ${engine_upstream:-none}"
+fi
+engine_origin="$(git -C "$ARC_ENGINE_REPO" remote get-url origin 2>/dev/null || true)"
+if [[ "$engine_origin" == *"github.com"[/:]"$ARC_ENGINE_GH_REPO"* ]]; then
+  report PASS "release engine origin"
+else
+  report FAIL "release engine origin" "origin is ${engine_origin:-unset}, expected github.com/$ARC_ENGINE_GH_REPO"
+fi
+if shortage="$(arc_disk_shortage)"; then
+  report FAIL "free disk space" "$shortage"
+else
+  report PASS "free disk space"
+fi
+if pmset -g ps 2>/dev/null | head -1 | grep -q 'AC Power'; then
+  report PASS "on AC power"
+else
+  report FAIL "on AC power" "caffeinate -s only prevents sleep on AC power"
+fi
 if [[ -d "$ARC_ENGINE_REPO" ]] && git -C "$ARC_ENGINE_REPO" var GIT_COMMITTER_IDENT >/dev/null 2>&1; then
   report PASS "engine git committer identity"
 else
@@ -158,19 +193,25 @@ check_exec "tart" /opt/homebrew/bin/tart
 check_exec "claude" "$ARC_CLAUDE"
 if command -v python3 >/dev/null 2>&1; then report PASS "python3"; else report FAIL "python3" "not on PATH"; fi
 
-if gh auth status >/dev/null 2>&1; then
+if arc_run_with_timeout 30 gh auth status >/dev/null 2>&1; then
   report PASS "gh authentication"
 else
   report FAIL "gh authentication" "gh auth status failed"
 fi
+watchdog_state="$(arc_run_with_timeout 30 gh api "repos/$ARC_GH_REPO/actions/workflows/$ARC_WATCHDOG_WORKFLOW" --jq .state 2>/dev/null || true)"
+if [[ "$watchdog_state" == active ]]; then
+  report PASS "GitHub watchdog workflow active"
+else
+  report FAIL "GitHub watchdog workflow active" "state is ${watchdog_state:-unknown}"
+fi
 
 claude_status="$(mktemp "${TMPDIR:-/tmp}/arc-claude-status.XXXXXX")"
-if [[ -x "$ARC_CLAUDE" ]] && "$ARC_CLAUDE" auth status > "$claude_status" 2>&1 && jq -e '.loggedIn == true' "$claude_status" >/dev/null 2>&1; then
-  report PASS "claude authentication"
+if arc_claude_health_check "$claude_status"; then
+  report PASS "unattended claude call ($ARC_CLAUDE_MODEL, fixer flags)"
 else
-  report FAIL "claude authentication" "claude auth status did not report loggedIn true"
+  report FAIL "unattended claude call" "$(arc_tail_log "$claude_status" 3)"
 fi
-rm -f "$claude_status"
+rm -f "$claude_status" "$claude_status.err"
 
 if [[ -w "$ARC_STATE_DIR" ]]; then
   report PASS "state directory writable"
