@@ -5,21 +5,22 @@ set -euo pipefail
 gate_init "$@"
 
 main() {
-  local remote="/Volumes/Work/arc-alive-autorelease-gate" status
+  local status local_log
   wait_for_no_build 7200
-  ensure_vm_running
-  trap stop_vm_if_started EXIT
   prepare_engine_test_stage
+  trap vm_cleanup_clone EXIT
+  vm_start_clone
   sync_engine_test_stage_vm
   set +e
-  vm_ssh "security unlock-keychain -p admin login.keychain >/dev/null 2>&1; cd '$remote' && env HOST_TIMEOUT=180 tests/stock_profile/run.sh < /dev/null"
+  run_bounded 1800 vm_ssh "security unlock-keychain -p admin login.keychain >/dev/null 2>&1; cd '$VM_REMOTE_STAGE' && env HOST_TIMEOUT=180 tests/stock_profile/run.sh < /dev/null"
   status=$?
   set -e
-  mkdir -p "$GATE_LOG_DIR/$GATE_NAME-vm"
-  rsync -a -e "ssh -F '$(vm_ssh_config)' -o BatchMode=yes" \
-    "$ARC_VM_HOST:$remote/out/host/run.log" "$GATE_LOG_DIR/$GATE_NAME-vm/stock-profile-run.log" >/dev/null 2>&1 || true
-  [ "$status" -eq 0 ] || die "stock profile Safe Storage test failed in $ARC_VM_HOST with status $status"
-  echo "Safe Storage protected values were readable in $ARC_VM_HOST"
+  local_log="$GATE_LOG_DIR/$GATE_NAME-vm/stock-profile-run.log"
+  fetch_vm_log "$VM_REMOTE_STAGE/out/stock-profile/run.log" "$local_log" || die "could not copy the stock profile host log back from the VM"
+  [ "$status" -eq 0 ] || die "stock profile Safe Storage test failed in the VM with status $status"
+  grep -q "CHECK ok" "$local_log" || die "stock profile host log has no passing checks"
+  ! grep -q "CHECK FAIL" "$local_log" || die "stock profile host log has a failed check: $(grep -m1 'CHECK FAIL' "$local_log")"
+  echo "Safe Storage protected values were readable in a clone of $ARC_VM_BASE"
 }
 
 gate_finish main build

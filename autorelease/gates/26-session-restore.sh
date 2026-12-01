@@ -6,11 +6,11 @@ gate_init "$@"
 
 main() {
   wait_for_no_build 7200
-  ensure_vm_running
-  trap stop_vm_if_started EXIT
   prepare_engine_test_stage
+  trap vm_cleanup_clone EXIT
+  vm_start_clone
   run_vm_host_group restore_load
-  echo "restored contents load, commit and become ready to display in $ARC_VM_HOST"
+  echo "a restored contents started loading, committed, ran script and became ready to display in a clone of $ARC_VM_BASE"
 }
 
 gate_finish main build

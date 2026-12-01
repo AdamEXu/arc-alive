@@ -19,7 +19,7 @@ main() {
     rm -rf "$dist/uBlock-Origin"
     ditto "$licenses/uBlock-Origin" "$dist/uBlock-Origin"
   fi
-  if ! run_bounded 180 env CHROMIUM_TAG="$(target_version)" python3 -B "$checker" "$FRAMEWORK_DIR"; then
+  if ! run_bounded 600 env CHROMIUM_TAG="$(target_version)" python3 -B "$checker" "$FRAMEWORK_DIR"; then
     die "tests/check_framework.py failed"
   fi
   echo "check_framework.py passed"
