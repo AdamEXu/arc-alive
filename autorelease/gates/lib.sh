@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 GATES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AUTORELEASE_DIR="$(cd "$GATES_DIR/.." && pwd)"
 
@@ -147,7 +148,7 @@ framework_tree_hash() {
 }
 
 vm_ssh_config() {
-  local config="$ARC_ENGINE_REPO/.local/vm/ssh_config"
+  local config="${ARC_VM_SSH_CONFIG:-$ARC_ENGINE_REPO/.local/vm/ssh_config}"
   [ -f "$config" ] || die "VM ssh config missing: $config"
   printf '%s\n' "$config"
 }
@@ -224,7 +225,9 @@ prepare_engine_test_stage() {
   gate_unpack_engine
   ENGINE_TEST_STAGE="$GATE_STATE_DIR/engine-test-stage"
   local marker="$ENGINE_TEST_STAGE/.test-stage-id"
-  local stage_id="$BUILD_ID:$(git -C "$ARC_ENGINE_REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
+  local stage_id engine_head
+  engine_head="$(git -C "$ARC_ENGINE_REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
+  stage_id="v2:$BUILD_ID:$engine_head"
   if [ -f "$marker" ] && [ "$(cat "$marker")" = "$stage_id" ] && [ -x "$ENGINE_TEST_STAGE/out/host/ArcAliveTestHost.app/Contents/MacOS/ArcAliveTestHost" ]; then
     return 0
   fi
@@ -233,7 +236,10 @@ prepare_engine_test_stage() {
   rsync -a --exclude results/ "$ARC_ENGINE_REPO/tests/host/" "$ENGINE_TEST_STAGE.tmp/tests/host/" || die "could not copy engine host tests"
   rsync -a "$ARC_ENGINE_REPO/tests/stock_profile/" "$ENGINE_TEST_STAGE.tmp/tests/stock_profile/" || die "could not copy engine stock profile tests"
   cp "$ARC_ENGINE_REPO/tools/make_stock_profile.py" "$ENGINE_TEST_STAGE.tmp/tools/" || die "could not copy make_stock_profile.py"
-  cp -R "$ARC_ENGINE_REPO/engine/api" "$ENGINE_TEST_STAGE.tmp/engine/" || die "could not copy engine API headers"
+  rsync -a "$ARC_ENGINE_REPO/engine/" "$ENGINE_TEST_STAGE.tmp/engine/" || die "could not copy engine API headers and source"
+  rsync -a "$ARC_ENGINE_REPO/chromium-patches/" "$ENGINE_TEST_STAGE.tmp/chromium-patches/" || die "could not copy chromium patches"
+  mkdir -p "$ENGINE_TEST_STAGE.tmp/build"
+  cp "$ARC_CHROMIUM_SRC/out/OfficialPGO/args.gn" "$ENGINE_TEST_STAGE.tmp/build/args.gn" || die "could not copy official build args"
   mkdir -p "$ENGINE_TEST_STAGE.tmp/out/host/ArcAliveTestHost.app/Contents/MacOS" "$ENGINE_TEST_STAGE.tmp/out/host/ArcAliveTestHost.app/Contents/Frameworks"
   cp "$ENGINE_TEST_STAGE.tmp/tests/host/Info.plist" "$ENGINE_TEST_STAGE.tmp/out/host/ArcAliveTestHost.app/Contents/Info.plist"
   if ! DEVELOPER_DIR="${ARC_DEVELOPER_DIR:-}" xcrun clang -fobjc-arc -fmodules -Wall -Werror -mmacosx-version-min=13.0 \

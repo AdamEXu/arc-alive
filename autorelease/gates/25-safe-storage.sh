@@ -12,7 +12,7 @@ main() {
   prepare_engine_test_stage
   sync_engine_test_stage_vm
   set +e
-  vm_ssh "cd '$remote' && env HOST_TIMEOUT=180 tests/stock_profile/run.sh < /dev/null"
+  vm_ssh "security unlock-keychain -p admin login.keychain >/dev/null 2>&1; cd '$remote' && env HOST_TIMEOUT=180 tests/stock_profile/run.sh < /dev/null"
   status=$?
   set -e
   mkdir -p "$GATE_LOG_DIR/$GATE_NAME-vm"
