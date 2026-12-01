@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CHROMIUMDASH_URL=${CHROMIUMDASH_URL:-'https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Mac&num=1'}
+CHROMIUMDASH_URL=${CHROMIUMDASH_URL:-'https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Mac&num=20'}
 LIVE_MANIFEST_URL=${LIVE_MANIFEST_URL:-'https://arc.axu.dev/update/v1/stable.json'}
 STATE_DIR=${STATE_DIR:-${TMPDIR:-/tmp}/arc-alive-watchdog-state}
 FIXTURE_MODE=${FIXTURE_MODE:-0}
@@ -11,6 +11,7 @@ FIXTURE_LIVE_MANIFEST=${FIXTURE_LIVE_MANIFEST:-}
 DRY_RUN=${DRY_RUN:-0}
 NTFY_TOPIC=${NTFY_TOPIC:-}
 AUTORELEASE_HEARTBEAT=${AUTORELEASE_HEARTBEAT:-}
+LAST_COMMIT_TIME=${LAST_COMMIT_TIME:-}
 NOW=${NOW:-$(date +%s)}
 
 send_failures=0
@@ -74,6 +75,7 @@ send_alert() {
   if [[ -f $file ]]; then
     last=$(cat "$file")
     is_integer "$last" || last=0
+    (( last <= NOW )) || last=0
   fi
   if (( last > 0 && NOW - last < interval )); then
     printf 'suppressed alert key=%s priority=%s title=%s\n' "$key" "$priority" "$title"
@@ -127,30 +129,36 @@ record_fetch_failure() {
 
 parse_chromiumdash() {
   jq -er '
-    .[0] as $r
-    | if (($r.version | type) == "string" and ($r.milestone | type) == "number" and ($r.time | type) == "number") then
-        [$r.version, ($r.milestone | floor | tostring), ($r.time | floor | tostring)] | @tsv
-      else
-        error("invalid chromiumdash release")
-      end
+    [ .[]
+      | select((.version | type) == "string" and (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$"))
+               and (.milestone | type) == "number" and (.time | type) == "number") ]
+    | if length == 0 then error("no valid chromiumdash release") else . end
+    | max_by(.version | split(".") | map(tonumber))
+    | [.version, (.milestone | floor | tostring), (.time | floor | tostring)] | @tsv
   ' "$1"
 }
 
 parse_live_manifest() {
   jq -er '
-    def current_engine:
-      . as $p
-      | ([ $p.engines[] | select(.serial == $p.release.engine) ][0] // $p.engines[0]);
+    def vkey: split(".") | map(tonumber);
+    def valid_engine: (.chromium | type) == "string" and (.chromium | test("^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$")) and (.serial | type) == "number";
     .payload
     | @base64d
     | fromjson
-    | current_engine
-    | if ((.name | type) == "string" and (.serial | type) == "number") then
-        (.name | sub("-r[0-9]+$"; "")) as $chromium
-        | [$chromium, ($chromium | split(".")[0])] | @tsv
+    | . as $p
+    | ($p.holds // []) as $holds
+    | ($p.release.rollout_percent // 0) as $rollout
+    | [ $p.engines[] | select(.serial == $p.release.engine) ][0] as $current
+    | if ($current == null or ($current | valid_engine | not)) then error("release engine missing from engines") else . end
+    | if ($rollout >= 100 and ($holds | index($current.serial) | not)) then
+        [$current.chromium, "full"]
       else
-        error("invalid live engine")
+        ([ $p.engines[] | select(valid_engine and .serial != $current.serial and (.serial as $s | $holds | index($s) | not)) ]
+          | max_by(.chromium | vkey)) as $fallback
+        | if $fallback == null then error("no fully shipped engine") else . end
+        | [$fallback.chromium, "partial \($current.chromium) at \($rollout)%" + (if ($holds | index($current.serial)) then " (held)" else "" end)]
       end
+    | @tsv
   ' "$1"
 }
 
@@ -173,38 +181,58 @@ version_lt() {
   return 1
 }
 
+first_seen() {
+  local file seen
+  file=$STATE_DIR/seen-$1
+  seen=
+  if [[ -f $file ]]; then
+    seen=$(cat "$file")
+  fi
+  if ! is_integer "$seen" || (( seen > NOW )); then
+    seen=$NOW
+    printf '%s\n' "$seen" > "$file"
+  fi
+  printf '%s\n' "$seen"
+}
+
 check_versions() {
-  local chrome_version=$1 chrome_milestone=$2 chrome_time=$3 live_version=$4
-  local live_milestone age_ms age_hours priority interval title body
+  local chrome_version=$1 chrome_milestone=$2 chrome_time=$3 live_version=$4 live_status=$5
+  local live_milestone released seen age age_hours priority interval title body note
   live_milestone=${live_version%%.*}
+  released=$((chrome_time / 1000))
+  seen=$(first_seen "$chrome_version")
+  (( seen < released )) && released=$seen
+  age=$((NOW - released))
+  (( age < 0 )) && age=0
+  age_hours=$((age / 3600))
+  note=
+  if [[ $live_status != full ]]; then
+    note=" The newest release is not fully shipped: $live_status."
+  fi
   if (( chrome_milestone > live_milestone )); then
     title="Chrome milestone $chrome_milestone is out; Arc needs a manual milestone update"
-    body="Chrome Stable is milestone $chrome_milestone at $chrome_version, while Arc Alive is on $live_version."
-    send_alert milestone high "$title" "$body" 86400
+    body="Chrome Stable is milestone $chrome_milestone at $chrome_version (${age_hours}h), while Arc Alive is on $live_version.$note"
+    send_alert "milestone-$chrome_milestone" high "$title" "$body" 86400
     return 0
   fi
-  if (( chrome_milestone == live_milestone )) && version_lt "$live_version" "$chrome_version"; then
-    age_ms=$((NOW * 1000 - chrome_time))
-    age_hours=$((age_ms / 3600000))
-    if (( age_ms > 43200000 )); then
-      priority=high
-      interval=21600
-      if (( age_ms > 172800000 )); then
-        priority=urgent
-        interval=7200
-      fi
-      title="Arc Alive behind Chrome Stable: live $live_version, stable $chrome_version, for ${age_hours}h"
-      body="Chrome Stable $chrome_version has been available for ${age_hours}h, while Arc Alive is on $live_version."
-      send_alert behind "$priority" "$title" "$body" "$interval"
+  if (( chrome_milestone == live_milestone )) && version_lt "$live_version" "$chrome_version" && (( age > 43200 )); then
+    priority=high
+    interval=21600
+    if (( age > 172800 )); then
+      priority=urgent
+      interval=7200
     fi
+    title="Arc Alive behind Chrome Stable: live $live_version, stable $chrome_version, for ${age_hours}h"
+    body="Chrome Stable $chrome_version has been available for ${age_hours}h, while Arc Alive is on $live_version.$note"
+    send_alert "behind-$chrome_version-$priority" "$priority" "$title" "$body" "$interval"
   fi
 }
 
 check_heartbeat() {
   local age age_hours title body
-  if [[ -z $AUTORELEASE_HEARTBEAT ]] || ! is_integer "$AUTORELEASE_HEARTBEAT"; then
-    title='Side B autorelease has not checked in: no heartbeat recorded'
-    body='The AUTORELEASE_HEARTBEAT repository variable is missing or invalid.'
+  if [[ -z $AUTORELEASE_HEARTBEAT ]] || ! is_integer "$AUTORELEASE_HEARTBEAT" || (( AUTORELEASE_HEARTBEAT > NOW + 3600 )); then
+    title='Side B autorelease has not checked in: no valid heartbeat recorded'
+    body="The AUTORELEASE_HEARTBEAT repository variable is missing, invalid or in the future (${AUTORELEASE_HEARTBEAT:-empty})."
     send_alert heartbeat high "$title" "$body" 21600
     return 0
   fi
@@ -217,10 +245,21 @@ check_heartbeat() {
   fi
 }
 
+check_schedule_keepalive() {
+  local age days
+  is_integer "$LAST_COMMIT_TIME" || return 0
+  age=$((NOW - LAST_COMMIT_TIME))
+  if (( age > 50 * 86400 )); then
+    days=$((age / 86400))
+    send_alert schedule-keepalive high "Arc Alive watchdog schedule will be disabled soon" \
+      "The default branch has had no commit for ${days} days. GitHub disables scheduled workflows in public repositories after 60 days without activity, which would silently stop this watchdog. Push a commit to main." 86400
+  fi
+}
+
 main() {
   local chrome_file live_file chrome_line live_line
   local chrome_version chrome_milestone chrome_time
-  local live_version live_milestone
+  local live_version live_status
   local chrome_ready=0 live_ready=0
 
   mkdir -p "$STATE_DIR"
@@ -237,7 +276,7 @@ main() {
 
   if fetch_source chromiumdash "$CHROMIUMDASH_URL" "$FIXTURE_CHROMIUMDASH" "$chrome_file"; then
     if chrome_line=$(parse_chromiumdash "$chrome_file"); then
-      read -r chrome_version chrome_milestone chrome_time <<< "$chrome_line"
+      IFS=$'\t' read -r chrome_version chrome_milestone chrome_time <<< "$chrome_line"
       if valid_version "$chrome_version" && is_integer "$chrome_milestone" && is_integer "$chrome_time"; then
         chrome_ready=1
         record_fetch_success chromiumdash
@@ -253,8 +292,8 @@ main() {
 
   if fetch_source manifest "$LIVE_MANIFEST_URL" "$FIXTURE_LIVE_MANIFEST" "$live_file"; then
     if live_line=$(parse_live_manifest "$live_file"); then
-      read -r live_version live_milestone <<< "$live_line"
-      if valid_version "$live_version" && is_integer "$live_milestone"; then
+      IFS=$'\t' read -r live_version live_status <<< "$live_line"
+      if valid_version "$live_version" && [[ -n $live_status ]]; then
         live_ready=1
         record_fetch_success manifest
       else
@@ -270,9 +309,10 @@ main() {
   rm -f "$chrome_file" "$live_file"
 
   if (( chrome_ready == 1 && live_ready == 1 )); then
-    check_versions "$chrome_version" "$chrome_milestone" "$chrome_time" "$live_version"
+    check_versions "$chrome_version" "$chrome_milestone" "$chrome_time" "$live_version" "$live_status"
   fi
   check_heartbeat
+  check_schedule_keepalive
 
   if (( send_failures > 0 )); then
     exit 1

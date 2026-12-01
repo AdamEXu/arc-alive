@@ -14,6 +14,7 @@ concurrency:
 jobs:
   watchdog:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -27,11 +28,11 @@ jobs:
           restore-keys: watchdog-state-
 
       - name: Run watchdog
+        run: LAST_COMMIT_TIME="$(git log -1 --format=%ct)" ./autorelease/watchdog/check.sh
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           AUTORELEASE_HEARTBEAT: ${{ vars.AUTORELEASE_HEARTBEAT }}
           STATE_DIR: ${{ runner.temp }}/watchdog-state
-        run: ./autorelease/watchdog/check.sh
 
       - name: Save watchdog state
         if: always()
