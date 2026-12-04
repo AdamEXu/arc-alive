@@ -53,7 +53,7 @@ A failed step records `retry_after` two hours later (30 minutes for low disk) an
 
 The `awake` job keeps `caffeinate -s` running, which prevents system sleep only on AC power. On battery Side B can sleep and the pipeline stalls; the poll notifies once when it sees battery power. Closing a laptop lid without an external display can still force sleep.
 
-Both launchd jobs are LaunchAgents with `RunAtLoad`, so they start again when the user logs in after a reboot. FileVault is on, so after a reboot nothing runs until someone logs in at the FileVault prompt: no polls, no heartbeat, no notifications from Side B. The GitHub `autorelease-watchdog` workflow covers that gap: it alerts when the heartbeat is more than three hours old and when Arc Alive falls behind Chrome Stable.
+Both launchd jobs are LaunchAgents with `RunAtLoad`, so they start again when the user logs in after a reboot. FileVault is on, so after a reboot nothing runs until someone logs in at the FileVault prompt: no polls, no heartbeat, no notifications from Side B. The GitHub `autorelease-watchdog` workflow covers that gap: it alerts when the heartbeat is more than three hours old and when Arc Alive falls behind Chrome Stable. A same-milestone lag alerts `high` after 12 hours and `urgent` after 48; a new milestone alerts `high` daily and `urgent` every two hours once it is 48 hours old. It posts to the `NTFY_TOPIC` repository secret, which must be the same topic as Side B's `ARC_NTFY_TOPIC`, and a final `if: failure()` step sends an `urgent` alert when the watchdog job itself fails.
 
 ## Manual inspection
 
