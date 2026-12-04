@@ -273,7 +273,7 @@ check_exec "tart" /opt/homebrew/bin/tart
 check_exec "claude" "$ARC_CLAUDE"
 if command -v python3 >/dev/null 2>&1; then report PASS "python3"; else report FAIL "python3" "not on PATH"; fi
 
-if arc_run_with_timeout 30 gh auth status >/dev/null 2>&1; then
+if arc_run_with_timeout 30 gh auth status --active --hostname github.com >/dev/null 2>&1; then
   report PASS "gh authentication"
 else
   report FAIL "gh authentication" "gh auth status failed"
