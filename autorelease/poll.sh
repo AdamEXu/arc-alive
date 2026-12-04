@@ -244,6 +244,74 @@ recover_stale_lock() {
     "The run for Chromium ${run_version:-unknown} stopped without releasing its lock (crash, kill or reboot). Side B cleared the lock and resumes it from its last completed step." || true
 }
 
+launch_run() {
+  local version="$1" live="$2" dir="$ARC_STATE_DIR/runs/$1" launched_at started_at launch_failures
+  mkdir -p "$dir/logs"
+  launched_at="$(read_epoch_file "$dir/launched-at")"
+  started_at="$(arc_state_get "$dir/state" started_at)"
+  [[ "$started_at" =~ ^[0-9]+$ ]] || started_at=0
+  launch_failures="$(read_epoch_file "$dir/launch-failures")"
+  if (( launched_at > 0 && started_at < launched_at )); then
+    launch_failures=$((launch_failures + 1))
+    if (( launch_failures >= 2 )); then
+      arc_notify_throttled launch-failure 21600 high "Arc Alive autorelease run does not start" \
+        "run.sh for Chromium $version exited before taking its lock $launch_failures times in a row. Last launch log lines: $(arc_tail_log "$dir/logs/launch.log" 8)" || true
+    fi
+  else
+    launch_failures=0
+  fi
+  printf '%s\n' "$launch_failures" > "$dir/launch-failures"
+  now_epoch > "$dir/launched-at"
+  write_last_check "launching run" "$version" "$live"
+  set -m
+  nohup "$ARC_AUTORELEASE_ROOT/run.sh" "$version" >> "$dir/logs/launch.log" 2>&1 < /dev/null &
+  set +m
+  decision "launched run for Chromium $version (pid $!)"
+}
+
+resume_unpushed_engine() {
+  local state dir version steps status retry_after now lock_status
+  for state in "$ARC_STATE_DIR"/runs/*/state; do
+    [[ -f "$state" ]] || continue
+    dir="$(dirname "$state")"
+    version="$(basename "$dir")"
+    arc_is_version "$version" || continue
+    steps=" $(arc_state_get "$state" completed_steps) "
+    [[ "$steps" == *" publish "* && "$steps" != *" engine_push "* ]] || continue
+    status="$(arc_state_get "$state" status)"
+    [[ "$status" == failed || "$status" == in_progress ]] || continue
+    lock_status=0
+    arc_lock_status "$ARC_STATE_DIR/run.lock" "run.sh" || lock_status=$?
+    if [[ "$lock_status" -eq 0 ]]; then
+      write_last_check "run already active" "$version" "$live_version"
+      decision "run already active; the published run for $version has not pushed its engine commits yet"
+      exit 0
+    fi
+    now="$(now_epoch)"
+    retry_after="$(arc_state_get "$state" retry_after)"
+    [[ "$retry_after" =~ ^[0-9]+$ ]] || retry_after=0
+    if [[ "$status" == failed ]] && (( retry_after > now )); then
+      decision "published run for $version waits $((retry_after - now)) more seconds before retrying its engine push"
+      continue
+    fi
+    if [[ ! -d "$ARC_ENGINE_REPO/.git" && ! -f "$ARC_ENGINE_REPO/.git" ]]; then
+      decision "published run for $version cannot push its engine commits: $ARC_ENGINE_REPO is absent"
+      continue
+    fi
+    if [[ "$dry_run" == 1 ]]; then
+      write_last_check "would resume engine push" "$version" "$live_version"
+      decision "would resume the published run for $version at engine_push: $ARC_AUTORELEASE_ROOT/run.sh $version"
+      exit 0
+    fi
+    if [[ "$lock_status" -eq 2 ]]; then
+      recover_stale_lock "$ARC_STATE_DIR/run.lock"
+    fi
+    launch_run "$version" "$live_version"
+    decision "resumed the published run for $version at engine_push"
+    exit 0
+  done
+}
+
 release_file=""
 live_file=""
 
@@ -301,6 +369,8 @@ if [[ "$dry_run" != 1 ]]; then
   check_claude_health
   check_watchdog_workflow
 fi
+
+resume_unpushed_engine
 
 cmp="$(arc_version_cmp "$target_version" "$live_version")"
 if (( cmp <= 0 )); then
@@ -396,24 +466,4 @@ if [[ "$dry_run" == 1 ]]; then
   exit 0
 fi
 
-mkdir -p "$run_dir/logs"
-launched_at="$(read_epoch_file "$run_dir/launched-at")"
-started_at="$(arc_state_get "$run_state" started_at)"
-[[ "$started_at" =~ ^[0-9]+$ ]] || started_at=0
-launch_failures="$(read_epoch_file "$run_dir/launch-failures")"
-if (( launched_at > 0 && started_at < launched_at )); then
-  launch_failures=$((launch_failures + 1))
-  if (( launch_failures >= 2 )); then
-    arc_notify_throttled launch-failure 21600 high "Arc Alive autorelease run does not start" \
-      "run.sh for Chromium $target_version exited before taking its lock $launch_failures times in a row. Last launch log lines: $(arc_tail_log "$run_dir/logs/launch.log" 8)" || true
-  fi
-else
-  launch_failures=0
-fi
-printf '%s\n' "$launch_failures" > "$run_dir/launch-failures"
-now_epoch > "$run_dir/launched-at"
-write_last_check "launching run" "$target_version" "$live_version"
-set -m
-nohup "$ARC_AUTORELEASE_ROOT/run.sh" "$target_version" >> "$run_dir/logs/launch.log" 2>&1 < /dev/null &
-set +m
-decision "launched run for Chromium $target_version (pid $!)"
+launch_run "$target_version" "$live_version"

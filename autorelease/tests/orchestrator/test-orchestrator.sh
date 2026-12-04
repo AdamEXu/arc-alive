@@ -320,6 +320,11 @@ done
 ln -s "$real_xcode" "$ARC_DEVELOPER_DIR"
 git clone -q -b chromium-159-stable "$WORK/engine-remote.git" "$ARC_ENGINE_REPO"
 git -C "$ARC_ENGINE_REPO" checkout -q -b release-159 --track origin/chromium-159-stable
+cat > "$WORK/engine-remote.git/hooks/pre-receive" <<SH
+#!/bin/bash
+if [[ -f "$CTL/reject-engine-push" ]]; then echo "rejected for test" >&2; exit 1; fi
+SH
+chmod +x "$WORK/engine-remote.git/hooks/pre-receive"
 printf 'CHROMIUM_SRC=%s\n' "$ARC_CHROMIUM_SRC" > "$ARC_ENGINE_REPO/scripts/env.local.sh"
 
 git init -q --bare -b main "$WORK/dist-remote.git"
@@ -643,6 +648,38 @@ check "arc_notify returns a failed send and the throttle stamps only sends that 
   [[ ! -e "$ARC_STATE_DIR/notified-status-test" ]] || exit 1
   ARC_NOTIFY_DRY_RUN=1 arc_notify_throttled status-test 3600 high title message >/dev/null || exit 1
   [[ -s "$ARC_STATE_DIR/notified-status-test" ]]' _ "$P"
+
+echo "== engine push after publish"
+fresh
+touch "$CTL/reject-engine-push"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "a rejected engine push fails after publishing" bash -c 'test "$(sed -n "s/^status=//p" "$1" | tail -1)/$(sed -n "s/^failed_step=//p" "$1" | tail -1)" = failed/engine_push && sed -n "s/^completed_steps=//p" "$1" | grep -q " publish$"' _ "$RUN/state"
+check "no published notification before the engine push" test "$(notify_count 'Arc Alive 2026.49.0 published')" = 0
+write_live "$VERSION"
+poll
+check "poll waits for retry_after before retrying the engine push" grep -q "published run for $VERSION waits [0-9]* more seconds before retrying its engine push" "$WORK/poll.out"
+check "the waiting push does not launch a run" test ! -e "$RUN/launched-at"
+rm -f "$CTL/reject-engine-push"
+sed -i '' 's/^retry_after=.*/retry_after=1/' "$RUN/state"
+poll
+check "poll resumes the published run although the live manifest is current" grep -q "resumed the published run for $VERSION at engine_push" "$WORK/poll.out"
+wait_run_end || true
+check "the resumed run pushes the engine and finishes" test "$(run_state status)/$(remote_log | head -1)" = "done/Target Chromium $VERSION"
+check "the resumed run does not publish again" test "$(count "$CTL/publish-calls")" = 1
+check "the resumed run sends the published notification" test "$(notify_count 'Arc Alive 2026.49.0 published')" = 1
+poll
+check "after the push the current live manifest means no action" grep -q 'no action' "$WORK/poll.out"
+
+fresh
+touch "$CTL/reject-engine-push"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+rm -f "$CTL/reject-engine-push"
+sed -i '' -e 's/^status=.*/status=in_progress/' -e 's/^retry_after=.*/retry_after=9999999999/' "$RUN/state"
+write_live "$VERSION"
+poll
+check "a published run killed before its engine push is resumed" grep -q "resumed the published run for $VERSION at engine_push" "$WORK/poll.out"
+wait_run_end || true
+check "the killed published run finishes" test "$(run_state status)/$(remote_log | head -1)" = "done/Target Chromium $VERSION"
 
 echo "== kill -9 recovery"
 fresh
