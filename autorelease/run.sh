@@ -648,11 +648,10 @@ PY
     unmark_step package
     unmark_step postbuild_gates
     return 0
+  elif [[ "$status" == 6 ]]; then
+    printf 'publish.sh refused: autonomous publishing is paused by an active rollback directive\n' >> "$logfile"
+    fail_run "$step" "$logfile" "$status" "$ARC_RETRY_DELAY" urgent "publishing paused by active rollback; Chrome $version not shipped"
   elif [[ "$status" != 0 ]]; then
-    if grep -q 'carries a rollback directive' "$logfile"; then
-      printf 'publish.sh refused: autonomous publishing is paused by an active rollback directive\n' >> "$logfile"
-      fail_run "$step" "$logfile" "$status" "$ARC_RETRY_DELAY" urgent "publishing paused by active rollback; Chrome $version not shipped"
-    fi
     fail_run "$step" "$logfile" "$status"
   fi
   mark_done "$step"

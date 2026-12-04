@@ -43,6 +43,11 @@ burned() {
   exit 5
 }
 
+paused() {
+  echo "error: $*" >&2
+  exit 6
+}
+
 require_var() {
   local name="$1"
   [ -n "${!name:-}" ] || fail "$name is not set"
@@ -301,7 +306,7 @@ if [ "$MODE" = "fresh" ]; then
     published_sha="$(jq -r '.our_engine_sha256' <<<"$info")"
     [ "$published_engine" -le "$ENGINE_SERIAL" ] || fail "$channel already targets newer engine $published_engine than this run's $ENGINE_SERIAL"
     rollback_from="$(jq -r '.rollback_from' <<<"$info")"
-    [ "$rollback_from" = 0 ] || fail "$channel carries a rollback directive from engine $rollback_from; autonomous publishing stays paused until the owner clears it with \"rollback\": null"
+    [ "$rollback_from" = 0 ] || paused "$channel carries a rollback directive from engine $rollback_from; autonomous publishing stays paused until the owner clears it with \"rollback\": null"
     if [ -n "$published_sha" ] && [ "$published_sha" != "$BUILD_ID" ]; then
       burned "$channel already describes engine $ENGINE_SERIAL with a different asset; the serial is immutable and the run must be repackaged"
     fi

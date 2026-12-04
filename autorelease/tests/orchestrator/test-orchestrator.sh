@@ -194,7 +194,7 @@ case "$(cat "$CTL/publish-mode" 2>/dev/null || echo ok)" in
     ;;
   rollback)
     echo "error: beta carries a rollback directive from engine 7; autonomous publishing stays paused until the owner clears it" >&2
-    exit 1
+    exit 6
     ;;
 esac
 echo "2026.49.0" > "$1/publish-release-id"
@@ -569,6 +569,10 @@ echo rollback > "$CTL/publish-mode"
 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
 check "rollback pause is urgent with the exact reason" test "$(notify_count "publishing paused by active rollback; Chrome $VERSION not shipped")" = 2
 check "rollback pause notifies on every retry" test "$(count "$CTL/publish-calls")" = 2
+echo fail > "$CTL/publish-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "a later ordinary publish failure is not reported as a rollback pause" test "$(notify_count "publishing paused by active rollback; Chrome $VERSION not shipped")" = 2
+check "a later ordinary publish failure is high" grep -q $'^high\tArc Alive autorelease failed at publish' "$WORK/notify.log"
 
 fresh
 echo burn-once > "$CTL/publish-mode"

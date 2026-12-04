@@ -205,7 +205,7 @@ check "rollback rerun is idempotent" 'HEAD_R="$(git -C "$WORK/origin.git" rev-pa
 RUN4="$WORK/run4"
 make_run "$RUN4" 2026120192 92
 HEAD_R="$(git -C "$WORK/origin.git" rev-parse main)"
-check "publishing over an active rollback is refused" '! run_publish "$RUN4" && grep -q "carries a rollback directive from engine 2026120191" "$WORK/last-publish.log"'
+check "publishing over an active rollback exits 6" 'status=0; run_publish "$RUN4" || status=$?; [ "$status" = 6 ] && grep -q "carries a rollback directive from engine 2026120191" "$WORK/last-publish.log"'
 check "refused publish created no release and no commit" '[ "$(git -C "$WORK/origin.git" rev-parse main)" = "$HEAD_R" ] && [ -z "$(jq -r ".releases[] | select(.tag_name == \"engine-2026120192\") | .id" "$FAKE_GITHUB_STATE")" ]'
 
 if [ "$failures" -eq 0 ]; then
