@@ -46,7 +46,7 @@ export ARC_CLAUDE ARC_CLAUDE_TOKEN_FILE ARC_T3_BIN ARC_LIVE_MANIFEST_URL ARC_CHR
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"
 export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
 
-arc_load_claude_token() {
+arc_claude_token() {
   local file="$ARC_CLAUDE_TOKEN_FILE" mode
   [[ -f "$file" ]] || return 0
   mode="$(stat -f %Lp "$file" 2>/dev/null || echo unknown)"
@@ -55,11 +55,10 @@ arc_load_claude_token() {
     return 0
   fi
   if grep -q '^CLAUDE_CODE_OAUTH_TOKEN=' "$file"; then
-    CLAUDE_CODE_OAUTH_TOKEN="$(sed -n 's/^CLAUDE_CODE_OAUTH_TOKEN=//p' "$file" | tail -1 | tr -d "\"' \r\n")"
+    sed -n 's/^CLAUDE_CODE_OAUTH_TOKEN=//p' "$file" | tail -1 | tr -d "\"' \r\n"
   else
-    CLAUDE_CODE_OAUTH_TOKEN="$(tr -d " \r\n" < "$file")"
+    tr -d " \r\n" < "$file"
   fi
-  export CLAUDE_CODE_OAUTH_TOKEN
 }
 
 arc_log() {

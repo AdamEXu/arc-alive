@@ -3,10 +3,19 @@
 ARC_CLAUDE_MODEL="${ARC_CLAUDE_MODEL:-opus}"
 ARC_CLAUDE_UNATTENDED_NOTE="You are running unattended inside the Arc Alive release pipeline on Side B. No human will read or answer anything until you exit. Do the work directly in this session; do not wait for input, ask questions, start background sessions or schedule follow-ups."
 
+arc_claude_exec() {
+  local token
+  token="$(arc_claude_token)"
+  if [[ -n "$token" ]]; then
+    CLAUDE_CODE_OAUTH_TOKEN="$token" "$ARC_CLAUDE" "$@"
+  else
+    "$ARC_CLAUDE" "$@"
+  fi
+}
+
 arc_claude_run() {
   local seconds="$1" effort="$2" format="$3" prompt="$4"
-  arc_load_claude_token
-  arc_run_with_timeout "$seconds" "$ARC_CLAUDE" -p \
+  arc_run_with_timeout "$seconds" arc_claude_exec -p \
     --model "$ARC_CLAUDE_MODEL" \
     --effort "$effort" \
     --permission-mode bypassPermissions \

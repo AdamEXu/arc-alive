@@ -111,6 +111,7 @@ data="$(cat)"
 [[ -z "$data" ]] || echo "stdin had data" >> "$CTL/claude-stdin"
 case "$*" in
   *"Reply with the single word OK"*)
+    printf '%s\n' "${CLAUDE_CODE_OAUTH_TOKEN:-none}" >> "$CTL/claude-health-token-seen"
     if [[ -f "$CTL/claude-broken" ]]; then echo '{"is_error":true,"result":"Invalid API key"}'; exit 1; fi
     echo '{"type":"result","is_error":false,"result":"OK"}'
     exit 0
@@ -254,6 +255,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 v="$1"
 mode="$(cat "$CTL/update-mode" 2>/dev/null || echo ok)"
 printf '%s|%s|%s|%s\n' "$*" "$mode" "$(git -C "$root" log -1 --format=%s)" "${DEVELOPER_DIR:-}" >> "$CTL/update-calls"
+printf '%s\n' "${CLAUDE_CODE_OAUTH_TOKEN:-none}" >> "$CTL/update-token-seen"
 mkdir -p "$root/out/update"
 echo "$v" > "$root/CHROMIUM_TAG"
 unfinished() { printf 'target=%s\nsteps=sync env\ncomplete=\n' "$v" > "$root/out/update/state"; }
@@ -584,6 +586,21 @@ check "T3 timeout finds the thread and sends a high alert" grep -q $'^high\tArc 
 check "T3 timeout does not fall back to claude -p" test "$(count "$CTL/claude-calls")" = 0
 unset ARC_T3_BIN
 
+echo "== claude token scope"
+fresh
+mkdir -p "$HOME/.arc-autorelease"
+printf 'CLAUDE_CODE_OAUTH_TOKEN=tok-test-123\n' > "$HOME/.arc-autorelease/claude-token"
+chmod 600 "$HOME/.arc-autorelease/claude-token"
+rm -f "$STATE/token-check-at"
+echo fail4-until-fixed > "$CTL/update-mode"
+poll
+wait_run_end || true
+check "token run finishes" test "$(run_state status)" = "done"
+check "the daily claude check gets the token" test "$(sort -u "$CTL/claude-health-token-seen")" = tok-test-123
+check "the fixer claude call gets the token" test "$(sort -u "$CTL/claude-token-seen")" = tok-test-123
+check "run.sh and its build steps do not inherit the token" test "$(sort -u "$CTL/update-token-seen")" = none
+rm -f "$HOME/.arc-autorelease/claude-token"
+
 echo "== kill -9 recovery"
 fresh
 echo block > "$CTL/update-mode"
@@ -664,6 +681,12 @@ check "publish refusal is urgent" grep -q $'^urgent\tArc Alive autorelease faile
 check "publish refusal reruns the post-build gates" bash -c '! grep -q "postbuild_gates" <<<"$(sed -n "s/^completed_steps=//p" "$1/state")"' _ "$RUN"
 
 fresh
+echo stable-only > "$CTL/publish-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "a stable-only publish finishes" test "$(run_state status)" = "done"
+check "a stable-only publish sends a high alert with the reason" grep -q $'^high\tArc Alive 2026.49.0 published to stable only\t.*beta was left unchanged. Beta stays on release 2026.48.95 because its runtime 6 differs' "$WORK/notify.log"
+
+fresh
 echo rollback > "$CTL/publish-mode"
 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
@@ -694,12 +717,6 @@ chmod -x "$P/gates/20-post.sh"
 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
 check "non-executable required gate blocks publish" test "$(run_state failed_step)/$(count "$CTL/publish-calls")" = "postbuild_gates/0"
 chmod +x "$P/gates/20-post.sh"
-
-fresh
-echo stable-only > "$CTL/publish-mode"
-"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
-check "a stable-only publish finishes" test "$(run_state status)" = "done"
-check "a stable-only publish sends a high alert with the reason" grep -q $'^high\tArc Alive 2026.49.0 published to stable only\t.*beta was left unchanged. Beta stays on release 2026.48.95 because its runtime 6 differs' "$WORK/notify.log"
 
 fresh
 echo > "$ARC_ENGINE_REPO/stray-untracked-file"
