@@ -67,7 +67,7 @@ tail -100 ~/.arc-autorelease/state/runs/<version>/logs/run.log
 
 Dry runs print decisions and commands without writing state, building, publishing, sending notifications or updating the heartbeat.
 
-For local tests, `poll.sh` accepts fake input files through `ARC_RELEASES_JSON_FILE` and `ARC_LIVE_JSON_FILE`. `autorelease/tests/orchestrator/test-orchestrator.sh` runs the sandbox suite with a fake engine repo, bare remote, gates, packager, publisher and claude; it never touches launchd or the network.
+For local tests, `poll.sh` accepts fake input files through `ARC_RELEASES_JSON_FILE` and `ARC_LIVE_JSON_FILE`. `autorelease/tests/orchestrator/test-orchestrator.sh` runs the sandbox suite with a fake engine repo, bare remote, gates, packager, publisher and claude; it never touches launchd or the network. `autorelease/tests/e2e/test-e2e.sh` runs the real `poll.sh`, `run.sh`, `package-engine.sh`, gate library, release-scope gate and `publish.sh` end to end in a sandbox, with GitHub, ntfy, claude, codesign, the Chromium build and the VM gates stubbed. It covers a milestone bump, an unmounted T9, a failed gate and a successful publish, and signs sandbox manifests with the keys in `~/.arc-alive-release`.
 
 ## Recovery
 
