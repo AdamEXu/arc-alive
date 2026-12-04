@@ -229,6 +229,9 @@ case "$(cat "$CTL/publish-mode" 2>/dev/null || echo ok)" in
       exit 5
     fi
     ;;
+  stable-only)
+    echo "Beta stays on release 2026.48.95 because its runtime 6 differs from the stable runtime 5." > "$1/publish-skipped"
+    ;;
   rollback)
     echo "error: beta carries a rollback directive from engine 7; autonomous publishing stays paused until the owner clears it" >&2
     exit 6
@@ -691,6 +694,12 @@ chmod -x "$P/gates/20-post.sh"
 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
 check "non-executable required gate blocks publish" test "$(run_state failed_step)/$(count "$CTL/publish-calls")" = "postbuild_gates/0"
 chmod +x "$P/gates/20-post.sh"
+
+fresh
+echo stable-only > "$CTL/publish-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "a stable-only publish finishes" test "$(run_state status)" = "done"
+check "a stable-only publish sends a high alert with the reason" grep -q $'^high\tArc Alive 2026.49.0 published to stable only\t.*beta was left unchanged. Beta stays on release 2026.48.95 because its runtime 6 differs' "$WORK/notify.log"
 
 fresh
 echo > "$ARC_ENGINE_REPO/stray-untracked-file"

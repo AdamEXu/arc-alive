@@ -152,13 +152,6 @@ check_gates() {
 }
 check_gates
 
-MANIFEST_PATHS=(
-  "docs/update/v1/beta.json"
-  "docs/update/v1/beta.payload.json"
-  "docs/update/v1/stable.json"
-  "docs/update/v1/stable.payload.json"
-)
-
 generated_path() {
   case "$1" in
     docs/update/v1/beta.json|docs/update/v1/beta.payload.json|docs/update/v1/stable.json|docs/update/v1/stable.payload.json) return 0 ;;
@@ -224,16 +217,17 @@ publishes_this_build() {
 }
 
 commit_is_our_publication() {
-  local commit="$1" path tmp
+  local commit="$1" path tmp channels
   case "$(git -C "$ARC_DIST_REPO" log -1 --format=%s "$commit")" in
-    "Publish Arc Alive "*" on beta and stable") ;;
+    "Publish Arc Alive "*" on beta and stable") channels="beta stable" ;;
+    "Publish Arc Alive "*" on stable") channels="stable" ;;
     *) return 1 ;;
   esac
   while IFS= read -r path; do
     generated_path "$path" || return 1
   done < <(git -C "$ARC_DIST_REPO" diff --name-only "$commit^" "$commit")
   tmp="$WORK_DIR/commit-check.json"
-  for channel in beta stable; do
+  for channel in $channels; do
     git -C "$ARC_DIST_REPO" show "$commit:docs/update/v1/$channel.json" > "$tmp" || return 1
     publishes_this_build "$tmp" || return 1
   done
@@ -289,10 +283,38 @@ for channel in beta stable; do
   git -C "$ARC_DIST_REPO" show "origin/main:docs/update/v1/$channel.json" > "$BASELINE_DIR/$channel.json"
 done
 
+STABLE_BASE_RUNTIME="$(jq -r '.runtime' <<<"$(manifest_info "$BASELINE_DIR/stable.json")")"
+BETA_BASE_INFO="$(manifest_info "$BASELINE_DIR/beta.json")"
+BETA_BASE_RUNTIME="$(jq -r '.runtime' <<<"$BETA_BASE_INFO")"
+CHANNELS="beta stable"
+SKIP_NOTE=""
+if [ "$BETA_BASE_RUNTIME" != "$STABLE_BASE_RUNTIME" ]; then
+  CHANNELS="stable"
+  SKIP_NOTE="Beta stays on release $(jq -r '.id' <<<"$BETA_BASE_INFO") because its runtime $BETA_BASE_RUNTIME differs from the stable runtime $STABLE_BASE_RUNTIME; the autonomous pipeline only ships engine updates on the stable runtime."
+  log "beta runtime $BETA_BASE_RUNTIME differs from stable runtime $STABLE_BASE_RUNTIME; publishing to stable only and leaving beta unchanged"
+fi
+CHANNEL_MANIFEST_PATHS=()
+for channel in $CHANNELS; do
+  CHANNEL_MANIFEST_PATHS+=("docs/update/v1/$channel.json" "docs/update/v1/$channel.payload.json")
+done
+printf '%s\n' "$CHANNELS" > "$RUN_DIR/publish-channels"
+if [ -n "$SKIP_NOTE" ]; then
+  printf '%s\n' "$SKIP_NOTE" > "$RUN_DIR/publish-skipped"
+else
+  rm -f "$RUN_DIR/publish-skipped"
+fi
+
+all_channels_publish_this_build() {
+  local channel
+  for channel in $CHANNELS; do
+    publishes_this_build "$BASELINE_DIR/$channel.json" || return 1
+  done
+}
+
 if [ -z "$MODE" ]; then
-  if publishes_this_build "$BASELINE_DIR/stable.json" && publishes_this_build "$BASELINE_DIR/beta.json"; then
+  if all_channels_publish_this_build; then
     MODE="already-published"
-    PUBLISH_COMMIT="$(git -C "$ARC_DIST_REPO" log -1 --format=%H origin/main -- docs/update/v1/beta.json docs/update/v1/stable.json)"
+    PUBLISH_COMMIT="$(git -C "$ARC_DIST_REPO" log -1 --format=%H origin/main -- "${CHANNEL_MANIFEST_PATHS[@]}")"
   else
     MODE="fresh"
   fi
@@ -302,11 +324,14 @@ log "distribution repository mode: $MODE"
 if [ "$MODE" = "fresh" ]; then
   for channel in beta stable; do
     info="$(manifest_info "$BASELINE_DIR/$channel.json")"
+    rollback_from="$(jq -r '.rollback_from' <<<"$info")"
+    [ "$rollback_from" = 0 ] || paused "$channel carries a rollback directive from engine $rollback_from; autonomous publishing stays paused until the owner clears it with \"rollback\": null"
+  done
+  for channel in $CHANNELS; do
+    info="$(manifest_info "$BASELINE_DIR/$channel.json")"
     published_engine="$(jq -r '.engine' <<<"$info")"
     published_sha="$(jq -r '.our_engine_sha256' <<<"$info")"
     [ "$published_engine" -le "$ENGINE_SERIAL" ] || fail "$channel already targets newer engine $published_engine than this run's $ENGINE_SERIAL"
-    rollback_from="$(jq -r '.rollback_from' <<<"$info")"
-    [ "$rollback_from" = 0 ] || paused "$channel carries a rollback directive from engine $rollback_from; autonomous publishing stays paused until the owner clears it with \"rollback\": null"
     if [ -n "$published_sha" ] && [ "$published_sha" != "$BUILD_ID" ]; then
       burned "$channel already describes engine $ENGINE_SERIAL with a different asset; the serial is immutable and the run must be repackaged"
     fi
@@ -441,10 +466,11 @@ else
 fi
 
 printf '%s\n' "$NOTES_MARKDOWN" > "$WORK_DIR/notes.md"
-python3 - "$BASELINE_DIR/stable.json" "$BASELINE_DIR/beta.json" "$RELEASE_JSON" "$RUN_DIR" "$WORK_DIR" <<'PY'
+python3 - "$BASELINE_DIR/stable.json" "$BASELINE_DIR/beta.json" "$RELEASE_JSON" "$RUN_DIR" "$WORK_DIR" "$CHANNELS" <<'PY'
 import base64, json, os, sys
 
-stable_path, beta_path, release_path, run_dir, work_dir = sys.argv[1:]
+stable_path, beta_path, release_path, run_dir, work_dir, channels = sys.argv[1:]
+channels = channels.split()
 release_info = json.load(open(release_path))
 
 def load(path):
@@ -455,7 +481,7 @@ stable = load(stable_path)
 beta = load(beta_path)
 runtime_serial = int(release_info["runtime_serial"])
 for channel, payload in (("stable", stable), ("beta", beta)):
-    if int(payload["release"]["runtime"]) != runtime_serial:
+    if channel in channels and int(payload["release"]["runtime"]) != runtime_serial:
         raise SystemExit(f"{channel} runtime does not match release.json")
 runtime = next((item for item in stable["runtimes"] if int(item["serial"]) == runtime_serial), None)
 if runtime is None:
@@ -467,7 +493,7 @@ with open(runtime_path, "w") as handle:
 runtime_urls = runtime.get("asset", {}).get("urls", [])
 if not runtime_urls:
     raise SystemExit("target runtime metadata has no asset URLs")
-for channel in ("beta", "stable"):
+for channel in channels:
     description = {
         "channel": channel,
         "release": {
@@ -561,8 +587,9 @@ PY
 }
 
 if [ "$MODE" = "fresh" ]; then
-  sign_channel beta dry
-  sign_channel stable dry
+  for channel in $CHANNELS; do
+    sign_channel "$channel" dry
+  done
 fi
 
 if [ "$DRY_RUN" -eq 0 ] && [ "$MODE" = "fresh" ]; then
@@ -575,17 +602,19 @@ if [ "$MODE" = "fresh" ]; then
   if [ "$DRY_RUN" -eq 0 ]; then
     printf 'docs-writing\n' >> "$RUN_DIR/publish-state"
   fi
-  sign_channel beta
-  sign_channel stable
-  plan_channel beta
-  plan_channel stable
+  for channel in $CHANNELS; do
+    sign_channel "$channel"
+  done
+  for channel in $CHANNELS; do
+    plan_channel "$channel"
+  done
   if [ "$DRY_RUN" -eq 0 ]; then
     printf 'docs-written\n' >> "$RUN_DIR/publish-state"
   fi
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
-  for channel in beta stable; do
+  for channel in $CHANNELS; do
     "$ARC_DIST_REPO/scripts/release-tool.sh" publish verify-envelope \
       --envelope "$OUTPUT_ROOT/docs/update/v1/$channel.json" \
       --channel "$channel" > "$WORK_DIR/verified-$channel.json" 2>> "$LOG"
@@ -599,7 +628,7 @@ if [ "$MODE" = "fresh" ]; then
   NOTES_PATH="docs/release-notes/$RELEASE_ID.html"
   while IFS=$'\t' read -r _code path; do
     [ "$path" = "$NOTES_PATH" ] && continue
-    for expected in "${MANIFEST_PATHS[@]}"; do
+    for expected in "${CHANNEL_MANIFEST_PATHS[@]}"; do
       [ "$path" = "$expected" ] && continue 2
     done
     fail "$ARC_DIST_REPO contains changes outside the expected docs publication files: $path"
@@ -609,18 +638,26 @@ if [ "$MODE" = "fresh" ]; then
   STABLE_MANIFEST_SERIAL="$(jq -r '.serial' <<<"$STABLE_SUMMARY")"
   BETA_MANIFEST_SERIAL="$(jq -r '.serial' <<<"$BETA_SUMMARY")"
   DELEGATION_VERSION="$(jq -r '.delegation_version' <<<"$STABLE_SUMMARY")"
-  if [ "$STABLE_MANIFEST_SERIAL" = "$BETA_MANIFEST_SERIAL" ]; then
-    serial_text="manifest serial $STABLE_MANIFEST_SERIAL"
+  if [ "$CHANNELS" = "stable" ]; then
+    cat > "$WORK_DIR/commit-message.txt" <<EOF
+Publish Arc Alive $RELEASE_ID on stable
+
+Engine $ENGINE_SERIAL (Chromium $ENGINE_NAME) with runtime $RUNTIME_SERIAL ($RUNTIME_VERSION) unchanged. Rollout 100 percent on stable, manifest serial $STABLE_MANIFEST_SERIAL, build $RELEASE_BUILD, delegation version $DELEGATION_VERSION. $SKIP_NOTE
+EOF
   else
-    serial_text="manifest serials beta $BETA_MANIFEST_SERIAL and stable $STABLE_MANIFEST_SERIAL"
-  fi
-  cat > "$WORK_DIR/commit-message.txt" <<EOF
+    if [ "$STABLE_MANIFEST_SERIAL" = "$BETA_MANIFEST_SERIAL" ]; then
+      serial_text="manifest serial $STABLE_MANIFEST_SERIAL"
+    else
+      serial_text="manifest serials beta $BETA_MANIFEST_SERIAL and stable $STABLE_MANIFEST_SERIAL"
+    fi
+    cat > "$WORK_DIR/commit-message.txt" <<EOF
 Publish Arc Alive $RELEASE_ID on beta and stable
 
 Engine $ENGINE_SERIAL (Chromium $ENGINE_NAME) with runtime $RUNTIME_SERIAL ($RUNTIME_VERSION) unchanged. Rollout 100 percent on both channels, $serial_text, build $RELEASE_BUILD, delegation version $DELEGATION_VERSION.
 EOF
+  fi
   log "committing signed docs"
-  git -C "$ARC_DIST_REPO" add -- "${MANIFEST_PATHS[@]}" "$NOTES_PATH"
+  git -C "$ARC_DIST_REPO" add -- "${CHANNEL_MANIFEST_PATHS[@]}" "$NOTES_PATH"
   git -C "$ARC_DIST_REPO" commit -F "$WORK_DIR/commit-message.txt" >> "$LOG" 2>&1
   PUBLISH_COMMIT="$(git -C "$ARC_DIST_REPO" rev-parse HEAD)"
   printf 'committed %s\n' "$PUBLISH_COMMIT" >> "$RUN_DIR/publish-state"

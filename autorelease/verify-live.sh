@@ -49,9 +49,13 @@ rm -f "$WORK_DIR"/*.superseded "$WORK_DIR"/expected-*.json
 TIMEOUT="${ARC_VERIFY_TIMEOUT:-900}"
 INTERVAL="${ARC_VERIFY_INTERVAL:-15}"
 DEADLINE=$(( $(date +%s) + TIMEOUT ))
+CHANNELS="beta stable"
+if [ -s "$RUN_DIR/publish-channels" ]; then
+  CHANNELS="$(tr -s '[:space:]' ' ' < "$RUN_DIR/publish-channels" | sed 's/ $//')"
+fi
 
 if [ -n "$PUBLISH_COMMIT" ]; then
-  for channel in beta stable; do
+  for channel in $CHANNELS; do
     git -C "$ARC_DIST_REPO" show "$PUBLISH_COMMIT:docs/update/v1/$channel.json" > "$WORK_DIR/expected-$channel.json" \
       || fail "could not read $channel manifest at $PUBLISH_COMMIT"
   done
@@ -123,7 +127,7 @@ verify_asset() {
 
 verify_once() {
   local channel
-  for channel in stable beta; do
+  for channel in $CHANNELS; do
     verify_source "$channel" primary "https://arc.axu.dev/update/v1/$channel.json" || return 1
     verify_source "$channel" fallback "https://raw.githubusercontent.com/$ARC_GH_REPO/pages/update/v1/$channel.json" || return 1
   done
@@ -137,7 +141,7 @@ while true; do
       echo "a newer verified manifest replaced release $RELEASE_ID on at least one source"
       exit 3
     fi
-    echo "live beta and stable manifests verified for release $RELEASE_ID engine $ENGINE_SERIAL"
+    echo "live $CHANNELS manifests verified for release $RELEASE_ID engine $ENGINE_SERIAL"
     exit 0
   fi
   if [ "$(date +%s)" -ge "$DEADLINE" ]; then

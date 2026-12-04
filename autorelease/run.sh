@@ -657,6 +657,10 @@ PY
   fi
   mark_done "$step"
   log_run "step publish passed"
+  if [[ -s "$run_dir/publish-skipped" ]]; then
+    arc_notify high "Arc Alive $(published_release_id) published to stable only" \
+      "Chromium $version shipped on stable; beta was left unchanged. $(cat "$run_dir/publish-skipped")" || true
+  fi
 }
 
 run_engine_push_step() {

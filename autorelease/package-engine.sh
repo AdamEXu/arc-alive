@@ -138,7 +138,11 @@ PY
 
 STABLE_RUNTIME="$(jq -r '.stable.runtime' <<<"$MANIFEST_INFO")"
 BETA_RUNTIME="$(jq -r '.beta.runtime' <<<"$MANIFEST_INFO")"
-[ "$STABLE_RUNTIME" = "$BETA_RUNTIME" ] || fail "beta runtime $BETA_RUNTIME and stable runtime $STABLE_RUNTIME differ"
+CHANNELS_CSV="beta,stable"
+if [ "$STABLE_RUNTIME" != "$BETA_RUNTIME" ]; then
+  CHANNELS_CSV="stable"
+  log "beta runtime $BETA_RUNTIME differs from stable runtime $STABLE_RUNTIME; this engine update targets stable only and leaves beta unchanged"
+fi
 RUNTIME_VERSION="$(jq -r '.stable.runtime_version' <<<"$MANIFEST_INFO")"
 CURRENT_ENGINE_SERIAL="$(jq -r '.stable.engine' <<<"$MANIFEST_INFO")"
 CURRENT_ENGINE_NAME="$(jq -r '.stable.engine_name' <<<"$MANIFEST_INFO")"
@@ -409,6 +413,7 @@ export ARC_META_RELEASE_ID="$RELEASE_ID"
 export ARC_META_RELEASE_SEQUENCE="$RELEASE_SEQUENCE"
 export ARC_META_RELEASE_BUILD="$RELEASE_BUILD"
 export ARC_META_RUNTIME_SERIAL="$STABLE_RUNTIME"
+export ARC_META_CHANNELS_CSV="$CHANNELS_CSV"
 export ARC_META_RUNTIME_VERSION="$RUNTIME_VERSION"
 export ARC_META_CURRENT_ENGINE_SERIAL="$CURRENT_ENGINE_SERIAL"
 export ARC_META_CURRENT_ENGINE_NAME="$CURRENT_ENGINE_NAME"
@@ -469,7 +474,7 @@ data = {
     "github_release_body": body,
     "notes_markdown": env("ARC_META_NOTES_MARKDOWN"),
     "notes_url": f"https://arc.axu.dev/release-notes/{release_id}.html",
-    "channels": ["beta", "stable"],
+    "channels": env("ARC_META_CHANNELS_CSV").split(","),
     "rollout_percent": 100,
     "cert_sha1": env("ARC_META_CERT_SHA1"),
 }

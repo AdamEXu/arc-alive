@@ -89,7 +89,7 @@ PY
 
 run_publish() {
   local status=0
-  PATH="$WORK/bin:$PATH" ARC_DIST_REPO="$WORK/dist" ARC_GH_REPO="AdamEXu/arc-alive" ARC_RELEASE_KEY_DIR="$HOME/.arc-alive-release" \
+  PATH="$WORK/bin:$PATH" ARC_DIST_REPO="${DIST:-$WORK/dist}" ARC_GH_REPO="AdamEXu/arc-alive" ARC_RELEASE_KEY_DIR="$HOME/.arc-alive-release" \
     ARC_VERIFY_TIMEOUT=30 ARC_VERIFY_INTERVAL=1 ARC_WORKFLOW_TIMEOUT=30 \
     "$PIPELINE/publish.sh" "$1" > "$WORK/last-publish.log" 2>&1 || status=$?
   return "$status"
@@ -188,6 +188,9 @@ RUN3="$WORK/run3"
 make_run "$RUN3" 2026120180 80
 check "older engine is refused" '! run_publish "$RUN3" && grep -q "already targets newer engine" "$WORK/last-publish.log"'
 
+git clone --quiet --bare "$WORK/origin.git" "$WORK/split-origin.git"
+cp "$FAKE_GITHUB_STATE" "$WORK/split-github.json"
+
 echo "scenario: manual rollback, then the next release"
 run_rollback() {
   PATH="$WORK/bin:$PATH" ARC_DIST_REPO="$WORK/dist" ARC_GH_REPO="AdamEXu/arc-alive" ARC_RELEASE_KEY_DIR="$HOME/.arc-alive-release" \
@@ -207,6 +210,60 @@ make_run "$RUN4" 2026120192 92
 HEAD_R="$(git -C "$WORK/origin.git" rev-parse main)"
 check "publishing over an active rollback exits 6" 'status=0; run_publish "$RUN4" || status=$?; [ "$status" = 6 ] && grep -q "carries a rollback directive from engine 2026120191" "$WORK/last-publish.log"'
 check "refused publish created no release and no commit" '[ "$(git -C "$WORK/origin.git" rev-parse main)" = "$HEAD_R" ] && [ -z "$(jq -r ".releases[] | select(.tag_name == \"engine-2026120192\") | .id" "$FAKE_GITHUB_STATE")" ]'
+
+echo "scenario: beta on a newer runtime than stable"
+export FAKE_GITHUB_ORIGIN="$WORK/split-origin.git" FAKE_GITHUB_STATE="$WORK/split-github.json"
+git clone --quiet "$WORK/split-origin.git" "$WORK/split-dist"
+git clone --quiet "$WORK/split-origin.git" "$WORK/split-owner"
+for repo in "$WORK/split-dist" "$WORK/split-owner"; do
+  git -C "$repo" config user.name "Publish Flow Test"
+  git -C "$repo" config user.email "publish-flow-test@example.invalid"
+done
+SPLIT="$WORK/split-fixture"
+mkdir -p "$SPLIT"
+python3 - "$WORK/split-owner/docs/update/v1/beta.payload.json" "$SPLIT" <<'PY'
+import json, os, sys
+payload = json.load(open(sys.argv[1]))
+work = sys.argv[2]
+release = payload["release"]
+engine = next(item for item in payload["engines"] if int(item["serial"]) == int(release["engine"]))
+runtime = dict(next(item for item in payload["runtimes"] if int(item["serial"]) == int(release["runtime"])))
+runtime["serial"] = int(release["runtime"]) + 1
+runtime["version"] = "9.9.0"
+json.dump(engine, open(os.path.join(work, "engine.json"), "w"))
+json.dump(runtime, open(os.path.join(work, "runtime.json"), "w"))
+open(os.path.join(work, "notes.md"), "w").write("## What's new\n\n- **Beta runtime preview fixture.**\n")
+json.dump({
+    "channel": "beta",
+    "release": {
+        "id": "2026.48.95", "sequence": int(release["build"]) - 100000 + 1, "title": "Arc Alive 2026.48.95",
+        "notes_html_file": os.path.join(work, "notes.md"), "notes_url": "https://arc.axu.dev/release-notes/2026.48.95.html",
+        "engine": int(release["engine"]), "runtime": runtime["serial"], "rollout_percent": 100, "critical": False,
+    },
+    "engine_assets": [{"metadata": os.path.join(work, "engine.json"), "urls": engine["asset"]["urls"]}],
+    "runtime_assets": [{"metadata": os.path.join(work, "runtime.json"), "urls": runtime["asset"]["urls"]}],
+}, open(os.path.join(work, "description.json"), "w"), indent=2)
+PY
+"$WORK/split-owner/scripts/manifest.sh" update --description "$SPLIT/description.json" \
+  --existing "$WORK/split-owner/docs/update/v1/beta.json" --delegation "$HOME/.arc-alive-release/delegation.json" \
+  --release-key "$HOME/.arc-alive-release/release.ed25519.json" --output "$WORK/split-owner/docs/update/v1/beta.json" > /dev/null 2> "$SPLIT/sign.log"
+"$WORK/split-owner/scripts/publish-plan.sh" --envelope "$WORK/split-owner/docs/update/v1/beta.json" \
+  --payload "$WORK/split-owner/docs/update/v1/beta.payload.json" --notes-html "$SPLIT/notes.md" --output-dir "$WORK/split-owner" > /dev/null 2>> "$SPLIT/sign.log"
+git -C "$WORK/split-owner" add -A docs
+git -C "$WORK/split-owner" commit --quiet -m "Owner moves beta to a runtime preview"
+git -C "$WORK/split-owner" push --quiet origin main
+split_payload() { git -C "$WORK/split-origin.git" show "main:docs/update/v1/$1.payload.json"; }
+BETA_BEFORE="$(split_payload beta | jq -c .release)"
+STABLE_ENGINE_BEFORE="$(split_payload stable | jq -r .release.engine)"
+RUN5="$WORK/run5"
+make_run "$RUN5" 2026120193 93
+check "split runtimes publish to stable only" 'DIST="$WORK/split-dist" run_publish "$RUN5"'
+check "stable targets the new engine" '[ "$(split_payload stable | jq -r .release.engine)" = 2026120193 ] && [ "$STABLE_ENGINE_BEFORE" != 2026120193 ]'
+check "beta is left unchanged" '[ "$(split_payload beta | jq -c .release)" = "$BETA_BEFORE" ]'
+check "the publish commit says stable only" '[ "$(git -C "$WORK/split-origin.git" log -1 --format=%s main)" = "Publish Arc Alive $(jq -r .release_id "$RUN5/release.json") on stable" ]'
+check "the skipped beta is recorded with the reason" 'grep -q "Beta stays on release 2026.48.95 because its runtime" "$RUN5/publish-skipped" && [ "$(cat "$RUN5/publish-channels")" = stable ]'
+check "the new build stays above the beta build" '[ "$(jq -r .release_build "$RUN5/release.json")" -gt "$(jq -r .build <<<"$BETA_BEFORE")" ]'
+check "split rerun detects the existing stable publication" 'DIST="$WORK/split-dist" run_publish "$RUN5" && grep -q "mode: already-published" "$WORK/last-publish.log"'
 
 if [ "$failures" -eq 0 ]; then
   echo "publish flow test passed"
