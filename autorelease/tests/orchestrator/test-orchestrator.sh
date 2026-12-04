@@ -608,6 +608,24 @@ ARC_OWNER_ENGINE_REPO="$ARC_ENGINE_REPO" "$P/run.sh" "$VERSION" > "$WORK/run.out
 check "run refuses an owner tree" test "$(run_state failed_step)/$(count "$CTL/update-calls")" = "guard/0"
 check "owner tree refusal is urgent" grep -q $'^urgent\tArc Alive autorelease failed at guard' "$WORK/notify.log"
 
+echo "== config template"
+template_defaults_match() {
+  local names name template_value common_value mismatch=0
+  names="$(sed -nE 's/^([A-Z0-9_]+)=.*/\1/p' "$SRC/config.example.env" | grep -v '^ARC_DIST_REPO$')"
+  [[ "$(wc -w <<<"$names")" -ge 20 ]] || return 1
+  for name in $names; do
+    template_value="$(env -i HOME="$WORK/template-home" PATH=/usr/bin:/bin bash -c 'source "$1" && printf "%s" "${!2}"' _ "$SRC/config.example.env" "$name")"
+    common_value="$(env -i HOME="$WORK/template-home" PATH=/usr/bin:/bin ARC_CONFIG=/nonexistent bash -c 'source "$1" && printf "%s" "${!2}"' _ "$SRC/lib/common.sh" "$name")"
+    if [[ "$template_value" != "$common_value" ]]; then
+      printf 'config template %s=%s, common.sh default %s\n' "$name" "$template_value" "$common_value" >&2
+      mismatch=1
+    fi
+  done
+  [[ "$mismatch" == 0 ]]
+}
+check "config template defaults match the defaults scripts use" template_defaults_match
+check "config template follows a relocated T9" bash -c 'test "$(env -i HOME=/h PATH=/usr/bin:/bin ARC_T9=/Volumes/X bash -c "source \"\$1\" && echo \$ARC_ARC_ARCHIVE \$TART_HOME" _ "$1")" = "/Volumes/X/arc-archive/releases /Volumes/X/tart"' _ "$SRC/config.example.env"
+
 echo
 echo "$passes passed, $failures failed"
 [[ "$failures" == 0 ]]
