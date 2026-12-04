@@ -16,7 +16,7 @@ Do not run the installer on a laptop or the owner build Mac. It loads persistent
 
 Release trees and toolchain:
 
-- Release engine worktree `/Volumes/T9/projects/arc-alive-release`, branch `release-159` with upstream `origin/chromium-159-stable` on `github.com/AdamEXu/arc-alive-engine`. Its ignored `scripts/env.local.sh` points at `/Volumes/T9/chromium-release/src`.
+- Release engine worktree `/Volumes/T9/projects/arc-alive-release`, branch `release-159` with upstream `origin/chromium-159-stable` on `github.com/AdamEXu/arc-alive-engine`. Its ignored `scripts/env.local.sh` points at `/Volumes/T9/chromium-release/src`. It is a linked worktree of the owner's clone, where the local `chromium-159-stable` is checked out, so the release branch needs its own name. Autoreleases land on `origin/chromium-<milestone>-stable` like any other release, so the owner rebases local work onto it before pushing. After a manual milestone update, point the worktree at the new milestone with `git checkout -b release-<milestone> --track origin/chromium-<milestone>-stable`; the `12-tree-hygiene` gate refuses any other upstream.
 - Builds use `ARC_DEVELOPER_DIR=/Volumes/T9/Xcode-26.3.app/Contents/Developer`.
 - The owner's live trees `/Volumes/T9/projects/arc-alive` and `/Volumes/T9/chromium/src` are never touched. `run.sh` refuses to start when a configured release tree resolves to, contains or sits inside an owner tree, or when the engine origin is not `github.com/AdamEXu/arc-alive-engine`.
 
