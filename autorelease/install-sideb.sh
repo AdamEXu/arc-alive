@@ -278,7 +278,7 @@ if arc_run_with_timeout 30 gh auth status --active --hostname github.com >/dev/n
 else
   report FAIL "gh authentication" "gh auth status failed"
 fi
-watchdog_state="$(arc_run_with_timeout 30 gh api "repos/$ARC_GH_REPO/actions/workflows/$ARC_WATCHDOG_WORKFLOW" --jq .state 2>/dev/null || true)"
+watchdog_state="$(arc_run_with_timeout 30 gh api "repos/$ARC_GH_REPO/actions/workflows/$ARC_WATCHDOG_WORKFLOW" --jq .state 2>/dev/null)" || watchdog_state="not found on the default branch or unreadable"
 if [[ "$watchdog_state" == active ]]; then
   report PASS "GitHub watchdog workflow active"
 else
