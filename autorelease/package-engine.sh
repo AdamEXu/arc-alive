@@ -82,8 +82,16 @@ if complete_package_present; then
   exit 0
 fi
 
-CERT_LINE="$(security find-identity -p codesigning -v "$ARC_SIGN_KEYCHAIN" 2>/dev/null | awk -v name="\"$ARC_SIGN_IDENTITY\"" 'index($0, name) { print; exit }')"
+# The release certificate is self-signed and deliberately not trusted on Side B
+# (adding trust needs an interactive authorization), so find-identity -v never
+# lists it. The 22-codesign gate pins the leaf to the published signer instead.
+CERT_LINE="$(security find-identity -p codesigning "$ARC_SIGN_KEYCHAIN" 2>/dev/null | awk -v name="\"$ARC_SIGN_IDENTITY\"" '/Valid identities only/ { exit } index($0, name) { print; exit }')"
 [ -n "$CERT_LINE" ] || fail "signing identity $ARC_SIGN_IDENTITY not found in $ARC_SIGN_KEYCHAIN"
+case "$CERT_LINE" in
+  *'"') ;;
+  *'" (CSSMERR_TP_NOT_TRUSTED)') ;;
+  *) fail "signing identity $ARC_SIGN_IDENTITY is unusable: $CERT_LINE" ;;
+esac
 CERT_SHA1="$(printf '%s\n' "$CERT_LINE" | sed -E 's/^ *[0-9]+\) +([0-9A-Fa-f]{40}).*/\1/' | tr '[:upper:]' '[:lower:]')"
 printf '%s' "$CERT_SHA1" | grep -Eq '^[0-9a-f]{40}$' || fail "could not parse the signing certificate SHA-1"
 
