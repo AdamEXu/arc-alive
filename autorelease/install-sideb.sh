@@ -156,13 +156,30 @@ else
   echo "skipped launchd load"
 fi
 
+register_t3_project() {
+  local out
+  [[ -x "$ARC_T3_BIN" && -d "$ARC_ENGINE_REPO" ]] || return 0
+  out="$(arc_run_with_timeout 30 "$ARC_T3_BIN" thread list --project "$ARC_ENGINE_REPO" --json 2>&1)" && return 0
+  [[ "$out" == *"No T3 Code project matches"* ]] || return 0
+  if arc_run_with_timeout 30 "$ARC_T3_BIN" project add "$ARC_ENGINE_REPO" --title "Arc Alive release tree" >/dev/null 2>&1; then
+    echo "registered $ARC_ENGINE_REPO as a T3 project"
+  else
+    echo "could not register $ARC_ENGINE_REPO as a T3 project"
+  fi
+}
+register_t3_project
+
 failures=0
+warnings=0
 report() {
   local status="$1" name="$2" detail="${3:-}"
   if [[ "$status" == PASS ]]; then
     printf 'PASS  %s\n' "$name"
   elif [[ "$status" == SKIP ]]; then
     printf 'SKIP  %s\n' "$name"
+  elif [[ "$status" == WARN ]]; then
+    printf 'WARN  %s%s\n' "$name" "${detail:+: $detail}"
+    warnings=$((warnings + 1))
   else
     printf 'FAIL  %s%s\n' "$name" "${detail:+: $detail}"
     failures=$((failures + 1))
@@ -275,6 +292,11 @@ else
   report FAIL "unattended claude call" "$(arc_tail_log "$claude_status" 3)"
 fi
 rm -f "$claude_status" "$claude_status.err"
+if t3_problem="$(arc_t3_preflight "$ARC_ENGINE_REPO")"; then
+  report PASS "T3 Code reachable for fixer threads"
+else
+  report WARN "T3 Code reachable for fixer threads" "$t3_problem; the fixer falls back to claude -p"
+fi
 
 if [[ -w "$ARC_STATE_DIR" ]]; then
   report PASS "state directory writable"
@@ -299,7 +321,7 @@ fi
 
 echo
 if (( failures == 0 )); then
-  echo "self-check passed"
+  if (( warnings == 0 )); then echo "self-check passed"; else echo "self-check passed with $warnings warning(s)"; fi
   exit 0
 fi
 echo "self-check failed: $failures check(s) failed"

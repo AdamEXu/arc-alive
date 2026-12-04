@@ -136,7 +136,44 @@ else
   echo "Now drawing from 'AC Power'"
 fi
 SH
-chmod +x "$HOME/.local/bin/gh" "$HOME/.local/bin/claude" "$HOME/.local/bin/pmset"
+mkdir -p "$WORK/t3bin"
+cat > "$WORK/t3bin/t3" <<'SH'
+#!/bin/bash
+printf '%s|%s\n' "$PWD" "$*" >> "$CTL/t3-calls"
+mode="$(cat "$CTL/t3-mode" 2>/dev/null || echo ok)"
+case "$1 $2" in
+  "thread list")
+    if [[ "$mode" == down ]]; then echo "error: could not reach the T3 server" >&2; exit 1; fi
+    if [[ -f "$CTL/t3-thread-title" ]]; then
+      jq -n --arg t "$(cat "$CTL/t3-thread-title")" '[{threadId:"thr-test-1", title:$t, link:"https://app.t3.codes/threads/env/thr-test-1"}]'
+    else
+      echo '[]'
+    fi
+    exit 0
+    ;;
+  "thread start") ;;
+  *) exit 0 ;;
+esac
+args=("$@")
+project="${args[$((${#args[@]} - 2))]}"
+title=""
+for ((i = 0; i < ${#args[@]}; i++)); do [[ "${args[$i]}" == --title ]] && title="${args[$((i + 1))]}"; done
+cat > "$CTL/t3-brief"
+if [[ "$mode" == early-fail ]]; then echo "error: provider instance claudeAgent is not configured" >&2; exit 1; fi
+printf '%s\n' "$title" > "$CTL/t3-thread-title"
+case "$mode" in
+  ask) echo '{"threadId":"thr-test-1","runId":"run-1","status":"waiting","reply":"Should I drop patch 0001?","error":null}'; exit 2 ;;
+  fail) echo '{"threadId":"thr-test-1","runId":"run-1","status":"failed","reply":null,"error":"provider crashed"}'; exit 1 ;;
+  hang) sleep 300 & echo $! > "$CTL/t3-hang-pid"; wait; exit 1 ;;
+esac
+cd "$project"
+echo "ported" >> chromium-patches/0001-test.patch
+git add chromium-patches/0001-test.patch
+git commit -qm "Port the test patch in a T3 thread"
+touch "$CTL/fixed"
+echo '{"threadId":"thr-test-1","runId":"run-1","status":"completed","reply":"fixed in T3","error":null}'
+SH
+chmod +x "$HOME/.local/bin/gh" "$HOME/.local/bin/claude" "$HOME/.local/bin/pmset" "$WORK/t3bin/t3"
 
 rm -rf "$P/gates"
 mkdir -p "$P/gates"
@@ -459,6 +496,8 @@ echo fail4-until-fixed > "$CTL/update-mode"
 check "exit 4 starts the fixer and the run completes" test "$(run_state status)" = "done"
 check "fixer ran once at effort medium in the release worktree" bash -c 'test "$(grep -c -- "--effort" "$1")" = 1 && grep -q "^$2|-p --model opus --effort medium --permission-mode bypassPermissions --permission-prompts none" "$1"' _ "$CTL/claude-calls" "$ARC_ENGINE_REPO"
 check "fixer had stdin closed" test ! -e "$CTL/claude-stdin"
+check "without the T3 CLI the fixer log names the claude -p path" grep -q 'agent path: claude -p (opus, effort medium) because the T3 CLI is not executable' "$RUN/logs/fixer-1.log"
+check "without the T3 CLI a low note is sent" grep -q $'^low\tArc Alive fixer ran without T3' "$WORK/notify.log"
 check "fixer prompt forbids weakening checks" grep -q 'Never weaken a check' "$RUN/logs/fixer-1.prompt.md"
 check "fixer prompt names exit 4" grep -q 'exit code: 4' "$RUN/logs/fixer-1.prompt.md"
 check "fixer commit and target commit pushed" bash -c 'remote_log() { git --git-dir="$1" log --format=%s chromium-159-stable; }; remote_log "$1" | head -2 | tr "\n" "|" | grep -q "^Target Chromium $2|Port the test patch"' _ "$WORK/engine-remote.git" "$VERSION"
@@ -483,6 +522,64 @@ fresh
 echo fail1-once > "$CTL/update-mode"
 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
 check "exit 1 is retried once without the fixer" test "$(run_state status)/$(count "$CTL/claude-calls")" = "done/0"
+
+echo "== fixer through T3"
+export ARC_T3_BIN="$WORK/t3bin/t3"
+fresh
+echo fail4-until-fixed > "$CTL/update-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "T3 fixer completes the run" test "$(run_state status)" = "done"
+check "T3 preflight lists the release tree's threads" grep -q "|thread list --project $ARC_ENGINE_REPO --json\$" "$CTL/t3-calls"
+check "T3 thread runs opus at medium effort in the release tree and waits" grep -qE "\|thread start --provider claudeAgent --model claude-opus-5-5 --option effort=medium --title Arc Alive fixer: Chromium $VERSION attempt 1 \(.*\) --wait --json $ARC_ENGINE_REPO -\$" "$CTL/t3-calls"
+check "T3 brief opens with the unattended preamble" bash -c 'head -1 "$1" | grep -q "do not start subagents, do not delegate" && head -1 "$1" | grep -q "do not schedule tasks" && head -1 "$1" | grep -q "do not ask questions"' _ "$CTL/t3-brief"
+check "T3 brief carries the fixer prompt" grep -q "Target Chromium version: $VERSION" "$CTL/t3-brief"
+check "T3 fixer does not run claude -p" test "$(count "$CTL/claude-calls")" = 0
+check "T3 fixer log names the path and the thread" bash -c 'grep -q "agent path: T3 thread" "$1" && grep -q "T3 thread thr-test-1 ended with exit 0" "$1" && grep -q "fixed in T3" "$1"' _ "$RUN/logs/fixer-1.log"
+check "T3 fixer commit is pushed" bash -c 'git --git-dir="$1" log --format=%s chromium-159-stable | grep -q "^Port the test patch in a T3 thread"' _ "$WORK/engine-remote.git"
+check "T3 fixer sends no T3 alert" test "$(notify_count 'T3')" = 0
+
+fresh
+echo fail3-until-fixed > "$CTL/update-mode"
+echo ask > "$CTL/t3-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "T3 question fails both fixer attempts and the build step" test "$(run_state status)/$(run_state failed_step)/$(grep -c '|thread start' "$CTL/t3-calls")" = "failed/build/2"
+check "T3 question sends a high alert with the thread and question" grep -q $'^high\tArc Alive fixer agent asked a question\t.*thr-test-1.*Should I drop patch 0001' "$WORK/notify.log"
+check "T3 question does not fall back to claude -p" test "$(count "$CTL/claude-calls")" = 0
+
+fresh
+echo fail3-until-fixed > "$CTL/update-mode"
+echo fail > "$CTL/t3-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "failed T3 thread fails the attempt without claude -p" test "$(run_state status)/$(count "$CTL/claude-calls")" = "failed/0"
+check "failed T3 thread logs its error" grep -q "T3 thread thr-test-1 ended with exit 1" "$RUN/logs/fixer-1.log"
+
+fresh
+echo fail3-until-fixed > "$CTL/update-mode"
+echo down > "$CTL/t3-mode"
+touch "$CTL/fixer-noop"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "T3 down falls back to claude -p for both attempts" test "$(grep -c -- '--effort' "$CTL/claude-calls")/$(grep -c '|thread start' "$CTL/t3-calls" || true)" = "2/0"
+check "T3 down logs the fallback path" grep -q 'agent path: claude -p (opus, effort medium) because the T3 server did not list threads' "$RUN/logs/fixer-1.log"
+check "T3 down sends one throttled low note" test "$(grep -c $'^low\tArc Alive fixer ran without T3' "$WORK/notify.log")" = 1
+
+fresh
+echo fail4-until-fixed > "$CTL/update-mode"
+echo early-fail > "$CTL/t3-mode"
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "T3 CLI failing before a thread falls back to claude -p" test "$(run_state status)/$(grep -c -- '--effort' "$CTL/claude-calls")" = "done/1"
+check "early T3 failure is logged as the fallback reason" grep -q 'because the T3 CLI exited 1 before starting a thread: error: provider instance claudeAgent is not configured' "$RUN/logs/fixer-1.log"
+
+fresh
+echo fail3-until-fixed > "$CTL/update-mode"
+echo hang > "$CTL/t3-mode"
+ARC_FIXER_TIMEOUT=3 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+t3_hang_pid="$(cat "$CTL/t3-hang-pid" 2>/dev/null || echo 0)"
+check "T3 timeout fails the build step" test "$(run_state status)/$(run_state failed_step)" = "failed/build"
+check "T3 timeout kills the CLI" bash -c '! kill -0 "$1" 2>/dev/null' _ "$t3_hang_pid"
+check "T3 timeout is logged" grep -q 'fixer agent timed out after 3 seconds' "$RUN/logs/fixer-1.log"
+check "T3 timeout finds the thread and sends a high alert" grep -q $'^high\tArc Alive fixer agent timed out in T3\t.*thr-test-1' "$WORK/notify.log"
+check "T3 timeout does not fall back to claude -p" test "$(count "$CTL/claude-calls")" = 0
+unset ARC_T3_BIN
 
 echo "== kill -9 recovery"
 fresh

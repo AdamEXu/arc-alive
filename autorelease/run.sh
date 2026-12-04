@@ -481,7 +481,8 @@ run_fixer_agent() {
   (
     cd "$ARC_ENGINE_REPO"
     export ARC_CHROMIUM_SRC CHROMIUM_SRC="$ARC_CHROMIUM_SRC" DEVELOPER_DIR="$ARC_DEVELOPER_DIR" TART_HOME
-    arc_claude_run "$ARC_FIXER_TIMEOUT" "$effort" text "$(cat "$prompt_file")"
+    arc_agent_run "$ARC_FIXER_TIMEOUT" "$effort" "$prompt_file" \
+      "Arc Alive fixer: Chromium $version attempt $attempt ($(date -u '+%Y-%m-%d %H:%M:%SZ'))" "$ARC_ENGINE_REPO"
   ) >> "$logfile" 2>&1 || status=$?
   if [[ "$status" == 124 ]]; then
     printf '\nfixer agent timed out after %s seconds\n' "$ARC_FIXER_TIMEOUT" >> "$logfile"

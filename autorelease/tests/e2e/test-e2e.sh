@@ -150,7 +150,20 @@ case " $* " in
   *) touch "$CTL/fixed"; echo "fixed the patch conflict" ;;
 esac
 SH
-chmod +x "$STUBS"/* "$STUBS"/fake/*
+mkdir -p "$HOME/.t3/bin"
+cat > "$HOME/.t3/bin/t3" <<'SH'
+#!/bin/bash
+printf '%s|%s\n' "$PWD" "$*" >> "$CTL/t3-calls"
+case "$1 $2" in
+  "thread list") echo '[]'; exit 0 ;;
+  "thread start") ;;
+  *) exit 0 ;;
+esac
+cat > "$CTL/t3-brief"
+touch "$CTL/fixed"
+echo '{"threadId":"thr-e2e-1","runId":"run-1","status":"completed","reply":"fixed the patch conflict","error":null}'
+SH
+chmod +x "$STUBS"/* "$STUBS"/fake/* "$HOME/.t3/bin/t3"
 
 echo "preparing the local distribution origin"
 seed="$WORK/dist-seed"
@@ -374,7 +387,8 @@ poll
 check "poll launches the run once T9 is back" grep -q "launched run for Chromium $VERSION" "$WORK/poll.out"
 wait_run_end "" || true
 check "run stops at the post-build gates" test "$(run_state status)/$(run_state failed_step)" = "failed/postbuild_gates"
-check "the patch conflict started the Claude fixer" bash -c 'grep -q -- "--permission-mode bypassPermissions" "$1" && grep -q "Target Chromium version: $2" "$3"/logs/fixer-1.prompt.md' _ "$CTL/claude-calls" "$VERSION" "$RUN"
+check "the patch conflict started the fixer in a T3 thread" bash -c 'grep -q "|thread start --provider claudeAgent --model claude-opus-5-5 --option effort=medium " "$1" && grep -q "Target Chromium version: $2" "$3" && grep -q "T3 thread thr-e2e-1 ended with exit 0" "$4"/logs/fixer-1.log' _ "$CTL/t3-calls" "$VERSION" "$CTL/t3-brief" "$RUN"
+check "the T3 fixer did not also run claude -p" bash -c '! grep -q -- "--effort high\|--output-format text" "$1" 2>/dev/null' _ "$CTL/claude-calls"
 check "the build reran after the fixer" test "$(grep -c "^$VERSION " "$CTL/update-calls")" = 2
 check "the real release-scope gate passed" bash -c 'test "$(cat "$1/gates/10-release-scope.pass")" = pre' _ "$RUN"
 check "failed gate sends a high alert" test "$(ntfy_count 4 "Arc Alive autorelease failed at postbuild_gates")" = 1
