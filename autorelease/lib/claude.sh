@@ -79,7 +79,7 @@ arc_agent_fallback() {
   local seconds="$1" effort="$2" prompt_file="$3" why="$4" status=0
   arc_log "agent path: claude -p ($ARC_CLAUDE_MODEL, effort $effort) because $why"
   arc_notify_throttled t3-down 86400 low "Arc Alive fixer ran without T3" \
-    "The fixer agent on Side B ran through plain claude -p because $why. Keep the T3 Code desktop app running on Side B so fixer runs are T3 threads you can watch."
+    "The fixer agent on Side B ran through plain claude -p because $why. Keep the T3 Code desktop app running on Side B so fixer runs are T3 threads you can watch." || true
   arc_claude_run "$seconds" "$effort" text "$(cat "$prompt_file")" || status=$?
   return "$status"
 }
@@ -119,11 +119,11 @@ arc_agent_run() {
     0) ;;
     2)
       arc_notify high "Arc Alive fixer agent asked a question" \
-        "T3 thread ${thread:-unknown} (\"$title\") on Side B stopped to wait for an answer. The unattended pipeline counts that as a failed fixer attempt and moves on. Question: $reply"
+        "T3 thread ${thread:-unknown} (\"$title\") on Side B stopped to wait for an answer. The unattended pipeline counts that as a failed fixer attempt and moves on. Question: $reply" || true
       ;;
     124)
       arc_notify high "Arc Alive fixer agent timed out in T3" \
-        "The pipeline gave up on T3 thread ${thread:-unknown} (\"$title\") after $seconds seconds. The T3 CLI cannot stop a thread, so it may still be editing $project while the pipeline reruns the update. Stop it in T3 Code on Side B."
+        "The pipeline gave up on T3 thread ${thread:-unknown} (\"$title\") after $seconds seconds. The T3 CLI cannot stop a thread, so it may still be editing $project while the pipeline reruns the update. Stop it in T3 Code on Side B." || true
       ;;
   esac
   return "$status"

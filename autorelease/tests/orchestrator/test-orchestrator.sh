@@ -601,6 +601,17 @@ check "the fixer claude call gets the token" test "$(sort -u "$CTL/claude-token-
 check "run.sh and its build steps do not inherit the token" test "$(sort -u "$CTL/update-token-seen")" = none
 rm -f "$HOME/.arc-autorelease/claude-token"
 
+echo "== notify status"
+check "arc_notify returns a failed send and the throttle stamps only sends that worked" bash -c '
+  source "$1/lib/common.sh"
+  mkdir -p "$ARC_STATE_DIR"
+  rm -f "$ARC_STATE_DIR/notified-status-test"
+  ARC_NOTIFY_DRY_RUN=0 ARC_NTFY_TOPIC= arc_notify high title message 2>/dev/null && exit 1
+  ARC_NOTIFY_DRY_RUN=0 ARC_NTFY_TOPIC= arc_notify_throttled status-test 3600 high title message 2>/dev/null && exit 1
+  [[ ! -e "$ARC_STATE_DIR/notified-status-test" ]] || exit 1
+  ARC_NOTIFY_DRY_RUN=1 arc_notify_throttled status-test 3600 high title message >/dev/null || exit 1
+  [[ -s "$ARC_STATE_DIR/notified-status-test" ]]' _ "$P"
+
 echo "== kill -9 recovery"
 fresh
 echo block > "$CTL/update-mode"

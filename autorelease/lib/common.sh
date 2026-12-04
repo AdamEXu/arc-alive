@@ -281,7 +281,7 @@ arc_reap_process_group() {
 }
 
 arc_notify() {
-  "$ARC_AUTORELEASE_ROOT/notify.sh" "$@" || true
+  "$ARC_AUTORELEASE_ROOT/notify.sh" "$@"
 }
 
 arc_notify_throttled() {
@@ -291,7 +291,7 @@ arc_notify_throttled() {
   last="$(cat "$file" 2>/dev/null || echo 0)"
   [[ "$last" =~ ^[0-9]+$ ]] || last=0
   (( now - last >= interval )) || return 0
-  arc_notify "$level" "$title" "$message"
+  arc_notify "$level" "$title" "$message" || return
   mkdir -p "$ARC_STATE_DIR"
   printf '%s\n' "$now" > "$file"
 }

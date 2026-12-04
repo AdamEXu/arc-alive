@@ -181,7 +181,7 @@ record_failure() {
   fi
   notify_message="$(printf 'Target Chromium %s failed at step %s with exit %s (failure %s). The next retry is no earlier than %s. %s\n\nLast log lines:\n%s' \
     "$version" "$step" "$exit_code" "$count" "$(date -r "$retry_after" '+%Y-%m-%d %H:%M:%S')" "$publish_note" "$details")"
-  arc_notify "$level" "$title" "$notify_message"
+  arc_notify "$level" "$title" "$notify_message" || true
   log_run "step $step failed with exit $exit_code; retry no earlier than epoch $retry_after"
 }
 
@@ -594,7 +594,7 @@ finish_superseded() {
   fi
   log_run "live stable engine is already Chromium $live; stopping the run for $version without publishing"
   arc_notify default "Arc Alive autorelease skipped Chromium $version" \
-    "The live stable engine is already Chromium $live (published from another checkout), so Side B stopped its run for $version before publishing. Local engine commits stay in $ARC_ENGINE_REPO."
+    "The live stable engine is already Chromium $live (published from another checkout), so Side B stopped its run for $version before publishing. Local engine commits stay in $ARC_ENGINE_REPO." || true
   exit 0
 }
 
@@ -749,5 +749,5 @@ release_id="$(published_release_id)"
 if [[ "$(jq -r '.version // empty' "$ARC_STATE_DIR/pending-target.json" 2>/dev/null || true)" == "$version" ]]; then
   rm -f "$ARC_STATE_DIR/pending-target.json" "$ARC_STATE_DIR/pending/target.json"
 fi
-arc_notify default "Arc Alive $release_id published" "Arc Alive $release_id published (Chromium $version)."
+arc_notify default "Arc Alive $release_id published" "Arc Alive $release_id published (Chromium $version)." || true
 log_run "Chromium $version published as Arc Alive $release_id"

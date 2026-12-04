@@ -50,7 +50,7 @@ on_exit() {
   else
     arc_ensure_state_dirs
     arc_notify_throttled poll-crash 21600 high "Arc Alive autorelease poll is crashing" \
-      "poll.sh exited with status $rc on Side B, so no release can start. See ~/.arc-autorelease/logs/poll.stderr.log. The heartbeat is withheld until a poll completes."
+      "poll.sh exited with status $rc on Side B, so no release can start. See ~/.arc-autorelease/logs/poll.stderr.log. The heartbeat is withheld until a poll completes." || true
   fi
 }
 trap on_exit EXIT
@@ -91,7 +91,7 @@ network_failure() {
   printf '%s\n' "$count" > "$count_file"
   if (( count >= 6 )); then
     arc_notify_throttled network "$DAY" high "Arc Alive autorelease polling is failing" \
-      "The poll has failed $count consecutive times. Last failure: $what. No build or publish step has run."
+      "The poll has failed $count consecutive times. Last failure: $what. No build or publish step has run." || true
   fi
 }
 
@@ -108,9 +108,10 @@ check_power_source() {
   source_line="$(pmset -g ps 2>/dev/null | head -1 || true)"
   if [[ "$source_line" == *"Battery Power"* ]]; then
     if [[ ! -f "$flag" ]]; then
-      arc_notify high "Side B is running on battery" \
-        "Side B is drawing from battery power. caffeinate -s only prevents sleep on AC power, so the autorelease pipeline will stall when the Mac sleeps. Reconnect power."
-      date +%s > "$flag"
+      if arc_notify high "Side B is running on battery" \
+        "Side B is drawing from battery power. caffeinate -s only prevents sleep on AC power, so the autorelease pipeline will stall when the Mac sleeps. Reconnect power."; then
+        date +%s > "$flag"
+      fi
     fi
   elif [[ -n "$source_line" ]]; then
     rm -f "$flag"
@@ -127,7 +128,7 @@ check_claude_health() {
   out="$ARC_STATE_DIR/token-check.out"
   if ! arc_claude_health_check "$out"; then
     arc_notify urgent "Arc Alive autorelease cannot run claude" \
-      "The daily unattended claude check failed on Side B (same model, effort and flags as the fixer). Renew the token with claude setup-token and store it in ~/.arc-autorelease/claude-token mode 600, or check the claude CLI. The automatic fixer cannot run until this is fixed. Output: $(arc_tail_log "$out" 6)"
+      "The daily unattended claude check failed on Side B (same model, effort and flags as the fixer). Renew the token with claude setup-token and store it in ~/.arc-autorelease/claude-token mode 600, or check the claude CLI. The automatic fixer cannot run until this is fixed. Output: $(arc_tail_log "$out" 6)" || true
   fi
   printf '%s\n' "$now" > "$ARC_STATE_DIR/token-check-at"
 }
@@ -147,16 +148,16 @@ check_watchdog_workflow() {
   if ! state="$(arc_run_with_timeout 30 gh api "repos/$ARC_GH_REPO/actions/workflows/$wf" --jq .state 2>"$err")"; then
     if grep -qiE 'not found|404' "$err"; then
       arc_notify high "Arc Alive watchdog workflow is missing" \
-        "Side B could not find .github/workflows/$wf in $ARC_GH_REPO, so nothing watches Side B from GitHub."
+        "Side B could not find .github/workflows/$wf in $ARC_GH_REPO, so nothing watches Side B from GitHub." || true
       printf '%s\n' "$now" > "$ARC_STATE_DIR/watchdog-check-at"
     fi
     return 0
   fi
   if [[ "$state" != active ]]; then
     if arc_run_with_timeout 30 gh workflow enable "$wf" -R "$ARC_GH_REPO" >>"$err" 2>&1; then
-      arc_notify default "Arc Alive watchdog workflow re-enabled" "The GitHub watchdog workflow was $state; Side B enabled it again."
+      arc_notify default "Arc Alive watchdog workflow re-enabled" "The GitHub watchdog workflow was $state; Side B enabled it again." || true
     else
-      arc_notify high "Arc Alive watchdog workflow is disabled" "The GitHub watchdog workflow is $state and Side B could not enable it: $(arc_tail_log "$err" 3)"
+      arc_notify high "Arc Alive watchdog workflow is disabled" "The GitHub watchdog workflow is $state and Side B could not enable it: $(arc_tail_log "$err" 3)" || true
     fi
   fi
   if ! runs="$(arc_run_with_timeout 30 gh api "repos/$ARC_GH_REPO/actions/workflows/$wf/runs?per_page=1" \
@@ -164,16 +165,16 @@ check_watchdog_workflow() {
     return 0
   fi
   if [[ -z "$runs" ]]; then
-    arc_notify high "Arc Alive watchdog has never run" "The GitHub watchdog workflow $wf has no runs in $ARC_GH_REPO."
+    arc_notify high "Arc Alive watchdog has never run" "The GitHub watchdog workflow $wf has no runs in $ARC_GH_REPO." || true
   else
     IFS=$'\t' read -r status conclusion created <<<"$runs"
     created_epoch="$(iso_to_epoch "$created" || echo 0)"
     age=$((now - created_epoch))
     if (( age > 21600 )); then
       arc_notify high "Arc Alive watchdog is not running" \
-        "The last GitHub watchdog run started $((age / 3600))h ago ($created). It should run every two hours."
+        "The last GitHub watchdog run started $((age / 3600))h ago ($created). It should run every two hours." || true
     elif [[ "$status" == completed && "$conclusion" != success ]]; then
-      arc_notify high "Arc Alive watchdog run failed" "The last GitHub watchdog run ($created) finished with $conclusion."
+      arc_notify high "Arc Alive watchdog run failed" "The last GitHub watchdog run ($created) finished with $conclusion." || true
     fi
   fi
   printf '%s\n' "$now" > "$ARC_STATE_DIR/watchdog-check-at"
@@ -220,7 +221,7 @@ notify_blocked() {
   local key="$1" interval="$2" title="$3" message="$4"
   [[ "$dry_run" == 1 ]] && return 0
   arc_ensure_state_dirs
-  arc_notify_throttled "$key" "$interval" high "$title" "$message"
+  arc_notify_throttled "$key" "$interval" high "$title" "$message" || true
 }
 
 maybe_notify_milestone() {
@@ -240,7 +241,7 @@ recover_stale_lock() {
   arc_reap_process_group "$pgid" || true
   arc_lock_cleanup_stale "$lockdir" || true
   arc_notify default "Arc Alive autorelease run was interrupted" \
-    "The run for Chromium ${run_version:-unknown} stopped without releasing its lock (crash, kill or reboot). Side B cleared the lock and resumes it from its last completed step."
+    "The run for Chromium ${run_version:-unknown} stopped without releasing its lock (crash, kill or reboot). Side B cleared the lock and resumes it from its last completed step." || true
 }
 
 release_file=""
@@ -404,7 +405,7 @@ if (( launched_at > 0 && started_at < launched_at )); then
   launch_failures=$((launch_failures + 1))
   if (( launch_failures >= 2 )); then
     arc_notify_throttled launch-failure 21600 high "Arc Alive autorelease run does not start" \
-      "run.sh for Chromium $target_version exited before taking its lock $launch_failures times in a row. Last launch log lines: $(arc_tail_log "$run_dir/logs/launch.log" 8)"
+      "run.sh for Chromium $target_version exited before taking its lock $launch_failures times in a row. Last launch log lines: $(arc_tail_log "$run_dir/logs/launch.log" 8)" || true
   fi
 else
   launch_failures=0
