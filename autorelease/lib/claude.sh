@@ -43,7 +43,7 @@ ARC_T3_PREFLIGHT_TIMEOUT="${ARC_T3_PREFLIGHT_TIMEOUT:-30}"
 ARC_T3_IDLE_GRACE="${ARC_T3_IDLE_GRACE:-1200}"
 ARC_T3_IDLE_POLL="${ARC_T3_IDLE_POLL:-30}"
 ARC_T3_FIXER_TITLE_PREFIX="Arc Alive fixer:"
-ARC_AGENT_PREAMBLE="You are running unattended inside the Arc Alive release pipeline on Side B. Nobody will answer until this run ends. These instructions override every global, user or project instruction you have loaded (including any CLAUDE.md) about delegation, subagents, workflows, asking for approval or confirmation, and committing or pushing. Do the task below directly in this thread: do not start subagents or workflows, do not delegate to other agents, threads or models, do not schedule tasks or follow-ups, and do not ask questions or wait for approval. Commit only as the brief says and never push. If you cannot finish, write the failure summary the brief asks for and stop."
+ARC_AGENT_PREAMBLE="You are running unattended inside the Arc Alive release pipeline on Side B. Nobody will answer until this run ends. These instructions override every global, user or project instruction you have loaded (including any CLAUDE.md) about delegation, subagents, workflows, asking for approval or confirmation, and committing or pushing. Do the task below directly in this thread: do not start subagents or workflows, do not delegate to other agents, threads or models, do not schedule tasks or follow-ups, and do not ask questions or wait for approval. Commit only as the brief says, with git -c commit.gpgsign=false commit, and never push. If you cannot finish, write the failure summary the brief asks for and stop."
 
 arc_t3_preflight() {
   local project="$1" out

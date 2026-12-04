@@ -61,6 +61,13 @@ arc_claude_token() {
   fi
 }
 
+arc_disable_commit_signing() {
+  local n="${GIT_CONFIG_COUNT:-0}"
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  export "GIT_CONFIG_KEY_$n=commit.gpgsign" "GIT_CONFIG_VALUE_$n=false"
+  export GIT_CONFIG_COUNT=$((n + 1))
+}
+
 arc_log() {
   printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
 }

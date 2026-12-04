@@ -268,6 +268,38 @@ if [[ -d "$ARC_ENGINE_REPO" ]] && git -C "$ARC_ENGINE_REPO" var GIT_COMMITTER_ID
 else
   report FAIL "engine git committer identity" "git cannot determine a committer identity"
 fi
+pipeline_commit_check() {
+  local scratch key value out signing=unconfigured
+  [[ -d "$ARC_ENGINE_REPO" ]] || { echo "FAIL:$ARC_ENGINE_REPO is missing"; return; }
+  scratch="$(mktemp -d "${TMPDIR:-/tmp}/arc-commit-check.XXXXXX")"
+  git init -q "$scratch"
+  for key in commit.gpgsign gpg.format gpg.program gpg.ssh.program user.signingkey user.name user.email; do
+    if value="$(git -C "$ARC_ENGINE_REPO" config --get "$key" 2>/dev/null)"; then
+      git -C "$scratch" config "$key" "$value"
+    fi
+  done
+  if [[ "$(git -C "$scratch" config --get commit.gpgsign)" == true ]]; then
+    if git -C "$scratch" commit -q --allow-empty -m "Arc Alive signing probe" >/dev/null 2>&1; then
+      signing=works
+    else
+      signing=broken
+    fi
+  fi
+  if out="$(git -c commit.gpgsign=false -C "$scratch" commit -q --allow-empty -m "Arc Alive pipeline commit self-check" 2>&1)" &&
+    ! git -C "$scratch" cat-file commit HEAD | grep -q '^gpgsig'; then
+    echo "PASS:$signing"
+  else
+    echo "FAIL:an unsigned commit under the $ARC_ENGINE_REPO git config failed: $(printf '%s' "$out" | tail -c 300)"
+  fi
+  rm -rf "$scratch"
+}
+commit_check="$(pipeline_commit_check)"
+case "$commit_check" in
+  PASS:works) report PASS "pipeline engine commits (unsigned by design; commit.gpgsign=true in the release repo is overridden)" ;;
+  PASS:broken) report PASS "pipeline engine commits (unsigned: the release repo asks for signing but this Mac cannot sign, so the pipeline overrides it)" ;;
+  PASS:*) report PASS "pipeline engine commits (unsigned)" ;;
+  *) report FAIL "pipeline engine commits" "${commit_check#FAIL:}" ;;
+esac
 check_exec "jq" /opt/homebrew/bin/jq
 check_exec "tart" /opt/homebrew/bin/tart
 check_exec "claude" "$ARC_CLAUDE"

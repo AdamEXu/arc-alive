@@ -58,7 +58,7 @@ if [[ "$dry_run" == 1 ]]; then
     "$ARC_CHROMIUM_SRC" "$ARC_CHROMIUM_SRC" "$ARC_DEVELOPER_DIR" "$TART_HOME" \
     "$ARC_ENGINE_REPO/scripts/update_chromium.sh" "$version"
   echo "fixer on update_chromium.sh exit 1, 3 or 4: $ARC_CLAUDE -p --model $ARC_CLAUDE_MODEL --effort medium|high --permission-mode bypassPermissions"
-  echo "engine commit: git -C $ARC_ENGINE_REPO commit -m 'Target Chromium $version', then the pre-build gates run again"
+  echo "engine commit: git -c commit.gpgsign=false -C $ARC_ENGINE_REPO commit -m 'Target Chromium $version' (pipeline commits are unsigned), then the pre-build gates run again"
   echo "package command:"
   echo "  $ARC_AUTORELEASE_ROOT/package-engine.sh $ARC_STATE_DIR/runs/$version"
   echo "post-build gates:"
@@ -72,6 +72,7 @@ if [[ "$dry_run" == 1 ]]; then
 fi
 
 export DEVELOPER_DIR="$ARC_DEVELOPER_DIR"
+arc_disable_commit_signing
 if [[ -z "${TMPDIR:-}" ]]; then
   TMPDIR="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /tmp)"
 fi
@@ -248,7 +249,7 @@ write_target_json() {
 }
 
 engine_git() {
-  git -C "$ARC_ENGINE_REPO" "$@"
+  git -c commit.gpgsign=false -C "$ARC_ENGINE_REPO" "$@"
 }
 
 engine_tracked_changes() {

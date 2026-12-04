@@ -178,9 +178,10 @@ case "$mode" in
   hang) sleep 300 & echo $! > "$CTL/t3-hang-pid"; wait; exit 1 ;;
 esac
 cd "$project"
+unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
 echo "ported" >> chromium-patches/0001-test.patch
 git add chromium-patches/0001-test.patch
-git commit -qm "Port the test patch in a T3 thread"
+git -c commit.gpgsign=false commit -qm "Port the test patch in a T3 thread"
 touch "$CTL/fixed"
 echo '{"threadId":"thr-test-1","runId":"run-1","status":"completed","reply":"fixed in T3","error":null}'
 SH
@@ -320,6 +321,9 @@ done
 ln -s "$real_xcode" "$ARC_DEVELOPER_DIR"
 git clone -q -b chromium-159-stable "$WORK/engine-remote.git" "$ARC_ENGINE_REPO"
 git -C "$ARC_ENGINE_REPO" checkout -q -b release-159 --track origin/chromium-159-stable
+git -C "$ARC_ENGINE_REPO" config commit.gpgsign true
+git -C "$ARC_ENGINE_REPO" config gpg.format ssh
+git -C "$ARC_ENGINE_REPO" config user.signingkey "$WORK/no-such-signing-key.pub"
 cat > "$WORK/engine-remote.git/hooks/pre-receive" <<SH
 #!/bin/bash
 if [[ -f "$CTL/reject-engine-push" ]]; then echo "rejected for test" >&2; exit 1; fi
@@ -501,6 +505,8 @@ check "engine branch pushed with the target commit" test "$(remote_log | head -1
 check "update ran with the T9 Xcode and --official" grep -q "^$VERSION --official|ok|Seed engine|$ARC_DEVELOPER_DIR\$" "$CTL/update-calls"
 check "published notification sent" notified 'Arc Alive 2026.49.0 published'
 check "pending target cleared after publish" test ! -e "$STATE/pending-target.json"
+check "the release repo demands a signature this Mac cannot make" bash -c '! git -C "$1" commit -q --allow-empty -m probe 2>/dev/null' _ "$ARC_ENGINE_REPO"
+check "pipeline engine commits are unsigned under that config" bash -c 'test "$(git -C "$1" log -1 --format=%s)" = "Target Chromium $2" && ! git -C "$1" cat-file commit HEAD | grep -q "^gpgsig"' _ "$ARC_ENGINE_REPO" "$VERSION"
 if pgrep -f 'update_chromium\.sh|scripts/build\.sh|scripts/package\.sh|run_vm_tests|(^|/)(autoninja|ninja|siso)( |$)' >/dev/null 2>&1; then
   pass "stale build lock check skipped: a real build is running on this Mac"
 else
@@ -552,7 +558,7 @@ check "T3 fixer completes the run" test "$(run_state status)" = "done"
 check "T3 preflight lists the release tree's threads" grep -q "|thread list --project $ARC_ENGINE_REPO --json\$" "$CTL/t3-calls"
 check "T3 thread runs opus at medium effort in the release tree and waits" grep -qE "\|thread start --provider claudeAgent --model claude-opus-5-5 --option effort=medium --title Arc Alive fixer: Chromium $VERSION attempt 1 \(.*\) --wait --json $ARC_ENGINE_REPO -\$" "$CTL/t3-calls"
 check "T3 brief opens with the unattended preamble" bash -c 'head -1 "$1" | grep -q "do not start subagents or workflows, do not delegate" && head -1 "$1" | grep -q "do not schedule tasks" && head -1 "$1" | grep -q "do not ask questions or wait for approval"' _ "$CTL/t3-brief"
-check "T3 preamble overrides global delegation, approval and commit instructions" bash -c 'head -1 "$1" | grep -q "override every global, user or project instruction you have loaded (including any CLAUDE.md) about delegation, subagents, workflows, asking for approval or confirmation, and committing or pushing" && head -1 "$1" | grep -q "Commit only as the brief says and never push"' _ "$CTL/t3-brief"
+check "T3 preamble overrides global delegation, approval and commit instructions" bash -c 'head -1 "$1" | grep -q "override every global, user or project instruction you have loaded (including any CLAUDE.md) about delegation, subagents, workflows, asking for approval or confirmation, and committing or pushing" && head -1 "$1" | grep -q "git -c commit.gpgsign=false commit, and never push"' _ "$CTL/t3-brief"
 check "T3 brief carries the fixer prompt" grep -q "Target Chromium version: $VERSION" "$CTL/t3-brief"
 check "T3 fixer does not run claude -p" test "$(count "$CTL/claude-calls")" = 0
 check "T3 fixer log names the path and the thread" bash -c 'grep -q "agent path: T3 thread" "$1" && grep -q "T3 thread thr-test-1 ended with exit 0" "$1" && grep -q "fixed in T3" "$1"' _ "$RUN/logs/fixer-1.log"
