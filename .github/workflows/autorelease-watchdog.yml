@@ -1,0 +1,54 @@
+name: autorelease-watchdog
+
+on:
+  schedule:
+    - cron: '11 */2 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: autorelease-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Restore watchdog state
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/watchdog-state
+          key: watchdog-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: watchdog-state-
+
+      - name: Run watchdog
+        run: LAST_COMMIT_TIME="$(git log -1 --format=%ct)" ./autorelease/watchdog/check.sh
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          AUTORELEASE_HEARTBEAT: ${{ vars.AUTORELEASE_HEARTBEAT }}
+          STATE_DIR: ${{ runner.temp }}/watchdog-state
+
+      - name: Save watchdog state
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/watchdog-state
+          key: watchdog-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Report watchdog failure
+        if: failure()
+        run: |
+          curl -fsS --max-time 20 --retry 2 --retry-all-errors -o /dev/null \
+            -H "Title: Arc Alive watchdog itself failed" \
+            -H "Priority: urgent" \
+            -H "Tags: rotating_light" \
+            -d "The autorelease watchdog workflow failed. Open the workflow run in AdamEXu/arc-alive and fix the watchdog." \
+            "https://ntfy.sh/${NTFY_TOPIC}"
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
