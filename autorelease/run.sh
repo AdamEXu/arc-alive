@@ -484,10 +484,20 @@ run_fixer_agent() {
     arc_agent_run "$ARC_FIXER_TIMEOUT" "$effort" "$prompt_file" \
       "Arc Alive fixer: Chromium $version attempt $attempt ($(date -u '+%Y-%m-%d %H:%M:%SZ'))" "$ARC_ENGINE_REPO"
   ) >> "$logfile" 2>&1 || status=$?
-  if [[ "$status" == 124 ]]; then
+  if [[ "$status" == 124 || "$status" == 125 ]]; then
     printf '\nfixer agent timed out after %s seconds\n' "$ARC_FIXER_TIMEOUT" >> "$logfile"
   fi
   return "$status"
+}
+
+settle_fixer_threads() {
+  local logfile="$1" busy
+  if busy="$(arc_t3_wait_fixers_idle "$ARC_ENGINE_REPO" "$ARC_T3_IDLE_GRACE")"; then
+    return 0
+  fi
+  printf 'T3 fixer thread(s) %s are still running in %s after waiting %s seconds; update_chromium.sh does not run while a fixer may edit the release tree. Stop them in T3 Code on Side B.\n' \
+    "$busy" "$ARC_ENGINE_REPO" "$ARC_T3_IDLE_GRACE" >> "$logfile"
+  fail_run build "$logfile" 125 "$ARC_RETRY_DELAY" high "Arc Alive fixer thread still running in T3"
 }
 
 run_build_step() {
@@ -495,6 +505,7 @@ run_build_step() {
   begin_step "$step"
   current_log="$logfile"
   printf '\n== build at %s ==\n' "$(date -u '+%Y-%m-%d %H:%M:%SZ')" >> "$logfile"
+  settle_fixer_threads "$logfile"
   if shortage="$(arc_disk_shortage)"; then
     printf 'refusing to start the build: %s\n' "$shortage" >> "$logfile"
     fail_run "$step" "$logfile" 28 1800
@@ -527,6 +538,11 @@ run_build_step() {
     log_run "update_chromium.sh exited $update_status; starting fixer attempt $total (effort $effort)"
     agent_status=0
     run_fixer_agent "$total" "$effort" "$update_status" "$logfile" || agent_status=$?
+    if [[ "$agent_status" == 125 ]]; then
+      printf 'fixer agent attempt %s timed out and its T3 thread was still running %s seconds later; update_chromium.sh does not rerun while it may edit the release tree. Stop the thread in T3 Code on Side B.\n' \
+        "$total" "$ARC_T3_IDLE_GRACE" >> "$logfile"
+      fail_run "$step" "$logfile" 125 "$ARC_RETRY_DELAY" high "Arc Alive fixer thread still running in T3"
+    fi
     if [[ "$agent_status" != 0 ]]; then
       printf 'fixer agent attempt %s exited %s; rerunning update_chromium.sh anyway\n' "$total" "$agent_status" >> "$logfile"
     fi

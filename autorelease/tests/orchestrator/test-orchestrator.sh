@@ -142,14 +142,24 @@ cat > "$WORK/t3bin/t3" <<'SH'
 #!/bin/bash
 printf '%s|%s\n' "$PWD" "$*" >> "$CTL/t3-calls"
 mode="$(cat "$CTL/t3-mode" 2>/dev/null || echo ok)"
+status="$(cat "$CTL/t3-thread-status" 2>/dev/null || echo completed)"
+busy_polls="$(cat "$CTL/t3-busy-polls" 2>/dev/null || echo 0)"
+(( busy_polls > 0 )) && status=running
 case "$1 $2" in
   "thread list")
     if [[ "$mode" == down ]]; then echo "error: could not reach the T3 server" >&2; exit 1; fi
     if [[ -f "$CTL/t3-thread-title" ]]; then
-      jq -n --arg t "$(cat "$CTL/t3-thread-title")" '[{threadId:"thr-test-1", title:$t, link:"https://app.t3.codes/threads/env/thr-test-1"}]'
+      jq -n --arg t "$(cat "$CTL/t3-thread-title")" --arg s "$status" '[{threadId:"thr-test-1", title:$t, status:$s, link:"https://app.t3.codes/threads/env/thr-test-1"}]'
     else
       echo '[]'
     fi
+    exit 0
+    ;;
+  "thread show")
+    if [[ "$mode" == down ]]; then echo "error: could not reach the T3 server" >&2; exit 1; fi
+    (( busy_polls > 0 )) && echo $((busy_polls - 1)) > "$CTL/t3-busy-polls"
+    jq -n --arg s "$status" --arg m "$(cat "$CTL/t3-runtime-mode" 2>/dev/null || echo full-access)" \
+      '{thread:{threadId:"thr-test-1", status:$s, activeRunId:(if $s == "running" then "run-1" else null end), pendingRequestCount:0, pendingBackgroundTasks:[], runtimeMode:$m}, error:null}'
     exit 0
     ;;
   "thread start") ;;
@@ -536,7 +546,8 @@ echo fail4-until-fixed > "$CTL/update-mode"
 check "T3 fixer completes the run" test "$(run_state status)" = "done"
 check "T3 preflight lists the release tree's threads" grep -q "|thread list --project $ARC_ENGINE_REPO --json\$" "$CTL/t3-calls"
 check "T3 thread runs opus at medium effort in the release tree and waits" grep -qE "\|thread start --provider claudeAgent --model claude-opus-5-5 --option effort=medium --title Arc Alive fixer: Chromium $VERSION attempt 1 \(.*\) --wait --json $ARC_ENGINE_REPO -\$" "$CTL/t3-calls"
-check "T3 brief opens with the unattended preamble" bash -c 'head -1 "$1" | grep -q "do not start subagents, do not delegate" && head -1 "$1" | grep -q "do not schedule tasks" && head -1 "$1" | grep -q "do not ask questions"' _ "$CTL/t3-brief"
+check "T3 brief opens with the unattended preamble" bash -c 'head -1 "$1" | grep -q "do not start subagents or workflows, do not delegate" && head -1 "$1" | grep -q "do not schedule tasks" && head -1 "$1" | grep -q "do not ask questions or wait for approval"' _ "$CTL/t3-brief"
+check "T3 preamble overrides global delegation, approval and commit instructions" bash -c 'head -1 "$1" | grep -q "override every global, user or project instruction you have loaded (including any CLAUDE.md) about delegation, subagents, workflows, asking for approval or confirmation, and committing or pushing" && head -1 "$1" | grep -q "Commit only as the brief says and never push"' _ "$CTL/t3-brief"
 check "T3 brief carries the fixer prompt" grep -q "Target Chromium version: $VERSION" "$CTL/t3-brief"
 check "T3 fixer does not run claude -p" test "$(count "$CTL/claude-calls")" = 0
 check "T3 fixer log names the path and the thread" bash -c 'grep -q "agent path: T3 thread" "$1" && grep -q "T3 thread thr-test-1 ended with exit 0" "$1" && grep -q "fixed in T3" "$1"' _ "$RUN/logs/fixer-1.log"
@@ -554,9 +565,11 @@ check "T3 question does not fall back to claude -p" test "$(count "$CTL/claude-c
 fresh
 echo fail3-until-fixed > "$CTL/update-mode"
 echo fail > "$CTL/t3-mode"
+echo approval-required > "$CTL/t3-runtime-mode"
 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
 check "failed T3 thread fails the attempt without claude -p" test "$(run_state status)/$(count "$CTL/claude-calls")" = "failed/0"
 check "failed T3 thread logs its error" grep -q "T3 thread thr-test-1 ended with exit 1" "$RUN/logs/fixer-1.log"
+check "a fixer thread outside full-access mode sends a high alert" grep -q $'^high\tArc Alive fixer thread was not full-access\t.*approval-required' "$WORK/notify.log"
 
 fresh
 echo fail3-until-fixed > "$CTL/update-mode"
@@ -577,13 +590,32 @@ check "early T3 failure is logged as the fallback reason" grep -q 'because the T
 fresh
 echo fail3-until-fixed > "$CTL/update-mode"
 echo hang > "$CTL/t3-mode"
-ARC_FIXER_TIMEOUT=3 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+echo 2 > "$CTL/t3-busy-polls"
+ARC_FIXER_TIMEOUT=3 ARC_T3_IDLE_GRACE=20 ARC_T3_IDLE_POLL=1 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
 t3_hang_pid="$(cat "$CTL/t3-hang-pid" 2>/dev/null || echo 0)"
 check "T3 timeout fails the build step" test "$(run_state status)/$(run_state failed_step)" = "failed/build"
 check "T3 timeout kills the CLI" bash -c '! kill -0 "$1" 2>/dev/null' _ "$t3_hang_pid"
 check "T3 timeout is logged" grep -q 'fixer agent timed out after 3 seconds' "$RUN/logs/fixer-1.log"
-check "T3 timeout finds the thread and sends a high alert" grep -q $'^high\tArc Alive fixer agent timed out in T3\t.*thr-test-1' "$WORK/notify.log"
+check "T3 timeout waits for the still-running thread to stop" bash -c 'grep -q "T3 thread thr-test-1 outlived the 3 second fixer timeout" "$1" && grep -q "T3 thread thr-test-1 stopped" "$1"' _ "$RUN/logs/fixer-1.log"
+check "the update reruns only after the timed-out thread stopped" test "$(count "$CTL/update-calls")/$(cat "$CTL/t3-busy-polls")" = "3/0"
+check "T3 timeout finds the thread and sends a high alert" grep -q $'^high\tArc Alive fixer agent timed out in T3\t.*thr-test-1.*waited until the thread stopped' "$WORK/notify.log"
 check "T3 timeout does not fall back to claude -p" test "$(count "$CTL/claude-calls")" = 0
+
+fresh
+echo fail3-until-fixed > "$CTL/update-mode"
+echo hang > "$CTL/t3-mode"
+echo running > "$CTL/t3-thread-status"
+ARC_FIXER_TIMEOUT=3 ARC_T3_IDLE_GRACE=2 ARC_T3_IDLE_POLL=1 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "a T3 thread still busy after the grace period fails the build step" test "$(run_state status)/$(run_state failed_step)/$(run_state last_exit_code)" = "failed/build/125"
+check "a still-busy T3 thread stops the run before another update or fixer" test "$(count "$CTL/update-calls")/$(grep -c '|thread start' "$CTL/t3-calls")" = "1/1"
+check "a still-busy T3 thread sends a high alert" grep -q $'^high\tArc Alive fixer thread still running in T3' "$WORK/notify.log"
+echo ok > "$CTL/t3-mode"
+ARC_T3_IDLE_GRACE=2 ARC_T3_IDLE_POLL=1 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "a retried run waits for a fixer thread left running and refuses to update" test "$(run_state last_exit_code)/$(count "$CTL/update-calls")/$(grep -c '|thread start' "$CTL/t3-calls")" = "125/1/1"
+check "the refusal names the busy thread" grep -q 'T3 fixer thread(s) thr-test-1 are still running' "$RUN/logs/build.log"
+echo completed > "$CTL/t3-thread-status"
+ARC_T3_IDLE_GRACE=2 ARC_T3_IDLE_POLL=1 "$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "once the old thread stops the retried run fixes and finishes" test "$(run_state status)" = "done"
 unset ARC_T3_BIN
 
 echo "== claude token scope"
