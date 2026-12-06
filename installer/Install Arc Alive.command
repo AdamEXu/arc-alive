@@ -82,15 +82,22 @@ if [ "$MODE" != fresh ]; then
   case "$INSTALLED_BUILD" in *[!0-9]*|"") fail "Arc in Applications could not be read. Reinstall Arc, then $(rerun "open this installer again." "run the install command again:")" ;; esac
 fi
 
-# Never replace Arc with an older build: a newer Arc is usable only if it is
-# itself a known-good untouched release.
+# A newer known-good untouched Arc is patched in place. A newer official Arc
+# that Arc Alive does not know yet is replaced by the pinned release.
 LOCAL_ONLY=0
 if [ -n "$INSTALLED_BUILD" ] && [ "$INSTALLED_BUILD" -gt "$PIN_BUILD" ]; then
+  INSTALLED_VERSION="$(app_value "$DESTAPP" CFBundleShortVersionString)"
   if [ "$MODE" = replace ] && validate_stock_app "$DESTAPP"; then
     LOCAL_ONLY=1
+  elif [ "$MODE" = replace ] && validate_official_app "$DESTAPP"; then
+    log "warning: installed Arc $INSTALLED_VERSION ($INSTALLED_BUILD) is official but not known-good ($UNKNOWN_REASON); installing the pinned Arc $PIN_VERSION ($PIN_BUILD) instead, which downgrades the Arc app"
+    say "Arc Alive does not support Arc $INSTALLED_VERSION yet, so it installs Arc $PIN_VERSION, the newest Arc it supports."
+  elif [ "$MODE" = replace ]; then
+    log "installed build $INSTALLED_BUILD is newer than pinned $PIN_BUILD and not an untouched official Arc: $CHECK_REASON"
+    fail "Arc in Applications has been changed, so Arc Alive cannot use it. Install Arc again from arc.net, then $(rerun "open this installer again." "run the install command again:")"
   else
-    log "installed build $INSTALLED_BUILD is newer than pinned $PIN_BUILD: ${CHECK_REASON:-patched copy}"
-    fail "Your Arc is newer than this installer supports. Get the latest Arc Alive installer."
+    log "installed Arc Alive is built from Arc $INSTALLED_VERSION ($INSTALLED_BUILD), newer than pinned $PIN_BUILD"
+    fail "Arc Alive on this Mac was set up from Arc $INSTALLED_VERSION, which is newer than the Arc $PIN_VERSION this installer uses, so nothing was changed. Arc Alive keeps itself up to date through Check for Updates in Arc."
   fi
 fi
 
@@ -144,14 +151,16 @@ install_store() {
 
 # Opening a profile with an older engine than last used can damage it.
 check_engine_not_older() {
-  [ "$(marker_value "$DESTAPP" engine)" = replacement ] || return 0
+  [ "$MODE" = replace ] || [ "$(marker_value "$DESTAPP" engine)" = replacement ] || return 0
   local installed new
   installed="$(engine_version_of_app "$DESTAPP")"
   new="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$STORE_ROOT/Active/ArcCore.framework/Versions/A/Resources/Info.plist" 2>/dev/null || true)"
   log "installed engine ${installed:-unknown}, store engine ${new:-unknown}"
-  if [ -n "$installed" ] && [ -n "$new" ] && version_lt "$new" "$installed"; then
-    fail "Arc Alive is installed with a newer engine than this installer has. Get the latest Arc Alive installer."
+  [ -n "$installed" ] && [ -n "$new" ] && version_lt "$new" "$installed" || return 0
+  if is_arc_alive "$DESTAPP"; then
+    fail "Arc Alive on this Mac already has a newer engine ($installed) than this installer ($new), so Arc was not changed."
   fi
+  fail "Your Arc uses a newer Chromium engine ($installed) than Arc Alive ($new), and opening your profile with an older engine can damage it. Arc was not changed. Try again after Arc Alive updates to Chromium ${installed%%.*}."
 }
 
 ask_dia_import

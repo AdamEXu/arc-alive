@@ -184,6 +184,19 @@ validate_stock_app() {
   log "verified official Arc $CHECK_VERSION ($CHECK_BUILD) at $app, executable SHA-256 $CHECK_SUM"
 }
 
+# For an Arc that validate_stock_app just refused: sets UNKNOWN_REASON to that
+# refusal, and CHECK_REASON on failure.
+validate_official_app() {
+  UNKNOWN_REASON="$CHECK_REASON"
+  [ "$(app_value "$1" CFBundleIdentifier)" = "company.thebrowser.Browser" ] || { CHECK_REASON="not Arc"; return 1; }
+  if [ -n "${KEEPALIVE_TEST_SKIP_STOCK_SIGNATURE:-}" ]; then
+    log "test mode: official signature check skipped"
+  else
+    verify_signature -R="$TBC_REQUIREMENT" "$1" || { CHECK_REASON="The Browser Company signature is not intact"; return 1; }
+  fi
+  log "verified official Arc $(app_value "$1" CFBundleShortVersionString) ($(app_value "$1" CFBundleVersion)) at $1"
+}
+
 validate_pinned_app() {
   validate_stock_app "$1" || return 1
   if [ "$CHECK_VERSION" != "$PIN_VERSION" ] || [ "$CHECK_BUILD" != "$PIN_BUILD" ]; then

@@ -421,6 +421,44 @@ printf 'backup\n' > "$SUPPORT_TEST/Profile Backups/backup"
 "$PKG/Uninstall Arc Alive.command" >"$WORK/uninstall-again.out" 2>&1
 [ -f "$SUPPORT_TEST/Profile Backups/backup" ] || { echo "a real profile backup was removed" >&2; exit 1; }
 
+NEWER="$WORK/newer/Arc.app"
+ditto "$OFFICIAL" "$NEWER"
+plutil -replace CFBundleShortVersionString -string 9.9.9 "$NEWER/Contents/Info.plist"
+plutil -replace CFBundleVersion -string 99999 "$NEWER/Contents/Info.plist"
+NEWER_SHA="$(sha256 "$NEWER/Contents/MacOS/Arc")"
+rm -rf "$DEST"
+ditto "$NEWER" "$DEST"
+if printf '\n' | KEEPALIVE_TEST_SKIP_STOCK_SIGNATURE='' ARC_ALIVE_LAUNCHED_BY=curl "$PKG/Install Arc Alive.command" >"$WORK/newer-changed.out" 2>&1; then
+  echo "installer accepted a newer Arc without an intact official signature" >&2; exit 1
+fi
+grep -qF "Arc in Applications has been changed, so Arc Alive cannot use it. Install Arc again from arc.net, then run the install command again:" "$WORK/newer-changed.out" ||
+  { cat "$WORK/newer-changed.out"; echo "changed newer Arc failure text changed" >&2; exit 1; }
+if grep -qi "latest" "$WORK/newer-changed.out"; then cat "$WORK/newer-changed.out"; echo "failure points to a newer installer" >&2; exit 1; fi
+[ "$(sha256 "$DEST/Contents/MacOS/Arc")" = "$NEWER_SHA" ] && [ ! -e "$DEST/Contents/Resources/keepalive-install.txt" ] ||
+  { echo "a refused newer Arc was changed" >&2; exit 1; }
+
+plutil -replace CFBundleShortVersionString -string 999.0.0.0 "$DEST/Contents/Frameworks/ArcCore.framework/Versions/A/Resources/Info.plist"
+if printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/newer-engine.out" 2>&1; then
+  echo "installer replaced an Arc whose engine is newer than Arc Alive's" >&2; exit 1
+fi
+grep -qF "Your Arc uses a newer Chromium engine (999.0.0.0) than Arc Alive (159.0.8154.34)" "$WORK/newer-engine.out" ||
+  { cat "$WORK/newer-engine.out"; echo "newer stock engine failure text changed" >&2; exit 1; }
+[ "$(sha256 "$DEST/Contents/MacOS/Arc")" = "$NEWER_SHA" ] && [ ! -e "$DEST/Contents/Resources/keepalive-install.txt" ] ||
+  { echo "a newer stock engine refusal changed Arc" >&2; exit 1; }
+rm -rf "$DEST"
+
+ditto "$NEWER" "$DEST"
+printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/newer-official.out" 2>&1 ||
+  { cat "$WORK/newer-official.out"; echo "installer refused a newer official Arc" >&2; exit 1; }
+grep -qF "Arc Alive does not support Arc 9.9.9 yet, so it installs Arc $VERSION, the newest Arc it supports." "$WORK/newer-official.out" ||
+  { cat "$WORK/newer-official.out"; echo "newer official Arc notice missing" >&2; exit 1; }
+grep -q "warning: installed Arc 9.9.9 (99999) is official but not known-good" "$(ls -t "$FAKEHOME/Library/Logs/Arc Alive/"install-*.log | head -n 1)" ||
+  { echo "app downgrade not logged" >&2; exit 1; }
+[ "$(sed -n 's/^format: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = 2 ] &&
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$DEST/Contents/Info.plist")" = "$BUILD" ] ||
+  { echo "newer official Arc was not replaced by the pinned release" >&2; exit 1; }
+codesign --verify --deep --strict=sideband "$DEST"
+
 echo "shell format sandbox test passed"
 echo "curl-mode install output:"
 cat "$WORK/install.out"
