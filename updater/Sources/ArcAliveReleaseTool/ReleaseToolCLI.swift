@@ -392,7 +392,7 @@ public enum ArcAliveReleaseToolCLI {
         #endif
     }
 
-    static let defaultArcBuilds: [UInt64] = [89123, 89666, 90280, 90370, 90755, 90936, 91305, 91404, 91442, 91540]
+    static let defaultArcBuilds: [UInt64] = [89123, 89666, 90280, 90370, 90755, 90936, 91305, 91404, 91442, 91540, 91669, 92241]
 
     static func usage() -> String {
         """

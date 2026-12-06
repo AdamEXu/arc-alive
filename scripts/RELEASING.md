@@ -135,7 +135,7 @@ scripts/fetch-arc-binaries.sh \
   --output-dir /path/to/archived
 ```
 
-The script extracts `Arc.app/Contents/MacOS/Arc` as `Arc-<build>` for each of the ten builds in `known-releases.txt` and refuses any missing file or SHA-256 mismatch. Pass every verified binary with `--arc-binary`. `--arc-build` defaults to the known build list; pass it only to change that list. `--same-profile-as` may be repeated when a previous engine uses the same profile layout. Comma-separated lists also work for `--arch`, `--shell-format`, `--arc-build` and `--same-profile-as`.
+The script extracts `Arc.app/Contents/MacOS/Arc` as `Arc-<build>` for each build in `known-releases.txt` and refuses any missing file or SHA-256 mismatch. Pass every verified binary with `--arc-binary`. `--arc-build` defaults to the known build list; pass it only to change that list. `--same-profile-as` may be repeated when a previous engine uses the same profile layout. Comma-separated lists also work for `--arch`, `--shell-format`, `--arc-build` and `--same-profile-as`.
 
 Use one output folder per engine serial and keep it: a later rollback description needs that engine's `engine.json`.
 

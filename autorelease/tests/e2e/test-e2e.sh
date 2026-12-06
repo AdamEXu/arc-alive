@@ -173,7 +173,7 @@ python3 - "$seed/known-releases.txt" "$WORK/arc-binaries" <<'PY'
 import hashlib, os, sys
 known_path, outdir = sys.argv[1:]
 rows = []
-for index, build in enumerate((89123, 89666, 90280, 90370, 90755, 90936, 91305, 91404, 91442, 91540), 1):
+for index, build in enumerate((89123, 89666, 90280, 90370, 90755, 90936, 91305, 91404, 91442, 91540, 91669, 92241), 1):
     data = f"fake Arc binary {build}\n".encode()
     path = os.path.join(outdir, f"Arc-{build}")
     with open(path, "wb") as handle:

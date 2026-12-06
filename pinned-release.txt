@@ -1,6 +1,6 @@
-version 1.174.3
-build 91540
-zip-sha256 635b589e560762bde2d0b43bc7135328e5d4039a2110fc943286ac191c64b4d0
-executable-sha256 90f9e6c84bf36af4bd4a2792d1f6ff4bbedc9e4bc6b11a3c9b32ac5d13a58c2a
-url https://releases.arc.net/release/Arc-1.174.3-91540.zip
-zip-size 469740279
+version 1.176.1
+build 92241
+zip-sha256 5a6e7a0cb3e36a5d1f2f44a8ac8cee775d1419af0cfa27f0c8e3a74dffb0bb30
+executable-sha256 309f33f346824ce90bbd02c7c91dfd3ae4d394b723613c5ca6c6d776fdaf340c
+url https://releases.arc.net/release/Arc-1.176.1-92241.zip
+zip-size 469593878

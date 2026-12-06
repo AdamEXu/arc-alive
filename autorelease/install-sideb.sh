@@ -78,7 +78,7 @@ fill_arc_binary_cache() {
     return 0
   fi
   if [[ ! -d "$archive" ]]; then
-    arc_cache_detail="archive $archive missing; put the ten Arc release zips in an archive directory and run: ARC_ARC_ARCHIVE=/path/to/arc-release-archive autorelease/install-sideb.sh --no-load --no-ntfy"
+    arc_cache_detail="archive $archive missing; put the Arc release zips listed in known-releases.txt in an archive directory and run: ARC_ARC_ARCHIVE=/path/to/arc-release-archive autorelease/install-sideb.sh --no-load --no-ntfy"
     return 1
   fi
   staging="$config_dir/arc-binaries.staging.$$"
