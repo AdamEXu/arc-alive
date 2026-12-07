@@ -71,11 +71,13 @@ cf pages domains validation retry arc.axu.dev --project-name arc-alive
 - `/release-notes/*`: `Cache-Control: public, max-age=86400, stale-while-revalidate=604800, no-transform`
 - `/install`: `Content-Type: text/plain; charset=utf-8`, `Cache-Control: public, max-age=300, must-revalidate, no-transform` and `X-Content-Type-Options: nosniff`, so the one-line install script (`curl -fsSL https://arc.axu.dev/install | bash`) shows as text in a browser and a new installer release reaches new users within minutes
 
+`docs/functions/install.js` is a Pages Function on `/install`: a request whose `Accept` contains `text/html` (a browser) gets a short HTML page with the copyable install command, and every other request gets the unchanged static script. Both responses carry `Vary: Accept`.
+
 The short manifest lifetime keeps rollout and hold changes prompt. `no-transform` prevents content transformation of signed metadata. Release notes are immutable for a release ID, so they can be cached longer.
 
 ## 5. What CI publishes
 
-On every `main` push that changes `docs/update/**`, `docs/release-notes/**`, `docs/install` or `docs/_headers`, `.github/workflows/publish-pages.yml`:
+On every `main` push that changes `docs/update/**`, `docs/release-notes/**`, `docs/install`, `docs/_headers` or `docs/functions/**`, `.github/workflows/publish-pages.yml`:
 
 1. Verifies every channel envelope with the same verifier used by clients.
 2. Refuses to publish while production trust anchors are empty.

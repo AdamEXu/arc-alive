@@ -9,6 +9,7 @@ on:
       - docs/release-notes/**
       - docs/install
       - docs/_headers
+      - docs/functions/**
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:
