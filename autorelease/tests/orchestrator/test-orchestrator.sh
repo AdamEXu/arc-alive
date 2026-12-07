@@ -84,16 +84,28 @@ write_live() {
 
 
 write_ubo_feed() {
-  local stable="$1" pre="$2"
-  jq -n --arg stable "$stable" --arg pre "$pre" '[
+  local stable="$1" pre="$2" digest="${3-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+  jq -n --arg stable "$stable" --arg pre "$pre" --arg digest "$digest" '[
     {tag_name:$pre, prerelease:true, draft:false, html_url:"https://example.invalid/pre", published_at:"2026-01-02T00:00:00Z", assets:[{name:("uBlock0_" + $pre + ".chromium.zip"), browser_download_url:"https://example.invalid/pre.zip", digest:"sha256:0"}]},
-    {tag_name:$stable, prerelease:false, draft:false, html_url:"https://example.invalid/stable", published_at:"2026-01-01T00:00:00Z", assets:[{name:("uBlock0_" + $stable + ".chromium.zip"), browser_download_url:"https://example.invalid/stable.zip", digest:"sha256:0"}]}
+    {tag_name:$stable, prerelease:false, draft:false, html_url:"https://example.invalid/stable", published_at:"2026-01-01T00:00:00Z", assets:[{name:("uBlock0_" + $stable + ".chromium.zip"), browser_download_url:"https://example.invalid/stable.zip", digest:("sha256:" + $digest)}]}
   ]' > "$WORK/ubo-releases.json"
 }
 
+fake_ubo_sha() {
+  python3 -c '
+import hashlib, io, json, sys, zipfile
+buffer = io.BytesIO()
+with zipfile.ZipFile(buffer, "w") as archive:
+    archive.writestr(zipfile.ZipInfo("uBlock0.chromium/manifest.json", (2026, 1, 1, 0, 0, 0)),
+                     json.dumps({"manifest_version": 3, "name": "uBlock Origin", "version": sys.argv[1]}))
+print(hashlib.sha256(buffer.getvalue()).hexdigest())
+' "$1"
+}
+
 write_pending_ubo() {
+  local digest="${2:-$(fake_ubo_sha "$1")}"
   mkdir -p "$STATE"
-  jq -n --arg v "$1" '{version:$v,bundled_version:"1.77.4",detected_at:"2026-01-01T00:00:00Z"}' > "$STATE/pending-ublock.json"
+  jq -n --arg v "$1" --arg d "$digest" '{version:$v,bundled_version:"1.77.4",digest:$d,detected_at:"2026-01-01T00:00:00Z"}' > "$STATE/pending-ublock.json"
 }
 
 cat > "$HOME/.local/bin/gh" <<'SH'
@@ -333,7 +345,7 @@ name = f'uBlock0_{version}.chromium.zip'
 path = out / name
 manifest = json.dumps({'manifest_version': 3, 'name': 'uBlock Origin', 'version': version})
 with zipfile.ZipFile(path, 'w') as archive:
-    archive.writestr('uBlock0.chromium/manifest.json', manifest)
+    archive.writestr(zipfile.ZipInfo('uBlock0.chromium/manifest.json', (2026, 1, 1, 0, 0, 0)), manifest)
 sha = hashlib.sha256(path.read_bytes()).hexdigest()
 pin = {
     'version': version,
@@ -621,6 +633,47 @@ touch "$CTL/ubo-fetch-fail"
 CRUN="$STATE/runs/$LIVE-ublock-1.77.5"
 check "uBO verification failure fails the content run" bash -c 'test "$(sed -n "s/^status=//p" "$1/state" | tail -1)/$(sed -n "s/^failed_step=//p" "$1/state" | tail -1)" = failed/ublock_update' _ "$CRUN"
 check "failed uBO update restores the old pin" bash -c 'test "$(jq -r .version "$1/bundled-extensions/ublock-origin.json")" = 1.77.4' _ "$ARC_ENGINE_REPO"
+
+fresh
+write_releases "$LIVE"
+write_live "$LIVE"
+write_pending_ubo 1.77.5 1111111111111111111111111111111111111111111111111111111111111111
+"$P/run.sh" "$LIVE" --ublock-version 1.77.5 > "$WORK/run.out" 2>&1 || true
+CRUN="$STATE/runs/$LIVE-ublock-1.77.5"
+check "uBO zip that differs from GitHub's digest fails the content run" bash -c 'test "$(sed -n "s/^failed_step=//p" "$1/state" | tail -1)" = ublock_update' _ "$CRUN"
+check "uBO digest mismatch restores the old pin" bash -c 'test "$(jq -r .version "$1/bundled-extensions/ublock-origin.json")" = 1.77.4' _ "$ARC_ENGINE_REPO"
+check "uBO digest mismatch never builds" test ! -e "$CTL/update-calls"
+
+fresh
+write_releases "$LIVE"
+write_live "$LIVE"
+write_pending_ubo 1.77.4
+"$P/run.sh" "$LIVE" --ublock-version 1.77.4 > "$WORK/run.out" 2>&1 || true
+CRUN="$STATE/runs/$LIVE-ublock-1.77.4"
+check "uBO content run for an already bundled version stops as superseded" bash -c 'test "$(sed -n "s/^status=//p" "$1/state" | tail -1)" = superseded' _ "$CRUN"
+check "already bundled uBO content run never builds or publishes" bash -c 'test ! -e "$1/update-calls" && test ! -e "$1/publish-calls"' _ "$CTL"
+check "already bundled uBO clears the pending file" test ! -e "$STATE/pending-ublock.json"
+
+fresh
+write_releases "$LIVE"
+write_live "$LIVE"
+write_pending_ubo 1.77.5
+mkdir -p "$STATE/runs/$LIVE/logs"
+jq -n --arg v "$LIVE" '{version:$v,milestone:159,chromium_hash:"x",time:1}' > "$STATE/runs/$LIVE/target.json"
+printf 'completed_steps=target build engine_commit prebuild_gates package postbuild_gates publish\nstatus=failed\nretry_after=%s\n' "$(( $(date +%s) + 3600 ))" > "$STATE/runs/$LIVE/state"
+poll --dry-run
+check "uBO content run waits while a published run still has to push its engine" grep -q 'waits until the published run pushes' "$WORK/poll.out"
+check "no uBO content run launches before that engine push" bash -c '! grep -q -- "--ublock-version" "$1"' _ "$WORK/poll.out"
+
+fresh
+write_releases "$LIVE"
+write_live "$LIVE"
+write_ubo_feed 1.77.5 1.77.6 ""
+rm -f "$STATE/ublock-check-at"
+env ARC_UBO_RELEASES_JSON_FILE="$WORK/ubo-releases.json" "$P/poll.sh" > "$WORK/poll.out" 2> "$WORK/poll.err"
+check "uBO release without a GitHub digest is not recorded" test ! -e "$STATE/pending-ublock.json"
+check "failed uBO check retries within the hour" bash -c 'test $(( $(cat "$1/ublock-check-at") + 86400 - $(date +%s) )) -le 3600' _ "$STATE"
+check "a single failed uBO check does not notify" bash -c '! grep -q "uBlock Origin check failed" "$1"' _ "$WORK/notify.log"
 
 echo "== fixer"
 fresh

@@ -448,6 +448,37 @@ ublock_pending_version() {
   fi
 }
 
+ublock_expected_digest() {
+  local pending="$ARC_STATE_DIR/pending-ublock.json" digest
+  [[ "$(jq -r '.version // empty' "$pending" 2>/dev/null || true)" == "$1" ]] || return 1
+  digest="$(jq -r '.digest // empty' "$pending" 2>/dev/null || true)"
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s\n' "$digest"
+}
+
+ublock_tree_blocked() {
+  if engine_update_unfinished && [[ "$(engine_update_state target)" != "$version" ]]; then
+    return 0
+  fi
+  engine_git status --porcelain --untracked-files=no | grep -qv '^.. bundled-extensions/ublock-origin.json$'
+}
+
+finish_ublock_covered() {
+  local current="$1" desired="$2" pending_ubo
+  pending_ubo="$(jq -r '.version // empty' "$ARC_STATE_DIR/pending-ublock.json" 2>/dev/null || true)"
+  if arc_ublock_version_valid "$pending_ubo" && [[ "$(arc_ublock_version_cmp "$current" "$pending_ubo")" != -1 ]]; then
+    rm -f "$ARC_STATE_DIR/pending-ublock.json"
+  fi
+  arc_state_set "$state_file" status superseded
+  arc_state_set "$state_file" done_at "$(date +%s)"
+  arc_state_set "$state_file" retry_after 0
+  arc_state_set "$state_file" superseded_by "ublock-$current"
+  log_run "the release tree already bundles uBlock Origin $current (requested $desired); stopping the content run without publishing"
+  arc_notify default "Arc Alive skipped the uBlock Origin $desired content release" \
+    "The release engine in $ARC_ENGINE_REPO already pins uBlock Origin $current, so the same-Chromium content run for $version stopped before building. It ships with the next Chromium release if it is not live yet." || true
+  exit 0
+}
+
 restore_ublock_pin() {
   local backup="$1"
   [[ -f "$backup" ]] || return 0
@@ -455,7 +486,7 @@ restore_ublock_pin() {
 }
 
 run_ublock_update_step() {
-  local step=ublock_update logfile="$logs_dir/ublock-update.log" desired current cmp pin backup zip sha verify status=0 required=0
+  local step=ublock_update logfile="$logs_dir/ublock-update.log" desired current cmp pin backup zip sha expected verify status=0 required=0
   begin_step "$step"
   current_log="$logfile"
   printf '\n== uBlock Origin update check at %s ==\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$logfile"
@@ -471,7 +502,7 @@ run_ublock_update_step() {
     return 0
   fi
   [[ -n "$ublock_version" ]] && required=1
-  if engine_update_unfinished || engine_tracked_changes; then
+  if ublock_tree_blocked; then
     printf 'the release tree already has an update or uncommitted tracked changes; leaving uBlock Origin %s for a later run\n' "$desired" >> "$logfile"
     if [[ "$required" == 1 ]]; then
       fail_run "$step" "$logfile" 1
@@ -496,12 +527,19 @@ run_ublock_update_step() {
   cmp="$(arc_ublock_version_cmp "$desired" "$current")"
   if (( cmp <= 0 )); then
     printf 'bundled uBlock Origin %s already covers requested %s\n' "$current" "$desired" >> "$logfile"
+    [[ "$required" == 1 ]] && finish_ublock_covered "$current" "$desired"
     jq -n --arg from "$current" --arg to "$current" --arg sha "$(jq -r '.sha256 // empty' "$pin" 2>/dev/null)" \
       '{from:$from,to:$to,sha256:$sha,already_current:true}' > "$run_dir/ublock-update.json"
     mark_done "$step"
     return 0
   fi
 
+  if ! expected="$(ublock_expected_digest "$desired")"; then
+    printf 'no GitHub SHA-256 digest is recorded for uBlock Origin %s in %s\n' "$desired" "$ARC_STATE_DIR/pending-ublock.json" >> "$logfile"
+    [[ "$required" == 1 ]] && fail_run "$step" "$logfile" 1
+    mark_done "$step"
+    return 0
+  fi
   backup="$run_dir/ublock-origin.before.json"
   cp "$pin" "$backup"
   printf 'updating bundled uBlock Origin %s -> %s\n' "$current" "$desired" >> "$logfile"
@@ -512,6 +550,9 @@ run_ublock_update_step() {
     sha="$(jq -r '.sha256 // empty' "$pin" 2>/dev/null || true)"
     if [[ "$(jq -r '.version // empty' "$pin" 2>/dev/null)" != "$desired" ]]; then
       printf 'pin version did not become %s\n' "$desired" >> "$logfile"
+      status=1
+    elif [[ "$sha" != "$expected" ]]; then
+      printf 'pinned SHA-256 %s differs from the digest GitHub published when the update was detected, %s\n' "${sha:-empty}" "$expected" >> "$logfile"
       status=1
     elif [[ ! -f "$zip" ]]; then
       printf 'downloaded Chromium zip is missing: %s\n' "$zip" >> "$logfile"

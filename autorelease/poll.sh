@@ -186,18 +186,26 @@ check_watchdog_workflow() {
 
 check_ublock_health() {
   [[ "${ARC_SKIP_UBLOCK_CHECK:-0}" == 1 ]] && return 0
-  local now last out status=0
+  local now last out failures status=0
   now="$(now_epoch)"
   last="$(read_epoch_file "$ARC_STATE_DIR/ublock-check-at")"
   (( now - last >= DAY )) || return 0
   arc_ensure_state_dirs
   out="$ARC_STATE_DIR/ublock-check.out"
   arc_run_with_timeout 180 "$ARC_AUTORELEASE_ROOT/ublock-check.sh" > "$out" 2>&1 || status=$?
-  if [[ "$status" != 0 ]]; then
-    arc_notify_throttled ublock-check "$DAY" high "Arc Alive uBlock Origin check failed" \
-      "The daily check of the stable uBlock Origin GitHub release failed on Side B. The Chromium release pipeline is unaffected. Output: $(arc_tail_log "$out" 6)" || true
+  if [[ "$status" == 0 ]]; then
+    rm -f "$ARC_STATE_DIR/ublock-check-failures"
+    printf '%s\n' "$now" > "$ARC_STATE_DIR/ublock-check-at"
+    return 0
   fi
-  printf '%s\n' "$now" > "$ARC_STATE_DIR/ublock-check-at"
+  failures="$(read_epoch_file "$ARC_STATE_DIR/ublock-check-failures")"
+  failures=$((failures + 1))
+  printf '%s\n' "$failures" > "$ARC_STATE_DIR/ublock-check-failures"
+  printf '%s\n' "$((now - DAY + 3600))" > "$ARC_STATE_DIR/ublock-check-at"
+  if (( failures >= 3 )); then
+    arc_notify_throttled ublock-check "$DAY" high "Arc Alive uBlock Origin check failed" \
+      "The check of the stable uBlock Origin GitHub release failed $failures times in a row on Side B; it retries hourly. The Chromium release pipeline is unaffected. Output: $(arc_tail_log "$out" 6)" || true
+  fi
 }
 
 write_pending() {
@@ -325,10 +333,12 @@ resume_unpushed_engine() {
     [[ "$retry_after" =~ ^[0-9]+$ ]] || retry_after=0
     if [[ "$status" == failed ]] && (( retry_after > now )); then
       decision "published run for $version waits $((retry_after - now)) more seconds before retrying its engine push"
+      unpushed_waiting=1
       continue
     fi
     if [[ ! -d "$ARC_ENGINE_REPO/.git" && ! -f "$ARC_ENGINE_REPO/.git" ]]; then
       decision "published run for $version cannot push its engine commits: $ARC_ENGINE_REPO is absent"
+      unpushed_waiting=1
       continue
     fi
     if [[ "$dry_run" == 1 ]]; then
@@ -404,6 +414,7 @@ if [[ "$dry_run" != 1 ]]; then
   check_ublock_health
 fi
 
+unpushed_waiting=0
 resume_unpushed_engine
 
 ublock_pending_version=""
@@ -420,7 +431,11 @@ cmp="$(arc_version_cmp "$target_version" "$live_version")"
 content_ublock=""
 if (( cmp <= 0 )); then
   clear_pending_if_target "$target_version"
-  if (( cmp == 0 )) && [[ -n "$ublock_pending_version" ]]; then
+  if (( cmp == 0 )) && [[ -n "$ublock_pending_version" && "$unpushed_waiting" == 1 ]]; then
+    write_last_check "uBlock Origin update waits for an engine push" "$target_version" "$live_version"
+    decision "uBlock Origin $ublock_pending_version waits until the published run pushes its engine commits"
+    exit 0
+  elif (( cmp == 0 )) && [[ -n "$ublock_pending_version" ]]; then
     content_ublock="$ublock_pending_version"
     write_last_check "uBlock Origin update pending" "$target_version" "$live_version"
     decision "uBlock Origin $content_ublock is pending for the current Chromium $live_version"
@@ -467,6 +482,11 @@ run_status="$(arc_state_get "$run_state" status)"
 retry_after="$(arc_state_get "$run_state" retry_after)"
 now="$(now_epoch)"
 [[ "$retry_after" =~ ^[0-9]+$ ]] || retry_after=0
+if [[ -n "$content_ublock" ]] && [[ "$run_status" == "done" || "$run_status" == superseded ]]; then
+  write_last_check "uBlock Origin run $run_status" "$target_version" "$live_version"
+  decision "no action: the uBlock Origin $content_ublock run for Chromium $target_version is $run_status"
+  exit 0
+fi
 if [[ "$run_status" == "done" || "$run_status" == superseded ]]; then
   done_at="$(arc_state_get "$run_state" done_at)"
   [[ "$done_at" =~ ^[0-9]+$ ]] || done_at="$now"

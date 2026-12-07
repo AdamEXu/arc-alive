@@ -21,7 +21,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-ARC_UBO_RELEASES_URL="${ARC_UBO_RELEASES_URL:-https://api.github.com/repos/gorhill/uBlock/releases?per_page=30}"
+ARC_UBO_RELEASES_URL="${ARC_UBO_RELEASES_URL:-https://api.github.com/repos/gorhill/uBlock/releases?per_page=100}"
 pending_file="$ARC_STATE_DIR/pending-ublock.json"
 last_file="$ARC_STATE_DIR/ublock-last-check.json"
 feed_file=""
@@ -64,6 +64,8 @@ fi
 selection="$(arc_ublock_select_stable "$feed_file" 2>/dev/null)" || fail_check "no stable uBlock Origin release with a Chromium zip was found"
 latest="$(jq -r '.version' <<<"$selection")"
 arc_ublock_version_valid "$latest" || fail_check "the selected uBlock Origin version is invalid: $latest"
+latest_digest="$(jq -r '.digest' <<<"$selection")"
+[[ "$latest_digest" =~ ^[0-9a-f]{64}$ ]] || fail_check "GitHub published no SHA-256 digest for uBlock Origin $latest"
 
 if [[ ! -d "$ARC_ENGINE_REPO/.git" && ! -f "$ARC_ENGINE_REPO/.git" ]]; then
   fail_check "release engine worktree $ARC_ENGINE_REPO is absent"
@@ -71,8 +73,8 @@ fi
 upstream="$(git -C "$ARC_ENGINE_REPO" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
 [[ "$upstream" =~ ^origin/chromium-[0-9]+-stable$ ]] || fail_check "release engine upstream is ${upstream:-unset}, expected origin/chromium-<milestone>-stable"
 branch="${upstream#origin/}"
-if [[ "$dry_run" != 1 ]]; then
-  if ! arc_run_with_timeout 300 git -C "$ARC_ENGINE_REPO" fetch origin "+refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null 2>&1; then
+if [[ "$dry_run" != 1 ]] && ! arc_lock_status "$ARC_STATE_DIR/run.lock" "run.sh"; then
+  if ! arc_run_with_timeout 90 git -C "$ARC_ENGINE_REPO" fetch origin "+refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null 2>&1; then
     printf 'warning: could not fetch origin/%s; comparing with the local ref\n' "$branch" >&2
   fi
 fi
@@ -104,7 +106,7 @@ if [[ "$dry_run" != 1 ]]; then
     --arg bundled "$bundled" \
     --arg asset_name "$(jq -r '.asset_name' <<<"$selection")" \
     --arg url "$(jq -r '.url' <<<"$selection")" \
-    --arg digest "$(jq -r '.digest' <<<"$selection")" \
+    --arg digest "$latest_digest" \
     --arg release_url "$(jq -r '.release_url' <<<"$selection")" \
     --arg published_at "$(jq -r '.published_at' <<<"$selection")" \
     --arg detected_at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
