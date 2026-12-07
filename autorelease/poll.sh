@@ -6,6 +6,9 @@ source "$(cd "$(dirname "$0")" && pwd)/lib/common.sh"
 # shellcheck source=lib/claude.sh
 # shellcheck disable=SC1091
 source "$ARC_AUTORELEASE_ROOT/lib/claude.sh"
+# shellcheck source=lib/ublock.sh
+# shellcheck disable=SC1091
+source "$ARC_AUTORELEASE_ROOT/lib/ublock.sh"
 
 usage() {
   echo "usage: $0 [--dry-run]" >&2
@@ -26,7 +29,8 @@ if [[ "$dry_run" == 1 ]]; then
   ARC_SKIP_HEARTBEAT=1
   ARC_SKIP_TOKEN_CHECK="${ARC_SKIP_TOKEN_CHECK:-1}"
   ARC_SKIP_WATCHDOG_CHECK="${ARC_SKIP_WATCHDOG_CHECK:-1}"
-  export ARC_NOTIFY_DRY_RUN ARC_SKIP_HEARTBEAT ARC_SKIP_TOKEN_CHECK ARC_SKIP_WATCHDOG_CHECK
+  ARC_SKIP_UBLOCK_CHECK="${ARC_SKIP_UBLOCK_CHECK:-1}"
+  export ARC_NOTIFY_DRY_RUN ARC_SKIP_HEARTBEAT ARC_SKIP_TOKEN_CHECK ARC_SKIP_WATCHDOG_CHECK ARC_SKIP_UBLOCK_CHECK
 fi
 
 DAY=86400
@@ -180,6 +184,22 @@ check_watchdog_workflow() {
   printf '%s\n' "$now" > "$ARC_STATE_DIR/watchdog-check-at"
 }
 
+check_ublock_health() {
+  [[ "${ARC_SKIP_UBLOCK_CHECK:-0}" == 1 ]] && return 0
+  local now last out status=0
+  now="$(now_epoch)"
+  last="$(read_epoch_file "$ARC_STATE_DIR/ublock-check-at")"
+  (( now - last >= DAY )) || return 0
+  arc_ensure_state_dirs
+  out="$ARC_STATE_DIR/ublock-check.out"
+  arc_run_with_timeout 180 "$ARC_AUTORELEASE_ROOT/ublock-check.sh" > "$out" 2>&1 || status=$?
+  if [[ "$status" != 0 ]]; then
+    arc_notify_throttled ublock-check "$DAY" high "Arc Alive uBlock Origin check failed" \
+      "The daily check of the stable uBlock Origin GitHub release failed on Side B. The Chromium release pipeline is unaffected. Output: $(arc_tail_log "$out" 6)" || true
+  fi
+  printf '%s\n' "$now" > "$ARC_STATE_DIR/ublock-check-at"
+}
+
 write_pending() {
   local release_json="$1" live_version="$2" status="$3" tmp detected_at existing_version
   [[ "$dry_run" == 1 ]] && return 0
@@ -245,7 +265,11 @@ recover_stale_lock() {
 }
 
 launch_run() {
-  local version="$1" live="$2" dir="$ARC_STATE_DIR/runs/$1" launched_at started_at launch_failures
+  local version="$1" live="$2" ublock="${3:-}" key="$1" dir launched_at started_at launch_failures args=()
+  if [[ -n "$ublock" ]]; then
+    key="$version-ublock-$ublock"
+  fi
+  dir="$ARC_STATE_DIR/runs/$key"
   mkdir -p "$dir/logs"
   launched_at="$(read_epoch_file "$dir/launched-at")"
   started_at="$(arc_state_get "$dir/state" started_at)"
@@ -263,19 +287,28 @@ launch_run() {
   printf '%s\n' "$launch_failures" > "$dir/launch-failures"
   now_epoch > "$dir/launched-at"
   write_last_check "launching run" "$version" "$live"
+  args=("$ARC_AUTORELEASE_ROOT/run.sh" "$version")
+  if [[ -n "$ublock" ]]; then
+    args+=(--ublock-version "$ublock")
+  fi
   set -m
-  nohup "$ARC_AUTORELEASE_ROOT/run.sh" "$version" >> "$dir/logs/launch.log" 2>&1 < /dev/null &
+  nohup "${args[@]}" >> "$dir/logs/launch.log" 2>&1 < /dev/null &
   set +m
-  decision "launched run for Chromium $version (pid $!)"
+  if [[ -n "$ublock" ]]; then
+    decision "launched run for Chromium $version with uBlock Origin $ublock (pid $!)"
+  else
+    decision "launched run for Chromium $version (pid $!)"
+  fi
 }
 
 resume_unpushed_engine() {
-  local state dir version steps status retry_after now lock_status
+  local state dir version ublock steps status retry_after now lock_status
   for state in "$ARC_STATE_DIR"/runs/*/state; do
     [[ -f "$state" ]] || continue
     dir="$(dirname "$state")"
-    version="$(basename "$dir")"
+    version="$(jq -r '.version // empty' "$dir/target.json" 2>/dev/null || true)"
     arc_is_version "$version" || continue
+    ublock="$(jq -r '.ublock_version // empty' "$dir/target.json" 2>/dev/null || true)"
     steps=" $(arc_state_get "$state" completed_steps) "
     [[ "$steps" == *" publish "* && "$steps" != *" engine_push "* ]] || continue
     status="$(arc_state_get "$state" status)"
@@ -306,7 +339,7 @@ resume_unpushed_engine() {
     if [[ "$lock_status" -eq 2 ]]; then
       recover_stale_lock "$ARC_STATE_DIR/run.lock"
     fi
-    launch_run "$version" "$live_version"
+    launch_run "$version" "$live_version" "$ublock"
     decision "resumed the published run for $version at engine_push"
     exit 0
   done
@@ -368,19 +401,35 @@ clear_network_failures
 if [[ "$dry_run" != 1 ]]; then
   check_claude_health
   check_watchdog_workflow
+  check_ublock_health
 fi
 
 resume_unpushed_engine
 
-cmp="$(arc_version_cmp "$target_version" "$live_version")"
-if (( cmp <= 0 )); then
-  clear_pending_if_target "$target_version"
-  write_last_check "live manifest is current" "$target_version" "$live_version"
-  decision "no action: Chrome Stable $target_version is not newer than the live engine $live_version ($live_name)"
-  exit 0
+ublock_pending_version=""
+if [[ -f "$ARC_STATE_DIR/pending-ublock.json" ]]; then
+  candidate_ublock="$(jq -r '.version // empty' "$ARC_STATE_DIR/pending-ublock.json" 2>/dev/null || true)"
+  if arc_ublock_version_valid "$candidate_ublock"; then
+    ublock_pending_version="$candidate_ublock"
+  else
+    decision "ignoring invalid pending uBlock Origin version ${candidate_ublock:-empty}"
+  fi
 fi
 
-if [[ "$target_milestone" != "$live_milestone" ]]; then
+cmp="$(arc_version_cmp "$target_version" "$live_version")"
+content_ublock=""
+if (( cmp <= 0 )); then
+  clear_pending_if_target "$target_version"
+  if (( cmp == 0 )) && [[ -n "$ublock_pending_version" ]]; then
+    content_ublock="$ublock_pending_version"
+    write_last_check "uBlock Origin update pending" "$target_version" "$live_version"
+    decision "uBlock Origin $content_ublock is pending for the current Chromium $live_version"
+  else
+    write_last_check "live manifest is current" "$target_version" "$live_version"
+    decision "no action: Chrome Stable $target_version is not newer than the live engine $live_version ($live_name)"
+    exit 0
+  fi
+elif [[ "$target_milestone" != "$live_milestone" ]]; then
   write_pending "$release_one" "$live_version" "manual-milestone"
   write_last_check "manual milestone update required" "$target_version" "$live_version"
   if (( target_milestone > live_milestone )); then
@@ -392,7 +441,9 @@ if [[ "$target_milestone" != "$live_milestone" ]]; then
   exit 0
 fi
 
-write_pending "$release_one" "$live_version" "pending"
+if [[ -z "$content_ublock" ]]; then
+  write_pending "$release_one" "$live_version" "pending"
+fi
 
 lockdir="$ARC_STATE_DIR/run.lock"
 lock_status=0
@@ -406,7 +457,11 @@ if [[ "$lock_status" -eq 2 ]]; then
   recover_stale_lock "$lockdir"
 fi
 
-run_dir="$ARC_STATE_DIR/runs/$target_version"
+run_key="$target_version"
+if [[ -n "$content_ublock" ]]; then
+  run_key="$target_version-ublock-$content_ublock"
+fi
+run_dir="$ARC_STATE_DIR/runs/$run_key"
 run_state="$run_dir/state"
 run_status="$(arc_state_get "$run_state" status)"
 retry_after="$(arc_state_get "$run_state" retry_after)"
@@ -462,8 +517,12 @@ fi
 
 if [[ "$dry_run" == 1 ]]; then
   write_last_check "would launch run" "$target_version" "$live_version"
-  decision "would launch: $ARC_AUTORELEASE_ROOT/run.sh $target_version"
+  if [[ -n "$content_ublock" ]]; then
+    decision "would launch: $ARC_AUTORELEASE_ROOT/run.sh $target_version --ublock-version $content_ublock"
+  else
+    decision "would launch: $ARC_AUTORELEASE_ROOT/run.sh $target_version"
+  fi
   exit 0
 fi
 
-launch_run "$target_version" "$live_version"
+launch_run "$target_version" "$live_version" "$content_ublock"

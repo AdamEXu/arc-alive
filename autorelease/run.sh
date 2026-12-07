@@ -6,16 +6,25 @@ source "$(cd "$(dirname "$0")" && pwd)/lib/common.sh"
 # shellcheck source=lib/claude.sh
 # shellcheck disable=SC1091
 source "$ARC_AUTORELEASE_ROOT/lib/claude.sh"
+# shellcheck source=lib/ublock.sh
+# shellcheck disable=SC1091
+source "$ARC_AUTORELEASE_ROOT/lib/ublock.sh"
 
 usage() {
-  echo "usage: $0 [--dry-run] <chromium version>" >&2
+  echo "usage: $0 [--dry-run] [--ublock-version <version>] <chromium version>" >&2
 }
 
 dry_run=0
 version=""
+ublock_version=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) dry_run=1 ;;
+    --ublock-version)
+      shift
+      [[ $# -gt 0 ]] || { usage; exit 2; }
+      ublock_version="$1"
+      ;;
     -h|--help) usage; exit 0 ;;
     *)
       if [[ -n "$version" ]]; then usage; exit 2; fi
@@ -27,6 +36,13 @@ done
 
 [[ -n "$version" ]] || { usage; exit 2; }
 arc_is_version "$version" || arc_die "invalid Chromium version: $version"
+if [[ -n "$ublock_version" ]]; then
+  arc_ublock_version_valid "$ublock_version" || arc_die "invalid uBlock Origin version: $ublock_version"
+fi
+run_key="$version"
+if [[ -n "$ublock_version" ]]; then
+  run_key="$version-ublock-$ublock_version"
+fi
 
 ARC_UPDATE_TIMEOUT="${ARC_UPDATE_TIMEOUT:-43200}"
 ARC_FIXER_TIMEOUT="${ARC_FIXER_TIMEOUT:-14400}"
@@ -44,7 +60,7 @@ if [[ "$dry_run" == 1 ]]; then
   ARC_NOTIFY_DRY_RUN=1
   export ARC_NOTIFY_DRY_RUN
   echo "dry run for Chromium $version"
-  echo "run dir: $ARC_STATE_DIR/runs/$version"
+  echo "run dir: $ARC_STATE_DIR/runs/$run_key"
   shopt -s nullglob
   # shellcheck disable=SC2206
   pre_gates=("$ARC_AUTORELEASE_ROOT"/gates/$PRE_GATES)
@@ -79,7 +95,7 @@ fi
 export TMPDIR
 
 arc_ensure_state_dirs
-run_dir="$ARC_STATE_DIR/runs/$version"
+run_dir="$ARC_STATE_DIR/runs/$run_key"
 logs_dir="$run_dir/logs"
 gates_dir="$run_dir/gates"
 state_file="$run_dir/state"
@@ -92,7 +108,7 @@ if ! arc_lock_acquire "$lockdir" "run.sh"; then
   exit 0
 fi
 ps -o pgid= -p $$ | tr -d ' ' > "$lockdir/pgid"
-printf '%s\n' "$version" > "$lockdir/version"
+printf '%s\n' "$run_key" > "$lockdir/version"
 /usr/bin/caffeinate -i -w $$ >/dev/null 2>&1 &
 
 current_log="$run_log"
@@ -215,7 +231,9 @@ arc_state_set "$state_file" started_at "$(date +%s)"
 log_run "run for Chromium $version started (pid $$)"
 
 valid_target_json() {
-  jq -e --arg v "$version" '.version == $v and (.milestone|type == "number") and (.chromium_hash|type == "string" and length > 0) and (.time != null)' "$1" >/dev/null 2>&1
+  jq -e --arg v "$version" --arg uv "$ublock_version" \
+    '.version == $v and (.milestone|type == "number") and (.chromium_hash|type == "string" and length > 0) and (.time != null) and (($uv == "") or (.update_kind == "ublock" and .ublock_version == $uv))' \
+    "$1" >/dev/null 2>&1
 }
 
 write_target_json() {
@@ -237,8 +255,9 @@ write_target_json() {
     fi
   fi
   tmp="$run_dir/target.json.tmp.$$"
-  if jq '{version:.version, previous_version:.previous_version, milestone:.milestone, chromium_hash:(.hashes.chromium // .chromium_hash), time:.time}' "$source_file" > "$tmp" &&
-    valid_target_json "$tmp"; then
+  if jq --arg uv "$ublock_version" \
+    '{version:.version, previous_version:.previous_version, milestone:.milestone, chromium_hash:(.hashes.chromium // .chromium_hash), time:.time} + (if $uv == "" then {} else {update_kind:"ublock", ublock_version:$uv} end)' \
+    "$source_file" > "$tmp" && valid_target_json "$tmp"; then
     mv "$tmp" "$run_dir/target.json"
   else
     rm -f "$tmp"
@@ -335,7 +354,7 @@ refresh_dist_refs() {
 }
 
 wipe_gates() {
-  if [[ "$gates_dir" == "$ARC_STATE_DIR/runs/$version/gates" ]]; then
+  if [[ "$gates_dir" == "$ARC_STATE_DIR/runs/$run_key/gates" ]]; then
     rm -rf "$gates_dir"
     mkdir -p "$gates_dir"
   else
@@ -415,6 +434,110 @@ run_gate_set() {
   log_run "step $step passed"
 }
 
+ublock_pending_version() {
+  local candidate=""
+  if [[ -n "$ublock_version" ]]; then
+    printf '%s\n' "$ublock_version"
+    return 0
+  fi
+  if [[ -f "$ARC_STATE_DIR/pending-ublock.json" ]]; then
+    candidate="$(jq -r '.version // empty' "$ARC_STATE_DIR/pending-ublock.json" 2>/dev/null || true)"
+    if arc_ublock_version_valid "$candidate"; then
+      printf '%s\n' "$candidate"
+    fi
+  fi
+}
+
+restore_ublock_pin() {
+  local backup="$1"
+  [[ -f "$backup" ]] || return 0
+  cp "$backup" "$ARC_ENGINE_REPO/bundled-extensions/ublock-origin.json"
+}
+
+run_ublock_update_step() {
+  local step=ublock_update logfile="$logs_dir/ublock-update.log" desired current cmp pin backup zip sha verify status=0 required=0
+  begin_step "$step"
+  current_log="$logfile"
+  printf '\n== uBlock Origin update check at %s ==\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$logfile"
+  if step_done build; then
+    printf 'the build step already ran; leaving any pending uBlock Origin update for the next run\n' >> "$logfile"
+    mark_done "$step"
+    return 0
+  fi
+  desired="$(ublock_pending_version)"
+  if [[ -z "$desired" ]]; then
+    printf 'no pending uBlock Origin update\n' >> "$logfile"
+    mark_done "$step"
+    return 0
+  fi
+  [[ -n "$ublock_version" ]] && required=1
+  if engine_update_unfinished || engine_tracked_changes; then
+    printf 'the release tree already has an update or uncommitted tracked changes; leaving uBlock Origin %s for a later run\n' "$desired" >> "$logfile"
+    if [[ "$required" == 1 ]]; then
+      fail_run "$step" "$logfile" 1
+    fi
+    mark_done "$step"
+    return 0
+  fi
+  pin="$ARC_ENGINE_REPO/bundled-extensions/ublock-origin.json"
+  if [[ ! -f "$pin" ]]; then
+    printf 'bundled uBlock Origin pin is missing: %s\n' "$pin" >> "$logfile"
+    [[ "$required" == 1 ]] && fail_run "$step" "$logfile" 1
+    mark_done "$step"
+    return 0
+  fi
+  current="$(jq -r '.version // empty' "$pin" 2>/dev/null || true)"
+  if ! arc_ublock_version_valid "$current"; then
+    printf 'bundled uBlock Origin pin has invalid version %s\n' "${current:-empty}" >> "$logfile"
+    [[ "$required" == 1 ]] && fail_run "$step" "$logfile" 1
+    mark_done "$step"
+    return 0
+  fi
+  cmp="$(arc_ublock_version_cmp "$desired" "$current")"
+  if (( cmp <= 0 )); then
+    printf 'bundled uBlock Origin %s already covers requested %s\n' "$current" "$desired" >> "$logfile"
+    jq -n --arg from "$current" --arg to "$current" --arg sha "$(jq -r '.sha256 // empty' "$pin" 2>/dev/null)" \
+      '{from:$from,to:$to,sha256:$sha,already_current:true}' > "$run_dir/ublock-update.json"
+    mark_done "$step"
+    return 0
+  fi
+
+  backup="$run_dir/ublock-origin.before.json"
+  cp "$pin" "$backup"
+  printf 'updating bundled uBlock Origin %s -> %s\n' "$current" "$desired" >> "$logfile"
+  status=0
+  (cd "$ARC_ENGINE_REPO" && python3 scripts/fetch_bundled_extensions.py --pin "$desired") >> "$logfile" 2>&1 || status=$?
+  if [[ "$status" == 0 ]]; then
+    zip="$ARC_ENGINE_REPO/out/bundled-extensions/$(jq -r '.file // empty' "$pin" 2>/dev/null)"
+    sha="$(jq -r '.sha256 // empty' "$pin" 2>/dev/null || true)"
+    if [[ "$(jq -r '.version // empty' "$pin" 2>/dev/null)" != "$desired" ]]; then
+      printf 'pin version did not become %s\n' "$desired" >> "$logfile"
+      status=1
+    elif [[ ! -f "$zip" ]]; then
+      printf 'downloaded Chromium zip is missing: %s\n' "$zip" >> "$logfile"
+      status=1
+    else
+      verify="$(arc_ublock_verify_download "$zip" "$desired" "$(jq -r '.root // empty' "$pin")" "$sha" 2>>"$logfile")" || status=$?
+      [[ "$status" == 0 ]] && printf 'verified download: %s\n' "$verify" >> "$logfile"
+    fi
+  fi
+  if [[ "$status" != 0 ]]; then
+    restore_ublock_pin "$backup"
+    printf 'uBlock Origin update failed with status %s; the pin was restored\n' "$status" >> "$logfile"
+    if [[ "$required" == 1 ]]; then
+      fail_run "$step" "$logfile" "$status"
+    fi
+    mark_done "$step"
+    return 0
+  fi
+
+  jq -n --arg from "$current" --arg to "$desired" --arg sha "$sha" \
+    --arg file "$(jq -r '.file // empty' "$pin")" --arg url "$(jq -r '.url // empty' "$pin")" \
+    '{from:$from,to:$to,sha256:$sha,file:$file,url:$url,already_current:false}' > "$run_dir/ublock-update.json"
+  mark_done "$step"
+  log_run "step ublock_update passed: $current -> $desired"
+}
+
 run_prebuild_gates() {
   if ! step_done build && engine_update_unfinished; then
     log_run "release trees hold an unfinished update to $(engine_update_state target); the pre-build gates run after the build instead"
@@ -445,12 +568,17 @@ run_update_once() {
     printf 'discarding unfinished update state for superseded target %s\n' "$existing_target" >> "$logfile"
   fi
   clear_stale_build_lock "$logfile"
+  local force=() update_complete
+  update_complete="$(engine_update_state complete)"
+  if [[ -n "$ublock_version" && ( ! -f "$ARC_ENGINE_REPO/out/update/state" || -n "$update_complete" ) ]]; then
+    force=(--force)
+  fi
   arc_run_with_timeout "$ARC_UPDATE_TIMEOUT" env \
     ARC_CHROMIUM_SRC="$ARC_CHROMIUM_SRC" \
     CHROMIUM_SRC="$ARC_CHROMIUM_SRC" \
     DEVELOPER_DIR="$ARC_DEVELOPER_DIR" \
     TART_HOME="$TART_HOME" \
-    "$ARC_ENGINE_REPO/scripts/update_chromium.sh" "$version" --official ${restart[@]+"${restart[@]}"} \
+    "$ARC_ENGINE_REPO/scripts/update_chromium.sh" "$version" --official ${force[@]+"${force[@]}"} ${restart[@]+"${restart[@]}"} \
     >> "$logfile" 2>&1
 }
 
@@ -567,9 +695,21 @@ run_engine_commit_step() {
   current_log="$logfile"
   printf '\n== engine commit at %s ==\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$logfile"
   engine_git add -u >> "$logfile" 2>&1 || fail_run "$step" "$logfile" 1
+  local commit_message="Target Chromium $version" ubo_from ubo_to
+  if [[ -f "$run_dir/ublock-update.json" ]]; then
+    ubo_from="$(jq -r '.from // empty' "$run_dir/ublock-update.json")"
+    ubo_to="$(jq -r '.to // empty' "$run_dir/ublock-update.json")"
+    if [[ -n "$ubo_from" && -n "$ubo_to" && "$ubo_from" != "$ubo_to" ]]; then
+      if [[ -n "$ublock_version" ]]; then
+        commit_message="Update bundled uBlock Origin to $ubo_to"
+      else
+        commit_message="Target Chromium $version; update bundled uBlock Origin to $ubo_to"
+      fi
+    fi
+  fi
   if engine_git diff --cached --quiet; then
     printf 'no tracked engine changes to commit\n' >> "$logfile"
-  elif ! engine_git commit -m "Target Chromium $version" >> "$logfile" 2>&1; then
+  elif ! engine_git commit -m "$commit_message" >> "$logfile" 2>&1; then
     fail_run "$step" "$logfile" 1
   fi
   wipe_gates
@@ -627,7 +767,9 @@ check_superseded() {
   rm -f "$live_file"
   live="$(printf '%s' "$info" | cut -f1)"
   cmp="$(arc_version_cmp "$live" "$version" 2>/dev/null || echo error)"
-  if [[ "$cmp" == 0 || "$cmp" == 1 ]]; then
+  if [[ "$cmp" == 1 ]]; then
+    finish_superseded "$live"
+  elif [[ "$cmp" == 0 && -z "$ublock_version" ]]; then
     finish_superseded "$live"
   fi
 }
@@ -730,6 +872,10 @@ while :; do
     run_prebuild_gates
     continue
   fi
+  if ! step_done ublock_update; then
+    run_ublock_update_step
+    continue
+  fi
   if ! step_done build; then
     run_build_step
     continue
@@ -766,5 +912,19 @@ release_id="$(published_release_id)"
 if [[ "$(jq -r '.version // empty' "$ARC_STATE_DIR/pending-target.json" 2>/dev/null || true)" == "$version" ]]; then
   rm -f "$ARC_STATE_DIR/pending-target.json" "$ARC_STATE_DIR/pending/target.json"
 fi
-arc_notify default "Arc Alive $release_id published" "Arc Alive $release_id published (Chromium $version)." || true
+ublock_note=""
+if [[ -f "$ARC_STATE_DIR/pending-ublock.json" && -f "$ARC_ENGINE_REPO/bundled-extensions/ublock-origin.json" ]]; then
+  pending_ubo="$(jq -r '.version // empty' "$ARC_STATE_DIR/pending-ublock.json" 2>/dev/null || true)"
+  current_ubo="$(jq -r '.version // empty' "$ARC_ENGINE_REPO/bundled-extensions/ublock-origin.json" 2>/dev/null || true)"
+  if arc_ublock_version_valid "$pending_ubo" && arc_ublock_version_valid "$current_ubo" && \
+    [[ "$(arc_ublock_version_cmp "$current_ubo" "$pending_ubo")" != -1 ]]; then
+    rm -f "$ARC_STATE_DIR/pending-ublock.json"
+  fi
+fi
+if [[ -f "$run_dir/ublock-update.json" ]]; then
+  ubo_from="$(jq -r '.from // empty' "$run_dir/ublock-update.json")"
+  ubo_to="$(jq -r '.to // empty' "$run_dir/ublock-update.json")"
+  [[ -n "$ubo_from" && -n "$ubo_to" && "$ubo_from" != "$ubo_to" ]] && ublock_note=" Bundled uBlock Origin updated $ubo_from -> $ubo_to."
+fi
+arc_notify default "Arc Alive $release_id published" "Arc Alive $release_id published (Chromium $version).$ublock_note" || true
 log_run "Chromium $version published as Arc Alive $release_id"

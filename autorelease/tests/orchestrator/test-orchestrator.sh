@@ -65,7 +65,7 @@ export ARC_MIN_ROOT_FREE_GB=1
 export TMPDIR="$WORK/tmp"
 export CTL
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
-unset CLAUDE_CODE_OAUTH_TOKEN ARC_RELEASES_JSON_FILE ARC_LIVE_JSON_FILE ARC_SKIP_HEARTBEAT ARC_SKIP_TOKEN_CHECK ARC_SKIP_WATCHDOG_CHECK 2>/dev/null || true
+unset CLAUDE_CODE_OAUTH_TOKEN ARC_RELEASES_JSON_FILE ARC_LIVE_JSON_FILE ARC_SKIP_HEARTBEAT ARC_SKIP_TOKEN_CHECK ARC_SKIP_WATCHDOG_CHECK ARC_SKIP_UBLOCK_CHECK ARC_UBO_RELEASES_JSON_FILE 2>/dev/null || true
 
 write_releases() {
   jq -n --arg v "$1" --arg prev "$LIVE" --arg h "$HASH" \
@@ -80,6 +80,20 @@ write_live() {
   else
     printf '%s\n' "$body" > "$WORK/live.json"
   fi
+}
+
+
+write_ubo_feed() {
+  local stable="$1" pre="$2"
+  jq -n --arg stable "$stable" --arg pre "$pre" '[
+    {tag_name:$pre, prerelease:true, draft:false, html_url:"https://example.invalid/pre", published_at:"2026-01-02T00:00:00Z", assets:[{name:("uBlock0_" + $pre + ".chromium.zip"), browser_download_url:"https://example.invalid/pre.zip", digest:"sha256:0"}]},
+    {tag_name:$stable, prerelease:false, draft:false, html_url:"https://example.invalid/stable", published_at:"2026-01-01T00:00:00Z", assets:[{name:("uBlock0_" + $stable + ".chromium.zip"), browser_download_url:"https://example.invalid/stable.zip", digest:"sha256:0"}]}
+  ]' > "$WORK/ubo-releases.json"
+}
+
+write_pending_ubo() {
+  mkdir -p "$STATE"
+  jq -n --arg v "$1" '{version:$v,bundled_version:"1.77.4",detected_at:"2026-01-01T00:00:00Z"}' > "$STATE/pending-ublock.json"
 }
 
 cat > "$HOME/.local/bin/gh" <<'SH'
@@ -305,7 +319,44 @@ esac
 printf 'target=%s\nsteps=sync env patches build_official package_official check_official\ncomplete=now\n' "$v" > "$root/out/update/state"
 exit 0
 SH
-chmod +x "$seed/scripts/update_chromium.sh"
+cat > "$seed/scripts/fetch_bundled_extensions.py" <<'PY'
+#!/usr/bin/env python3
+import hashlib, json, os, pathlib, sys, zipfile
+
+if os.path.exists(os.path.join(os.environ.get('CTL', ''), 'ubo-fetch-fail')):
+    raise SystemExit('error: simulated uBlock Origin download failure')
+version = sys.argv[sys.argv.index('--pin') + 1] if '--pin' in sys.argv else '1.77.4'
+root = pathlib.Path(__file__).resolve().parent.parent
+out = root / 'out' / 'bundled-extensions'
+out.mkdir(parents=True, exist_ok=True)
+name = f'uBlock0_{version}.chromium.zip'
+path = out / name
+manifest = json.dumps({'manifest_version': 3, 'name': 'uBlock Origin', 'version': version})
+with zipfile.ZipFile(path, 'w') as archive:
+    archive.writestr('uBlock0.chromium/manifest.json', manifest)
+sha = hashlib.sha256(path.read_bytes()).hexdigest()
+pin = {
+    'version': version,
+    'file': name,
+    'url': f'https://github.com/gorhill/uBlock/releases/download/{version}/{name}',
+    'sha256': sha,
+    'root': 'uBlock0.chromium',
+    'id': 'lgcmfmbjfpdmlpamhngpdpbdakjgmibd',
+}
+(root / 'bundled-extensions' / 'ublock-origin.json').write_text(json.dumps(pin, indent=2) + '\n')
+PY
+mkdir -p "$seed/bundled-extensions"
+cat > "$seed/bundled-extensions/ublock-origin.json" <<'JSON'
+{
+  "version": "1.77.4",
+  "file": "uBlock0_1.77.4.chromium.zip",
+  "url": "https://github.com/gorhill/uBlock/releases/download/1.77.4/uBlock0_1.77.4.chromium.zip",
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "root": "uBlock0.chromium",
+  "id": "lgcmfmbjfpdmlpamhngpdpbdakjgmibd"
+}
+JSON
+chmod +x "$seed/scripts/update_chromium.sh" "$seed/scripts/fetch_bundled_extensions.py"
 git -C "$seed" init -q -b chromium-159-stable
 git -C "$seed" add -A
 git -C "$seed" commit -qm "Seed engine"
@@ -350,6 +401,7 @@ mark_daily_checks_done() {
   mkdir -p "$STATE"
   date +%s > "$STATE/token-check-at"
   date +%s > "$STATE/watchdog-check-at"
+  date +%s > "$STATE/ublock-check-at"
 }
 count() { [[ -f "$1" ]] && wc -l < "$1" | tr -d ' ' || echo 0; }
 notified() { grep -q -- "$1" "$WORK/notify.log" 2>/dev/null; }
@@ -498,7 +550,7 @@ poll
 check "poll launches the run" grep -q 'launched run for Chromium' "$WORK/poll.out"
 wait_run_end || true
 check "run finishes done" test "$(run_state status)" = "done"
-check "steps ran in order" test "$(run_state completed_steps)" = "target build engine_commit prebuild_gates package postbuild_gates publish engine_push"
+check "steps ran in order" test "$(run_state completed_steps)" = "target ublock_update build engine_commit prebuild_gates package postbuild_gates publish engine_push"
 check "pre-build gates ran before and after the build" test "$(count "$CTL/gate-12")" = 2
 check "publish ran once" test "$(count "$CTL/publish-calls")" = 1
 check "engine branch pushed with the target commit" test "$(remote_log | head -1)" = "Target Chromium $VERSION"
@@ -514,6 +566,61 @@ else
 fi
 poll
 check "done run waits for the manifest without relaunching" grep -q 'is done; waiting' "$WORK/poll.out"
+
+
+echo "== uBlock Origin"
+fresh
+write_releases "$LIVE"
+write_live "$LIVE"
+write_ubo_feed 1.77.5 1.77.6
+rm -f "$STATE/ublock-check-at"
+env ARC_UBO_RELEASES_JSON_FILE="$WORK/ubo-releases.json" "$P/poll.sh" > "$WORK/poll.out" 2> "$WORK/poll.err"
+check "daily uBO check records the newer stable" bash -c 'test "$(jq -r .version "$1")" = 1.77.5' _ "$STATE/pending-ublock.json"
+check "daily uBO check skips the newer prerelease" bash -c '! grep -q 1.77.6 "$1"' _ "$STATE/pending-ublock.json"
+
+fresh
+write_releases "$LIVE"
+write_live "$LIVE"
+write_ubo_feed 1.77.4 1.77.5
+rm -f "$STATE/ublock-check-at"
+env ARC_UBO_RELEASES_JSON_FILE="$WORK/ubo-releases.json" "$P/poll.sh" > "$WORK/poll.out" 2> "$WORK/poll.err"
+check "current uBO with only a newer prerelease stays pending-free" test ! -e "$STATE/pending-ublock.json"
+
+fresh
+write_releases "$LIVE"
+write_live "$LIVE"
+write_pending_ubo 1.77.5
+poll --dry-run
+check "same-Chromium uBO run is launched with its content version" grep -q "run.sh $LIVE --ublock-version 1.77.5" "$WORK/poll.out"
+
+fresh
+write_releases "$LIVE"
+write_live "$LIVE"
+write_pending_ubo 1.77.5
+"$P/run.sh" "$LIVE" --ublock-version 1.77.5 > "$WORK/run.out" 2>&1 || true
+CRUN="$STATE/runs/$LIVE-ublock-1.77.5"
+check "uBO content run finishes" bash -c 'test "$(sed -n "s/^status=//p" "$1/state" | tail -1)" = done' _ "$CRUN"
+check "uBO content build is forced once" grep -q "^$LIVE --official --force|ok|" "$CTL/update-calls"
+check "uBO commit is pushed" test "$(remote_log | head -1)" = "Update bundled uBlock Origin to 1.77.5"
+check "uBO pin is pushed" bash -c 'test "$(git --git-dir="$1" show chromium-159-stable:bundled-extensions/ublock-origin.json | jq -r .version)" = 1.77.5' _ "$WORK/engine-remote.git"
+check "uBO pending file is cleared after publish" test ! -e "$STATE/pending-ublock.json"
+
+fresh
+write_releases "$VERSION"
+write_live "$LIVE"
+write_pending_ubo 1.77.5
+"$P/run.sh" "$VERSION" > "$WORK/run.out" 2>&1 || true
+check "uBO rides along with a Chromium run" test "$(remote_log | head -1)" = "Target Chromium $VERSION; update bundled uBlock Origin to 1.77.5"
+check "Chromium piggyback build is not forced" bash -c '! grep -q -- "--force" "$1"' _ "$CTL/update-calls"
+
+fresh
+write_releases "$LIVE"
+write_live "$LIVE"
+touch "$CTL/ubo-fetch-fail"
+"$P/run.sh" "$LIVE" --ublock-version 1.77.5 > "$WORK/run.out" 2>&1 || true
+CRUN="$STATE/runs/$LIVE-ublock-1.77.5"
+check "uBO verification failure fails the content run" bash -c 'test "$(sed -n "s/^status=//p" "$1/state" | tail -1)/$(sed -n "s/^failed_step=//p" "$1/state" | tail -1)" = failed/ublock_update' _ "$CRUN"
+check "failed uBO update restores the old pin" bash -c 'test "$(jq -r .version "$1/bundled-extensions/ublock-origin.json")" = 1.77.4' _ "$ARC_ENGINE_REPO"
 
 echo "== fixer"
 fresh

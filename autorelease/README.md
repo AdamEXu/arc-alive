@@ -30,7 +30,10 @@ A different milestone never builds automatically. It sends one high-priority not
 Every poll that completes, whatever it decided (T9 absent, run in progress, nothing to do, network down), refreshes the `AUTORELEASE_HEARTBEAT` repository variable at most every 30 minutes, so a four-hour build never looks like a dead machine. A poll that crashes withholds the heartbeat and notifies at most every six hours. Once per day the poll also:
 
 - runs one tiny unattended `claude -p` call with exactly the fixer's model alias, effort and flags, and notifies `urgent` if it fails (expired token, CLI flag change, model alias change);
-- checks the GitHub `autorelease-watchdog.yml` workflow: re-enables it if disabled, and notifies `high` if it is missing, its last run is older than six hours or its last run failed.
+- checks the GitHub `autorelease-watchdog.yml` workflow: re-enables it if disabled, and notifies `high` if it is missing, its last run is older than six hours or its last run failed;
+- checks the stable uBlock Origin releases on `github.com/gorhill/uBlock`, skipping drafts, prereleases and non-stable version tags. When the newest release with a `uBlock0_<version>.chromium.zip` asset is newer than the pin in the release engine, it records `state/pending-ublock.json`.
+
+A pending uBlock Origin update rides along with the next Chromium point-release run. If Chromium is already current, the poll starts a content run for the same Chromium version. That run applies the pin with the engine's `scripts/fetch_bundled_extensions.py --pin`, verifies the official zip's SHA-256 and embedded manifest version, rebuilds with `--force` on its first build attempt, and then uses the same commit, package, gates, publish and engine-push path as a Chromium update. Content runs live in `state/runs/<chromium>-ublock-<ubo-version>/`, so they cannot be mistaken for the Chromium run for the same version. A uBO download or verification failure does not block a Chromium security run; it stays pending for the later content run.
 
 The poll also notifies `high` when a pending target waits more than 30 minutes for the T9 SSD (repeated every 12 hours), when disk space blocks a build (every 6 hours), when a finished run is still not live after 3 hours, when `run.sh` repeatedly exits before taking its lock, and once whenever Side B switches to battery power.
 

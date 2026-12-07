@@ -20,15 +20,21 @@ main() {
   live_version="$(published_engine_field chromium)" || die "could not decode the published stable manifest"
   [[ "$live_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "published engine version is not a Chromium version: $live_version"
   [ "${live_version%%.*}" = "$milestone" ] || die "published engine $live_version is not in target milestone $milestone"
-  python3 - "$version" "$previous" "$live_version" <<'PY' || die "target version must be newer than the previous and published versions in the same milestone"
+  update_kind="$(jq -r '.update_kind // empty' "$TARGET_JSON")"
+  python3 - "$version" "$previous" "$live_version" "$update_kind" <<'PYCHECK' || die "target version is outside the allowed release scope"
 import sys
 def parts(v):
     return tuple(int(x) for x in v.split('.'))
 target, previous, live = map(parts, sys.argv[1:4])
-if not (target > previous and target > live):
+kind = sys.argv[4]
+if kind == "ublock":
+    ok = target > previous and target == live
+else:
+    ok = target > previous and target > live
+if not ok:
     raise SystemExit(1)
-PY
-  echo "target $version, previous $previous, published $live_version, milestone $milestone"
+PYCHECK
+  echo "target $version, previous $previous, published $live_version, milestone $milestone${update_kind:+, $update_kind update}"
 }
 
 gate_finish main pre

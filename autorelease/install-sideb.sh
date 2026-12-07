@@ -218,6 +218,7 @@ if [[ -z "$missing_vars" ]]; then report PASS "config variables"; else report FA
 if [[ "$arc_cache_status" == 0 ]]; then report PASS "Arc binary cache"; else report FAIL "Arc binary cache" "$arc_cache_detail"; fi
 
 check_exec "poll.sh" "$ARC_AUTORELEASE_ROOT/poll.sh"
+check_exec "ublock-check.sh" "$ARC_AUTORELEASE_ROOT/ublock-check.sh"
 check_exec "run.sh" "$ARC_AUTORELEASE_ROOT/run.sh"
 check_exec "notify.sh" "$ARC_AUTORELEASE_ROOT/notify.sh"
 check_exec "package-engine.sh" "$ARC_AUTORELEASE_ROOT/package-engine.sh"

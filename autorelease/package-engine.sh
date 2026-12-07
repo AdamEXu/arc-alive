@@ -399,9 +399,26 @@ printf '%s\n' "$ASSET_SHA256" > "$RUN_DIR/build-id"
 mkdir -p "$RUN_DIR/assets"
 ln -f "$RUN_DIR/engine-asset.zip" "$RUN_DIR/assets/$ASSET_NAME" 2>/dev/null || cp "$RUN_DIR/engine-asset.zip" "$RUN_DIR/assets/$ASSET_NAME"
 
-NOTES_MARKDOWN="## What's new
+NOTES_MARKDOWN="## What's new"
+if [ "$CURRENT_ENGINE_CHROMIUM" != "$TARGET_VERSION" ]; then
+  NOTES_MARKDOWN="$NOTES_MARKDOWN
 
 - **Chromium security and stability update $CURRENT_ENGINE_CHROMIUM -> $TARGET_VERSION.** Arc Alive matches the latest Chrome stable. See the [Chrome Releases blog](https://chromereleases.googleblog.com/) for Chrome's release notes."
+fi
+if [ -f "$RUN_DIR/ublock-update.json" ]; then
+  UBO_FROM="$(jq -r '.from // empty' "$RUN_DIR/ublock-update.json")"
+  UBO_TO="$(jq -r '.to // empty' "$RUN_DIR/ublock-update.json")"
+  if [ -n "$UBO_FROM" ] && [ -n "$UBO_TO" ] && [ "$UBO_FROM" != "$UBO_TO" ]; then
+    NOTES_MARKDOWN="$NOTES_MARKDOWN
+
+- **uBlock Origin $UBO_FROM -> $UBO_TO.** The bundled blocker is updated from its official GitHub release; the Chromium zip is SHA-256 checked and its manifest version is verified."
+  fi
+fi
+if [ "$NOTES_MARKDOWN" = "## What's new" ]; then
+  NOTES_MARKDOWN="$NOTES_MARKDOWN
+
+- **Engine update.** Arc Alive rebuilt the browser engine for Chromium $TARGET_VERSION."
+fi
 export ARC_META_TARGET_VERSION="$TARGET_VERSION"
 export ARC_META_PREVIOUS_VERSION="$CURRENT_ENGINE_CHROMIUM"
 export ARC_META_MILESTONE="$MILESTONE"

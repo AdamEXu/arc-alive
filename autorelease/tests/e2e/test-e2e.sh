@@ -407,7 +407,7 @@ poll
 check "poll relaunches the failed run after the retry delay" grep -q "launched run for Chromium $VERSION" "$WORK/poll.out"
 wait_run_end "$first_start" || true
 check "run finishes done" test "$(run_state status)" = "done"
-check "every step completed in pipeline order" test "$(run_state completed_steps)" = "target build engine_commit prebuild_gates package postbuild_gates publish engine_push"
+check "every step completed in pipeline order" test "$(run_state completed_steps)" = "target ublock_update build engine_commit prebuild_gates package postbuild_gates publish engine_push"
 check "the retry did not rebuild" test "$(grep -c "^$VERSION " "$CTL/update-calls")" = 2
 check "both post-build gates ran on the retry" test "$(grep -c '^21-post-two$' "$CTL/gate-order")" = 1
 check "stable targets the new engine" test "$(origin_engine stable)" = "$(jq -r .engine_serial "$RUN/release.json")"
