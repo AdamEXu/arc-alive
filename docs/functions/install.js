@@ -3,7 +3,7 @@ const PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content
 To install, run <a href="#" onclick="navigator.clipboard.writeText(this.innerText);this.nextSibling.textContent=' (copied)';return false"><code>curl -fsSL https://arc.axu.dev/install | bash</code></a> (click to copy)
 `;
 
-export async function onRequestGet(context) {
+export async function onRequest(context) {
   const accept = context.request.headers.get("Accept") || "";
   if (accept.includes("text/html")) {
     return new Response(PAGE, {
