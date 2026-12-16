@@ -267,6 +267,66 @@ else
 fi
 [ ! -e "$WORK/no-ca" ] && pass "a missing CA is not generated" || fail "a missing CA is not generated"
 
+sed '/^gate_finish /d; /^gate_init /d; /^\. /d' "$ROOT/autorelease/gates/30-vm-update.sh" > "$WORK/vm-update-functions.sh"
+runtime_manifest() {
+  python3 - "$1" "$2" <<'PY'
+import base64, json, sys
+payload = {'release': {'runtime': json.loads(sys.argv[2])}, 'runtimes': [{'serial': 7}, {'serial': 6}, {'serial': 5}]}
+json.dump({'payload': base64.b64encode(json.dumps(payload).encode()).decode()}, open(sys.argv[1], 'w'))
+PY
+}
+make_gate 96-vm-update '  . "$VM_UPDATE_FUNCTIONS"
+  VM_WORK="$GATE_WORK"
+  start_vm_server() { :; }
+  sleep() { :; }
+  run_bounded() { shift; "$@"; }
+  vm_ssh() {
+    case "$1" in
+      "/usr/bin/open "*|"kill -0 "*|"lsof "*) ;;
+      pgrep*) echo 4242 ;;
+      *) bash -c "${1//\/Users\/Shared\/Arc Alive/$FAKE_STORE}" ;;
+    esac
+  }
+  PUBLISHED_RUNTIME="$(published_release_runtime "$FAKE_MANIFEST")"
+  run_candidate_update'
+export VM_UPDATE_FUNCTIONS="$WORK/vm-update-functions.sh"
+export FAKE_STORE FAKE_MANIFEST="$WORK/runtime-manifest.json"
+vm_update_case() {
+  local name="$1" runtime="$2" installed="$3" result="$4" activated="$5" reason="$6" resources
+  FAKE_STORE="$WORK/store-$name"
+  resources="$FAKE_STORE/Active/ArcCore.framework/Versions/A/Resources"
+  mkdir -p "$resources" "$FAKE_STORE/Runtimes"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $activated" "$resources/Info.plist" >/dev/null
+  if [ -n "$installed" ]; then
+    mkdir -p "$FAKE_STORE/Runtimes/$installed/bin"
+    cat > "$FAKE_STORE/Runtimes/$installed/bin/arc-alive-update" <<EOF
+#!/bin/bash
+case "\$1" in
+  check) echo '{"result":"$result","release_id":"159.0.8154.40-gate"}' ;;
+  activate) echo '{"result":"activated","release_id":"159.0.8154.40-gate"}' ;;
+esac
+EOF
+    chmod +x "$FAKE_STORE/Runtimes/$installed/bin/arc-alive-update"
+  fi
+  runtime_manifest "$FAKE_MANIFEST" "$runtime"
+  run="$(new_run "vm-update-$name")"
+  if "$WORK/96-vm-update.sh" "$run" 2>"$WORK/err"; then
+    [ -z "$reason" ] && pass "gate 30: $name" || fail "gate 30: $name: passed"
+  elif [ -n "$reason" ] && grep -qF "$reason" "$WORK/err"; then
+    pass "gate 30: $name"
+  else
+    fail "gate 30: $name: $(cat "$WORK/err")"
+  fi
+}
+vm_update_case "runtime 6 passes" 6 6 staged 159.0.8154.40 ""
+vm_update_case "a later runtime passes" 7 7 staged 159.0.8154.40 ""
+vm_update_case "an older installed runtime fails" 6 5 staged 159.0.8154.40 "installed updater binary missing in VM: /Users/Shared/Arc Alive/Runtimes/6/"
+vm_update_case "a newer installed runtime fails" 6 7 staged 159.0.8154.40 "installed updater binary missing in VM: /Users/Shared/Arc Alive/Runtimes/6/"
+vm_update_case "a missing updater fails" 6 "" staged 159.0.8154.40 "installed updater binary missing in VM: /Users/Shared/Arc Alive/Runtimes/6/"
+vm_update_case "an update that is not staged fails" 6 6 no_update 159.0.8154.40 "updater did not stage the candidate"
+vm_update_case "an engine that does not change fails" 6 6 staged 159.0.8154.34 "activated engine is 159.0.8154.34, expected 159.0.8154.40"
+vm_update_case "a malformed manifest runtime fails" '"*"' 6 staged 159.0.8154.40 "invalid release runtime"
+
 tree="$WORK/tree"
 mkdir -p "$tree/engine/chromium-patches" "$tree/chromium/src/third/dep"
 git_q() { git -c user.name=t -c user.email=t@example.invalid "$@" >/dev/null 2>&1; }

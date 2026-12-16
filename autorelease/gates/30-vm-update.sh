@@ -121,6 +121,14 @@ make_server_material() {
   write_server_script
 }
 
+published_release_runtime() {
+  local serial
+  serial="$(decode_manifest_payload "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["release"]["runtime"])')" ||
+    die "could not read the release runtime from the published stable manifest"
+  [[ "$serial" =~ ^[1-9][0-9]*$ ]] || die "published stable manifest has an invalid release runtime: $serial"
+  printf '%s\n' "$serial"
+}
+
 install_current_release() {
   local install_script url sha size status installed
   install_script="$VM_WORK/published-install"
@@ -187,7 +195,7 @@ start_vm_server() {
 run_candidate_update() {
   local store updater check_output activate_output active_version pid count release
   store='/Users/Shared/Arc Alive'
-  updater="$store/Runtimes/5/bin/arc-alive-update"
+  updater="$store/Runtimes/$PUBLISHED_RUNTIME/bin/arc-alive-update"
   release="$(target_version)-gate"
   vm_ssh "test -x '$updater'" || die "installed updater binary missing in VM: $updater"
   start_vm_server
@@ -231,6 +239,7 @@ main() {
   published_file update/v1/stable.json > "$VM_WORK/published-stable.json"
   PUBLISHED_ENGINE="$(decode_manifest_payload "$VM_WORK/published-stable.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["engines"][0]["chromium"])')" ||
     die "could not decode the published stable manifest"
+  PUBLISHED_RUNTIME="$(published_release_runtime "$VM_WORK/published-stable.json")"
   gate_unpack_engine
   TREE_HASH="$(framework_tree_hash "$FRAMEWORK_DIR")"
   UNPACKED_SIZE="$(python3 - "$FRAMEWORK_DIR" <<'PY'
