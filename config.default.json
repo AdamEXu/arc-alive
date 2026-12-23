@@ -41,7 +41,7 @@
     "manifestURLs": [],
     "ui": "arc",
     "nativeUI": {
-      "arcBuilds": [91540],
+      "arcBuilds": [91540, 93916],
       "featureFlags": {
         "auto-updates-enabled": true,
         "new-update-available-banner-enabled": true,
