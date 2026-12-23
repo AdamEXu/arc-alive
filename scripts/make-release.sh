@@ -23,15 +23,17 @@ usage() {
 
 echo "[*] Checking the runtime zip against the seed manifest"
 python3 -I - "$SEED_MANIFEST" "$RUNTIME_ZIP" <<'PY' || exit 1
-import base64, hashlib, json, os, sys
+import base64, hashlib, json, os, sys, zipfile
 envelope_path, zip_path = sys.argv[1], sys.argv[2]
 try:
     envelope = json.load(open(envelope_path, "rb"))
     payload = json.loads(base64.b64decode(envelope["payload"], validate=True))
     serial = payload["release"]["runtime"]
     asset = next(entry["asset"] for entry in payload["runtimes"] if entry["serial"] == serial)
+    engine = next(entry for entry in payload["engines"] if entry["serial"] == payload["release"]["engine"])
+    arc_builds = engine["requires"]["arc_builds"]
 except Exception as error:
-    sys.exit(f"error: {envelope_path} is not a signed manifest envelope naming a runtime: {error}")
+    sys.exit(f"error: {envelope_path} is not a signed manifest envelope naming a runtime and an engine: {error}")
 digest = hashlib.sha256()
 with open(zip_path, "rb") as handle:
     for block in iter(lambda: handle.read(1 << 20), b""):
@@ -40,6 +42,11 @@ size = os.path.getsize(zip_path)
 if size != asset["size"] or digest.hexdigest() != asset["sha256"]:
     sys.exit(f"error: {zip_path} is not runtime {serial} of the seed manifest "
              f"(size {size}, sha256 {digest.hexdigest()}; manifest has {asset['size']}, {asset['sha256']})")
+with zipfile.ZipFile(zip_path) as runtime:
+    pin = dict(line.split(None, 1) for line in runtime.read("pinned-release.txt").decode().splitlines() if line.strip())
+if int(pin["build"]) not in arc_builds:
+    sys.exit(f"error: engine {engine['serial']} of the seed manifest does not list the pinned Arc build {pin['build']} "
+             "in arc_builds, so every new install would fail")
 PY
 
 echo "[*] Assembling installer folder"

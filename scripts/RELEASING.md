@@ -315,7 +315,7 @@ The dry-run uses the fixed test-only anchors through the explicit `ARC_ALIVE_REL
 
 Engine-only and runtime-only releases need no installer release. At install time the installer fetches the live stable manifest, verifies it with the same trust chain as the updater, and uses it when its serial is newer than the embedded seed, downloading the engine and, when it differs from `Payload/`, the runtime it names. It falls back to the seed when the fetch or verification fails, the live serial is not newer, or the live release is outside the new install's rollout cohort. `--offline` uses only the seed and `Payload/`.
 
-Rebuild the installer only when the installer scripts, the shell (`apply.sh`, `inject`), the pinned Arc or the root anchors change, or when the seed has expired and offline installs should work again. After the stable manifest is live:
+Rebuild the installer only when the installer scripts, the shell (`apply.sh`, `inject`), the pinned Arc or the root anchors change, or when the seed has expired and offline installs should work again. The `arc_builds` of the engine in the live and seed manifests must include the pinned Arc build, otherwise every new install stops; `scripts/make-installer.sh` refuses a seed manifest without it. After the stable manifest is live:
 
 ```sh
 INSTALLER_TAG=installer-2026.48.1 \

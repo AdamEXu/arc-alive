@@ -22,11 +22,13 @@ make_runtime() {
 }
 
 seed_for() {
-  python3 -I - "$1" "$2" <<'PY'
+  python3 -I - "$@" <<'PY'
 import base64, hashlib, json, os, sys
 zip_path, out = sys.argv[1], sys.argv[2]
 data = open(zip_path, "rb").read()
-payload = {"release": {"runtime": 7}, "runtimes": [{"serial": 7, "asset": {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}}]}
+builds = [int(build) for build in sys.argv[3:]]
+payload = {"release": {"runtime": 7, "engine": 1}, "engines": [{"serial": 1, "requires": {"arc_builds": builds}}],
+           "runtimes": [{"serial": 7, "asset": {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}}]}
 json.dump({"payload": base64.b64encode(json.dumps(payload).encode()).decode()}, open(out, "w"))
 PY
 }
@@ -35,11 +37,13 @@ zip_dir() { (cd "$1" && zip -qry "$2" .); }
 
 make_runtime "$TMPBASE/good" "$ROOT/build/ArcKeepAlive.dylib"
 zip_dir "$TMPBASE/good" "$TMPBASE/good.zip"
-seed_for "$TMPBASE/good.zip" "$TMPBASE/good-seed.json"
+PINNED_BUILD="$(sed -n 's/^build //p' "$ROOT/pinned-release.txt")"
+seed_for "$TMPBASE/good.zip" "$TMPBASE/good-seed.json" 1 "$PINNED_BUILD"
+seed_for "$TMPBASE/good.zip" "$TMPBASE/no-pin-seed.json" 1
 
 make_runtime "$TMPBASE/testing" "$ROOT/build/ArcKeepAlive-testing.dylib"
 zip_dir "$TMPBASE/testing" "$TMPBASE/testing.zip"
-seed_for "$TMPBASE/testing.zip" "$TMPBASE/testing-seed.json"
+seed_for "$TMPBASE/testing.zip" "$TMPBASE/testing-seed.json" "$PINNED_BUILD"
 
 run() { SEED_MANIFEST="$1" RUNTIME_ZIP="$2" OUT="$TMPBASE/out.zip" STAGE_ONLY=1 "$ROOT/scripts/make-installer.sh" >"$TMPBASE/run.log" 2>&1; }
 
@@ -48,6 +52,8 @@ if run "$TMPBASE/good-seed.json" "$TMPBASE/testing.zip"; then echo "runtime not 
 grep -q "is not runtime 7 of the seed manifest" "$TMPBASE/run.log" || { cat "$TMPBASE/run.log" >&2; exit 1; }
 if run "$TMPBASE/testing-seed.json" "$TMPBASE/testing.zip"; then echo "runtime with a testing dylib was accepted" >&2; exit 1; fi
 grep -q "test-build controls are present" "$TMPBASE/run.log" || { cat "$TMPBASE/run.log" >&2; exit 1; }
+if run "$TMPBASE/no-pin-seed.json" "$TMPBASE/good.zip"; then echo "seed engine without the pinned Arc build was accepted" >&2; exit 1; fi
+grep -q "does not list the pinned Arc build $PINNED_BUILD" "$TMPBASE/run.log" || { cat "$TMPBASE/run.log" >&2; exit 1; }
 printf 'not json' > "$TMPBASE/bad-seed.json"
 if run "$TMPBASE/bad-seed.json" "$TMPBASE/good.zip"; then echo "unreadable seed manifest was accepted" >&2; exit 1; fi
 
