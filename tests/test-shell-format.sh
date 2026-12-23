@@ -39,10 +39,12 @@ STORE="$TMPBASE/store"
 DEST="$APPS/Arc.app"
 mkdir -p "$WORK" "$PAYLOAD/bin" "$APPS" "$FAKEHOME"
 
-VERSION=1.174.3
-BUILD=91540
-KEPT_VERSION=1.178.2
-KEPT_BUILD=93916
+VERSION=1.178.2
+BUILD=93916
+OLDER_VERSION=1.174.3
+OLDER_BUILD=91540
+KEPT_VERSION=1.179.0
+KEPT_BUILD=94000
 OFFICIAL="$WORK/official/Arc.app"
 mkdir -p "$OFFICIAL/Contents/MacOS" "$OFFICIAL/Contents/Frameworks/ArcCore.framework/Versions/A/Resources" "$OFFICIAL/Contents/Resources"
 cat > "$WORK/ArcMain.c" <<'EOF'
@@ -97,7 +99,7 @@ echo "If macOS asks for your password, it is to read Dia's saved logins: enter i
 exit "$(cat "$HOME/import-status" 2>/dev/null || echo 0)"
 EOF
 chmod +x "$PKG/"*.command "$PAYLOAD/apply.sh" "$PAYLOAD/check-engine.sh" "$PAYLOAD/signing-identity.sh" "$PAYLOAD/bin/"*
-printf '%s\n' "$VERSION $BUILD $EXEC_SHA" "$KEPT_VERSION $KEPT_BUILD $EXEC_SHA" > "$PAYLOAD/known-releases.txt"
+printf '%s\n' "$OLDER_VERSION $OLDER_BUILD $EXEC_SHA" "$VERSION $BUILD $EXEC_SHA" "$KEPT_VERSION $KEPT_BUILD $EXEC_SHA" > "$PAYLOAD/known-releases.txt"
 cat > "$PAYLOAD/pinned-release.txt" <<EOF
 version $VERSION
 build $BUILD
@@ -212,7 +214,7 @@ manifest = {
         "chromium": "159.0.8154.34",
         "arch": ["arm64"] if pathlib.Path('/opt/homebrew').exists() else ["x86_64"],
         "min_macos": "12.0",
-        "requires": {"runtime_min": 1, "shell_formats": [2], "arc_builds": [91540, 93916]},
+        "requires": {"runtime_min": 1, "shell_formats": [2], "arc_builds": [91540, 93916, 94000]},
         "same_profile_as": [1000],
         "asset": asset
     }],
@@ -482,6 +484,27 @@ if printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/kept-changed.out" 2>&1
 fi
 grep -qF "Arc in Applications has been changed" "$WORK/kept-changed.out" && [ "$(build_of)" = "$KEPT_BUILD" ] ||
   { cat "$WORK/kept-changed.out"; echo "a changed newer Arc Alive was downgraded" >&2; exit 1; }
+
+OLDER="$WORK/older/Arc.app"
+ditto "$OFFICIAL" "$OLDER"
+plutil -replace CFBundleShortVersionString -string "$OLDER_VERSION" "$OLDER/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$OLDER_BUILD" "$OLDER/Contents/Info.plist"
+rm -rf "$DEST" "$STORE"
+ditto "$OLDER" "$DEST"
+printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/older-official.out" 2>&1 ||
+  { cat "$WORK/older-official.out"; echo "installer refused an older official Arc" >&2; exit 1; }
+[ "$(build_of)" = "$BUILD" ] || { cat "$WORK/older-official.out"; echo "an older official Arc was not replaced by the pinned release" >&2; exit 1; }
+
+rm -rf "$DEST" "$STORE"
+ditto "$OLDER" "$DEST"
+printf '\n' | KEEPALIVE_DOWNLOAD_URL="file://$WORK/no-download.zip" "$PKG/Install Arc Alive.command" >"$WORK/older-fallback.out" 2>&1 ||
+  { cat "$WORK/older-fallback.out"; echo "installer did not fall back to a known older Arc" >&2; exit 1; }
+[ "$(build_of)" = "$OLDER_BUILD" ] || { cat "$WORK/older-fallback.out"; echo "fallback did not patch the older Arc" >&2; exit 1; }
+OLDER_CDHASH="$(cdhash "$DEST")"
+printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/older-rerun.out" 2>&1 ||
+  { cat "$WORK/older-rerun.out"; echo "installer rerun refused an older Arc Alive" >&2; exit 1; }
+grep -qF "Arc Alive is already installed. Open Arc as usual." "$WORK/older-rerun.out" && [ "$(cdhash "$DEST")" = "$OLDER_CDHASH" ] ||
+  { cat "$WORK/older-rerun.out"; echo "installer rerun changed an older Arc Alive" >&2; exit 1; }
 
 echo "shell format sandbox test passed"
 echo "curl-mode install output:"
