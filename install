@@ -3,7 +3,7 @@
 #   curl -fsSL https://arc.axu.dev/install | bash
 # Pass installer options after "bash -s --", for example: ... | bash -s -- --offline
 #
-# Downloads Arc-Alive-Installer.zip from the GitHub release installer-2026.49.0,
+# Downloads Arc-Alive-Installer.zip from the GitHub release installer-2026.51.2,
 # checks its SHA-256, unzips it into a private temporary folder and runs
 # "Install Arc Alive.command" from it, then deletes the temporary folder.
 #
@@ -12,9 +12,9 @@
 
 arc_alive_install() {
   set -euo pipefail
-  local installer_url="https://github.com/AdamEXu/arc-alive/releases/download/installer-2026.49.0/Arc-Alive-Installer.zip"
-  local installer_sha256="eaf93ee50d38e548ffda8b376d8bc56bea2ce06b36a9496a064c7f1e643c7d90"
-  local installer_size=2090898
+  local installer_url="https://github.com/AdamEXu/arc-alive/releases/download/installer-2026.51.2/Arc-Alive-Installer.zip"
+  local installer_sha256="fcbc534a8cc81bd9f20d23c130652fb5ad049011945ba89624f823c04b5a1438"
+  local installer_size=2089003
   local curl_protocols="=https"
 
   if [ "${ARC_ALIVE_INSTALL_TEST:-}" = 1 ] && [ -n "${ARC_ALIVE_INSTALL_TEST_URL:-}" ]; then
@@ -53,13 +53,13 @@ arc_alive_install() {
   trap 'exit 130' INT
   trap 'exit 143' TERM HUP
 
-  local zip="$work/Arc-Alive-Installer.zip"
-  if ! curl -fsSL --proto "$curl_protocols" --proto-redir "$curl_protocols" --retry 3 -o "$zip" "$installer_url" </dev/null; then
+  local zip="$work/Arc-Alive-Installer.zip" size=0 sha256
+  # curl 8.14.1, which macOS ships, can exit 0 after a failed download when --retry is set.
+  if ! curl -fsSL --proto "$curl_protocols" --proto-redir "$curl_protocols" --retry 3 -o "$zip" "$installer_url" </dev/null ||
+    ! size="$(stat -f %z "$zip" 2>/dev/null)" || [ "$size" -lt "$installer_size" ]; then
     echo "Could not download Arc Alive. Check your internet connection, then try again."
     return 1
   fi
-  local size sha256
-  size="$(stat -f %z "$zip")"
   sha256="$(shasum -a 256 "$zip" | awk '{print $1}')"
   if [ "$size" != "$installer_size" ] || [ "$sha256" != "$installer_sha256" ]; then
     echo "The Arc Alive download could not be verified. Try again later."
