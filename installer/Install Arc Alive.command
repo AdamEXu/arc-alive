@@ -91,7 +91,7 @@ if [ -n "$INSTALLED_BUILD" ] && [ "$INSTALLED_BUILD" -gt "$PIN_BUILD" ]; then
     LOCAL_ONLY=1
   elif [ "$MODE" = replace ] && validate_official_app "$DESTAPP"; then
     log "warning: installed Arc $INSTALLED_VERSION ($INSTALLED_BUILD) is official but not known-good ($UNKNOWN_REASON); installing the pinned Arc $PIN_VERSION ($PIN_BUILD) instead, which downgrades the Arc app"
-    say "Arc Alive does not support Arc $INSTALLED_VERSION yet, so it installs Arc $PIN_VERSION, the newest Arc it supports."
+    say "Arc Alive does not support Arc $INSTALLED_VERSION yet, so it installs Arc $PIN_VERSION instead."
   elif [ "$MODE" = replace ]; then
     log "installed build $INSTALLED_BUILD is newer than pinned $PIN_BUILD and not an untouched official Arc: $CHECK_REASON"
     fail "Arc in Applications has been changed, so Arc Alive cannot use it. Install Arc again from arc.net, then $(rerun "open this installer again." "run the install command again:")"

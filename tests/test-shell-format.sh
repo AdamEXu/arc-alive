@@ -450,7 +450,7 @@ rm -rf "$DEST"
 ditto "$NEWER" "$DEST"
 printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/newer-official.out" 2>&1 ||
   { cat "$WORK/newer-official.out"; echo "installer refused a newer official Arc" >&2; exit 1; }
-grep -qF "Arc Alive does not support Arc 9.9.9 yet, so it installs Arc $VERSION, the newest Arc it supports." "$WORK/newer-official.out" ||
+grep -qF "Arc Alive does not support Arc 9.9.9 yet, so it installs Arc $VERSION instead." "$WORK/newer-official.out" ||
   { cat "$WORK/newer-official.out"; echo "newer official Arc notice missing" >&2; exit 1; }
 grep -q "warning: installed Arc 9.9.9 (99999) is official but not known-good" "$(ls -t "$FAKEHOME/Library/Logs/Arc Alive/"install-*.log | head -n 1)" ||
   { echo "app downgrade not logged" >&2; exit 1; }
