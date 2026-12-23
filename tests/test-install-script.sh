@@ -3,7 +3,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMPBASE="${TMPDIR:-/tmp}/arc-alive-install-script-test.$$"
-trap 'if [ "$?" = 0 ]; then rm -rf "$TMPBASE"; else echo "test files kept at $TMPBASE" >&2; fi' EXIT
+SERVER_PID=""
+cleanup() {
+  local st=$?
+  [ -z "$SERVER_PID" ] || kill "$SERVER_PID" 2>/dev/null || true
+  if [ "$st" = 0 ]; then rm -rf "$TMPBASE"; else echo "test files kept at $TMPBASE" >&2; fi
+}
+trap cleanup EXIT
 mkdir -p "$TMPBASE/stage/Arc Alive Installer" "$TMPBASE/run-tmp"
 
 bash -n "$ROOT/docs/install"
@@ -82,5 +88,59 @@ fi
 expect "Could not download Arc Alive" "test URL without opt-in"
 refuse "stub args" "test URL without opt-in"
 no_leftovers "test URL without opt-in"
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+  -keyout "$TMPBASE/key.pem" -out "$TMPBASE/cert.pem" 2>/dev/null
+cat >"$TMPBASE/server.py" <<'EOF'
+import http.server, os, ssl, sys
+
+base = sys.argv[1]
+with open(f"{base}/Arc-Alive-Installer.zip", "rb") as f:
+    data = f.read()
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        status, length, body = {
+            "/ok": (200, len(data), data),
+            "/truncated": (200, len(data), data[:len(data) // 2]),
+            "/short": (200, len(data) // 2, data[:len(data) // 2]),
+            "/empty": (200, 0, b""),
+        }.get(self.path, (404, 9, b"Not Found"))
+        self.send_response(status)
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        self.wfile.write(body)
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(f"{base}/cert.pem", f"{base}/key.pem")
+server.socket = context.wrap_socket(server.socket, server_side=True)
+with open(f"{base}/port.tmp", "w") as f:
+    f.write(str(server.server_port))
+os.rename(f"{base}/port.tmp", f"{base}/port")
+server.serve_forever()
+EOF
+python3 "$TMPBASE/server.py" "$TMPBASE" 2>"$TMPBASE/server.log" &
+SERVER_PID=$!
+disown "$SERVER_PID"
+for _ in {1..100}; do [ -e "$TMPBASE/port" ] && break; sleep 0.1; done
+[ -e "$TMPBASE/port" ] || { cat "$TMPBASE/server.log" >&2; echo "test server did not start" >&2; exit 1; }
+SERVER_URL="https://localhost:$(cat "$TMPBASE/port")"
+export CURL_CA_BUNDLE="$TMPBASE/cert.pem" no_proxy=localhost NO_PROXY=localhost
+
+ARC_ALIVE_INSTALL_TEST_URL="$SERVER_URL/ok" pipe_to_bash "$TMPBASE/install" ||
+  { cat "$TMPBASE/out.txt" >&2; echo "install from the test server failed" >&2; exit 1; }
+expect "stub line: hello" "test server install"
+no_leftovers "test server install"
+
+for failure in missing truncated short empty; do
+  if ARC_ALIVE_INSTALL_TEST_URL="$SERVER_URL/$failure" pipe_to_bash "$TMPBASE/install"; then
+    echo "$failure download succeeded" >&2; exit 1
+  fi
+  expect "Could not download Arc Alive" "$failure download"
+  refuse "stat:" "$failure download"
+  refuse "stub args" "$failure download"
+  no_leftovers "$failure download"
+done
 
 echo "install script tests passed"
