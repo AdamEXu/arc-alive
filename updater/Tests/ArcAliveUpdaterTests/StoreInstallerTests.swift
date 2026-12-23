@@ -108,7 +108,8 @@ import ArcAliveUpdateCore
         installer.options.arcBuild = 93_916
         let newerShell = try await installer.install()
         requireEqual(newerShell.result, "already_installed")
-        requireEqual(try StateStore.loadMetadata(layout: layout).arcBuild, 93_916)
+        let updatedMetadata = try StateStore.loadMetadata(layout: layout)
+        requireEqual(updatedMetadata.arcBuild, 93_916)
     }
 
     @Test

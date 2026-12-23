@@ -14,7 +14,7 @@ curl -fsSL https://arc.axu.dev/install | bash
 
 Press Return when asked and type your Mac password if asked (typing is hidden). Prefer not to pipe into bash, or want the zip? See [other ways to install](docs/internals.md#the-one-line-install-script).
 
-**Update:** Arc Alive updates itself through Arc's own Check for Updates. Running the install command again also works, except on a copy set up from Arc 1.175.0 or 1.176.1, where it stops without changing anything.
+**Update:** Arc Alive updates itself through Arc's own Check for Updates. Running the install command again also works.
 
 **Uninstall:** download `Arc-Alive-Installer.zip` from the [latest release](https://github.com/AdamEXu/arc-alive/releases/latest), unzip it and open `Uninstall Arc Alive.command`. It restores the official Arc and keeps your profile.
 
@@ -23,7 +23,7 @@ Press Return when asked and type your Mac password if asked (typing is hidden). 
 - **Apple silicon Macs only.** The installer stops on an Intel Mac.
 - **No sign-in needed.** A signed-in profile keeps its user; without one Arc Alive creates a stable local user.
 - **What stops working:** Sync, Boosts sharing, Easels, Arc Max and iCloud sidebar sync. Local tabs, spaces, folders and profiles keep working.
-- **Newer Arc versions:** new installs use Arc 1.174.3. An untouched official Arc 1.175.0 or 1.176.1 already on your Mac is kept at its version and patched. Any other newer official Arc is replaced by Arc 1.174.3 and goes to the Trash. A modified Arc, or one whose Chromium engine is newer than Arc Alive's, stops the install without changing anything.
+- **Newer Arc versions:** new installs use Arc 1.174.3. An untouched official Arc 1.175.0, 1.176.1 or 1.178.2 (the last release) already on your Mac is kept at its version and patched. Any other newer official Arc is replaced by Arc 1.174.3 and goes to the Trash. A modified Arc, or one whose Chromium engine is newer than Arc Alive's, stops the install without changing anything.
 - **Same Mac, same user account.** Run it where the profile was last used, with the same login keychain. Otherwise Chromium resets protected settings, which uninstalls extensions.
 - **Password prompts are expected.** The installer asks for your Mac password so Arc keeps your saved logins and the patched copy can be signed locally. If Arc asks about "Arc Safe Storage" on first launch, enter the password and choose Always Allow.
 - **What it changes:** `/Applications/Arc.app` is swapped for a patched, locally signed copy (same Dock icon and default browser). The previous Arc goes to the Trash. No second copy of Arc is kept, and Arc Alive keeps its files in `/Users/Shared/Arc Alive`: never delete that folder by hand, use the uninstaller.
