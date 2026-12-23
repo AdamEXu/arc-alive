@@ -95,6 +95,12 @@ public final class StoreInstaller {
         do {
             var metadata = try loadOrCreateMetadata()
             if let active = try activeGenerationResult() {
+                if metadata.arcBuild != options.arcBuild {
+                    let lock = try UpdateLock(layout: layout)
+                    defer { withExtendedLifetime(lock) {} }
+                    metadata.arcBuild = options.arcBuild
+                    try StateStore.saveMetadata(metadata, layout: layout)
+                }
                 options.logger?.log("install_already_present", details: ["generation": String(active.generation)])
                 return active
             }

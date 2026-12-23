@@ -41,6 +41,8 @@ mkdir -p "$WORK" "$PAYLOAD/bin" "$APPS" "$FAKEHOME"
 
 VERSION=1.174.3
 BUILD=91540
+KEPT_VERSION=1.178.2
+KEPT_BUILD=93916
 OFFICIAL="$WORK/official/Arc.app"
 mkdir -p "$OFFICIAL/Contents/MacOS" "$OFFICIAL/Contents/Frameworks/ArcCore.framework/Versions/A/Resources" "$OFFICIAL/Contents/Resources"
 cat > "$WORK/ArcMain.c" <<'EOF'
@@ -95,7 +97,7 @@ echo "If macOS asks for your password, it is to read Dia's saved logins: enter i
 exit "$(cat "$HOME/import-status" 2>/dev/null || echo 0)"
 EOF
 chmod +x "$PKG/"*.command "$PAYLOAD/apply.sh" "$PAYLOAD/check-engine.sh" "$PAYLOAD/signing-identity.sh" "$PAYLOAD/bin/"*
-printf '%s\n' "$VERSION $BUILD $EXEC_SHA" > "$PAYLOAD/known-releases.txt"
+printf '%s\n' "$VERSION $BUILD $EXEC_SHA" "$KEPT_VERSION $KEPT_BUILD $EXEC_SHA" > "$PAYLOAD/known-releases.txt"
 cat > "$PAYLOAD/pinned-release.txt" <<EOF
 version $VERSION
 build $BUILD
@@ -210,7 +212,7 @@ manifest = {
         "chromium": "159.0.8154.34",
         "arch": ["arm64"] if pathlib.Path('/opt/homebrew').exists() else ["x86_64"],
         "min_macos": "12.0",
-        "requires": {"runtime_min": 1, "shell_formats": [2], "arc_builds": [91540]},
+        "requires": {"runtime_min": 1, "shell_formats": [2], "arc_builds": [91540, 93916]},
         "same_profile_as": [1000],
         "asset": asset
     }],
@@ -458,6 +460,28 @@ grep -q "warning: installed Arc 9.9.9 (99999) is official but not known-good" "$
   [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$DEST/Contents/Info.plist")" = "$BUILD" ] ||
   { echo "newer official Arc was not replaced by the pinned release" >&2; exit 1; }
 codesign --verify --deep --strict=sideband "$DEST"
+
+build_of() { /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$DEST/Contents/Info.plist"; }
+rm -rf "$DEST" "$STORE"
+ditto "$OFFICIAL" "$DEST"
+plutil -replace CFBundleShortVersionString -string "$KEPT_VERSION" "$DEST/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$KEPT_BUILD" "$DEST/Contents/Info.plist"
+printf '\n' | KEEPALIVE_DOWNLOAD_URL="file://$WORK/no-download.zip" "$PKG/Install Arc Alive.command" >"$WORK/kept.out" 2>&1 ||
+  { cat "$WORK/kept.out"; echo "installer refused a newer known Arc" >&2; exit 1; }
+[ "$(build_of)" = "$KEPT_BUILD" ] && [ "$(sed -n 's/^format: //p' "$DEST/Contents/Resources/keepalive-install.txt")" = 2 ] ||
+  { cat "$WORK/kept.out"; echo "a newer known Arc was not kept and patched" >&2; exit 1; }
+[ "$(plutil -extract arc_build raw "$STORE/store.json")" = "$KEPT_BUILD" ] || { echo "store does not record the kept Arc build" >&2; exit 1; }
+KEPT_CDHASH="$(cdhash "$DEST")"
+printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/kept-rerun.out" 2>&1 ||
+  { cat "$WORK/kept-rerun.out"; echo "installer rerun refused a kept newer Arc" >&2; exit 1; }
+grep -qF "Arc Alive is already installed. Open Arc as usual." "$WORK/kept-rerun.out" && [ "$(cdhash "$DEST")" = "$KEPT_CDHASH" ] ||
+  { cat "$WORK/kept-rerun.out"; echo "installer rerun changed a kept newer Arc" >&2; exit 1; }
+printf 'changed\n' > "$DEST/Contents/Resources/changed.txt"
+if printf '\n' | "$PKG/Install Arc Alive.command" >"$WORK/kept-changed.out" 2>&1; then
+  echo "installer accepted a changed newer Arc Alive" >&2; exit 1
+fi
+grep -qF "Arc in Applications has been changed" "$WORK/kept-changed.out" && [ "$(build_of)" = "$KEPT_BUILD" ] ||
+  { cat "$WORK/kept-changed.out"; echo "a changed newer Arc Alive was downgraded" >&2; exit 1; }
 
 echo "shell format sandbox test passed"
 echo "curl-mode install output:"

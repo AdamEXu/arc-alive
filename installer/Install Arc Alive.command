@@ -85,6 +85,7 @@ fi
 # A newer known-good untouched Arc is patched in place. A newer official Arc
 # that Arc Alive does not know yet is replaced by the pinned release.
 LOCAL_ONLY=0
+KEEP_NEWER=0
 if [ -n "$INSTALLED_BUILD" ] && [ "$INSTALLED_BUILD" -gt "$PIN_BUILD" ]; then
   INSTALLED_VERSION="$(app_value "$DESTAPP" CFBundleShortVersionString)"
   if [ "$MODE" = replace ] && validate_stock_app "$DESTAPP"; then
@@ -95,6 +96,9 @@ if [ -n "$INSTALLED_BUILD" ] && [ "$INSTALLED_BUILD" -gt "$PIN_BUILD" ]; then
   elif [ "$MODE" = replace ]; then
     log "installed build $INSTALLED_BUILD is newer than pinned $PIN_BUILD and not an untouched official Arc: $CHECK_REASON"
     fail "Arc in Applications has been changed, so Arc Alive cannot use it. Install Arc again from arc.net, then $(rerun "open this installer again." "run the install command again:")"
+  elif [ "$(shell_format_of_app "$DESTAPP")" = 2 ] && [ "$(marker_value "$DESTAPP" store)" = "$STORE_ROOT" ]; then
+    log "keeping the installed Arc Alive built from Arc $INSTALLED_VERSION ($INSTALLED_BUILD), newer than pinned $PIN_BUILD"
+    KEEP_NEWER=1
   else
     log "installed Arc Alive is built from Arc $INSTALLED_VERSION ($INSTALLED_BUILD), newer than pinned $PIN_BUILD"
     fail "Arc Alive on this Mac was set up from Arc $INSTALLED_VERSION, which is newer than the Arc $PIN_VERSION this installer uses, so nothing was changed. Arc Alive keeps itself up to date through Check for Updates in Arc."
@@ -178,6 +182,8 @@ if [ "$MODE" = update ] && [ "$(shell_format_of_app "$DESTAPP")" = 2 ] &&
     say "Arc Alive is already installed. Open Arc as usual."
     exit 0
   fi
+  [ "$KEEP_NEWER" != 1 ] ||
+    fail "Arc in Applications has been changed, so Arc Alive cannot use it. Install Arc again from arc.net, then $(rerun "open this installer again." "run the install command again:")"
 fi
 
 NEED_MB=3000
