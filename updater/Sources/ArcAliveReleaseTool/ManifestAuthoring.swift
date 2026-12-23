@@ -463,7 +463,7 @@ public enum ManifestAuthoring {
     static let maximumReleaseSequence: UInt64 = 99_999
 
     // Arc shows release.build next to the release id ("v2026.48.1 (100003)") and
-    // orders it against its own build number 91540, so it is a short integer
+    // orders it against its own build number (at most 93916), so it is a short integer
     // derived from the release sequence rather than a date.
     static func releaseBuild(_ release: [String: Any]) throws -> UInt64 {
         let sequence = release["sequence"] == nil ? nil : try requiredUInt64(release["sequence"], field: "release.sequence")
