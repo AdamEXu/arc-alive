@@ -1,51 +1,33 @@
-# Arc Alive
+# arc-alive
 
-Keeps Arc running as a normal signed-in browser after The Browser Company's account services shut down on December 22, 2026. The installer downloads the official Arc 1.178.2, the last release, from releases.arc.net, verifies it and patches it locally; no Arc code or assets are distributed here.
+For those seeking to continue using the legendary Arc browser... Removes the account locks and updates Chromium to the latest (currently 159.0.8154.113)
 
-Not affiliated with or endorsed by The Browser Company.
+arc-alive is not affiliated with BCNY and no support is offered
 
-## Install
-
-Quit Arc, open Terminal and paste:
+**Installation is just one command—if you don't have Arc installed yet, it downloads it for you. Otherwise, it patches your existing Arc (provided it's on a new enough version)**
 
 ```sh
 curl -fsSL https://arc.axu.dev/install | bash
 ```
 
-Press Return when asked and type your Mac password if asked (typing is hidden). Prefer not to pipe into bash, or want the zip? See [other ways to install](docs/internals.md#the-one-line-install-script).
+## So how does it work?
 
-**Update:** Arc Alive updates itself through Arc's own Check for Updates. Running the install command again also works.
+The patches to Arc are minimal. You'll find dozens of projects claiming to remove the login screen from Arc so you can keep using your favorite browser.
 
-**Uninstall:** download `Arc-Alive-Installer.zip` from the [latest release](https://github.com/AdamEXu/arc-alive/releases/latest), unzip it and open `Uninstall Arc Alive.command`. It restores the official Arc and keeps your profile.
+However, removing the gate is only part of the equation. BCNY locked Arc from continued use because of the security implications of using an out-of-date browser engine.
 
-## Things to keep in mind
+[arc-alive ships its own Chromium engine that is kept up to date consistently](https://github.com/AdamEXu/arc-alive-engine)
 
-- **Apple silicon Macs only.** The installer stops on an Intel Mac.
-- **No sign-in needed.** A signed-in profile keeps its user; without one Arc Alive creates a stable local user.
-- **What stops working:** Sync, Boosts sharing, Easels, Arc Max and iCloud sidebar sync. Local tabs, spaces, folders and profiles keep working.
-- **Newer Arc versions:** new installs use Arc 1.178.2, and an older official Arc is replaced by it. An official Arc newer than 1.178.2 is replaced by Arc 1.178.2 too. The replaced Arc goes to the Trash. An existing Arc Alive keeps the Arc version it was set up from. A modified Arc, or one whose Chromium engine is newer than Arc Alive's, stops the install without changing anything.
-- **Same Mac, same user account.** Run it where the profile was last used, with the same login keychain. Otherwise Chromium resets protected settings, which uninstalls extensions.
-- **Password prompts are expected.** The installer asks for your Mac password so Arc keeps your saved logins and the patched copy can be signed locally. If Arc asks about "Arc Safe Storage" on first launch, enter the password and choose Always Allow.
-- **What it changes:** `/Applications/Arc.app` is swapped for a patched, locally signed copy (same Dock icon and default browser). The previous Arc goes to the Trash. No second copy of Arc is kept, and Arc Alive keeps its files in `/Users/Shared/Arc Alive`: never delete that folder by hand, use the uninstaller.
-- **Uninstalling after a newer engine loses some data.** Going back to the official engine discards form autofill entries, saved addresses and cards, and custom search engines. Cookies, passwords, history and extensions survive. The uninstaller keeps any profile backups in `~/Library/Application Support/Arc Alive/Profile Backups`; restore one before opening the official Arc if that data matters.
-- **Coming from Dia?** If Dia is installed, the installer offers to bring its tabs and logins over. This replaces your Arc data; the default is No.
-- **Needs about 3.5 GB free**, and `/Applications` and your home folder on the same disk.
-- **"Operation not permitted":** turn on Terminal under System Settings > Privacy & Security > App Management, then run the installer again. The installer opens that page for you.
-- **If an install was interrupted** (window closed, Mac turned off), run the installer again. It cleans up the leftover state.
-- **Local network pages** (router, NAS): choose Allow when macOS asks, then reload. If needed, turn on Arc in System Settings > Privacy & Security > Local Network.
-- **Logs** are in `~/Library/Logs/Arc Alive`.
+See the [releases](https://github.com/AdamEXu/arc-alive/releases) to see roughly how fast we update :) It's even faster security patches than Dia!
 
-## Building
+## Disclaimer
 
-Needs the Xcode Command Line Tools (clang and Swift).
+This is very much a short term fix, please try to move your setup to an alternative ASAP, this is only to help ease the transition a bit (I will be updating this for the foreseeable future based off the limited metrics I have)
 
-```sh
-make
-scripts/test-quick.sh
-```
+No, there is no telemetry or anything, the only statistic I have is the number of people who download it, which is provided through GitHub :)
 
-Building the installer zip, configuration, keychain and signing details, the hooks and `apply.sh`: [docs/internals.md](docs/internals.md).
+I am not liable for any issues you encounter with arc-alive. If you do encounter any issues, do report as an issue here on the GitHub, but I am not obliged to fix issues.
 
-## License
+As always, stay safe out there!
 
-MIT, see [LICENSE](LICENSE). Third-party notices are in [NOTICE](NOTICE).
+Like Arc? [Try Cra!](https://crabrowser.app/)
