@@ -5,7 +5,16 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMPBASE="${TMPDIR:-/tmp}/arc-alive-defaults-test.$$"
-trap 'status=$?; defaults delete arc-alive-defaults-harness >/dev/null 2>&1 || true; if [ "$status" = 0 ]; then rm -rf "$TMPBASE"; else echo "test files kept at $TMPBASE" >&2; fi' EXIT
+cleanup() {
+  status=$?
+  defaults delete arc-alive-defaults-harness >/dev/null 2>&1 || true
+  if [ "$status" = 0 ]; then
+    rm -rf "$TMPBASE"
+  else
+    echo "test files kept at $TMPBASE" >&2
+  fi
+}
+trap cleanup EXIT
 mkdir -p "$TMPBASE"
 clang -fobjc-arc -fmodules -O2 -Wall -mmacosx-version-min=13.0 \
   -o "$TMPBASE/arc-alive-defaults-harness" "$ROOT/tests/defaults-harness.m" -framework Foundation
