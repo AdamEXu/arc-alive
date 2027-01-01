@@ -211,6 +211,7 @@ __attribute__((constructor)) static void KAInit(void) {
         KAInstallAccountControls();
         KAInstallFirestore();
         KAInstallFlags();
+        KAInstallDefaults();
         KAInstallUpdates();
         KAInstallBundleHygiene();
         KAInstallImportCleanup();
